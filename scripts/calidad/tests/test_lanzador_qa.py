@@ -53,7 +53,7 @@ def new_ports():
 
 
 class Fixture:
-    def __init__(self, path):
+    def __init__(self, path, *, platform=False):
         path.chmod(0o700)
         self.directory = path
         self.mount = "ci-wt2-" + secrets.token_hex(4)
@@ -66,8 +66,11 @@ class Fixture:
         host = f"qa-a.waiter.localhost:{front_port}"
         credentials = path / "accesos.json"
         actors = ("dueno", "encargado", "cajero", "mesero", "mesero.a2", "mesero.b1")
-        write_private(credentials, {"db_password": secrets.token_urlsafe(32),
-                                    "accounts": {actor: secrets.token_urlsafe(20) for actor in actors}})
+        access = {"db_password": secrets.token_urlsafe(32),
+                  "accounts": {actor: secrets.token_urlsafe(20) for actor in actors}}
+        if platform:
+            access["platform"] = {"plataforma.r2.qa": secrets.token_urlsafe(20)}
+        write_private(credentials, access)
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         self.config = {
             "version": 1, "environment": "development", "mount_id": self.mount, "owner": "CI",
@@ -112,8 +115,8 @@ class Fixture:
 
 
 @pytest.fixture
-def mount(tmp_path):
-    fixture = Fixture(tmp_path.resolve())
+def mount(tmp_path, request):
+    fixture = Fixture(tmp_path.resolve(), platform=getattr(request, "param", False))
     try:
         yield fixture
     finally:

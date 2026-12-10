@@ -108,6 +108,14 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
       - name: Identidad y ciclo de vida del montaje QA
         run: python -m pytest -q -p no:django scripts/calidad/tests/test_lanzador_qa.py
+      - name: Chromium para la fixture de sesión
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Tipos del runner de sesión
+        working-directory: frontend
+        run: npx tsc --ignoreConfig --noEmit --target es2022 --module node16 --strict --skipLibCheck --types node e2e/qa-dev/*.ts
+      - name: Sesión por roles · Chromium y MySQL 8.4
+        run: python -m pytest -q -p no:django scripts/calidad/tests/test_sesion_qa.py
 
   pos:
     name: Frontend · tipos, pruebas y calidad
