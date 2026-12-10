@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
     'feat/wt-fixture-login-consumidor-qa': [
-        'experience/accounts/tests/test_qa_session.py',
+        'experience/accounts/tests/views/test_qa_session.py',
         'frontend/__tests__/proxy.test.ts',
     ],
     'improve/seguridad-observabilidad': [

@@ -1,3 +1,5 @@
+"""Pruebas de las guardas HTTP de la entrega de sesión de QA."""
+
 from time import time
 from unittest.mock import patch
 
@@ -5,8 +7,11 @@ from django.test import SimpleTestCase, override_settings
 
 
 class QaSessionGateTests(SimpleTestCase):
+    """Acredita el cierre del canje para entornos y asignaciones ajenos."""
+
     # Falla si una llamada directa llega al custodio en un proceso ajeno a un montaje QA DEV.
     def test_canje_directo_cerrado_fuera_de_qa_dev(self):
+        """Rechaza acceso directo al canje antes de invocar el custodio."""
         scenarios = [
             ('production', {'component': 'api'}, '/config.json'),
             ('staging', {'component': 'api'}, '/config.json'),
@@ -24,6 +29,7 @@ class QaSessionGateTests(SimpleTestCase):
 
     # Falla si un contexto ajeno, una referencia vencida o un guion de acceso llega a la autenticación.
     def test_valida_la_asignacion_antes_de_autenticar(self):
+        """Conserva el estado previo y rechaza identidades y vigencias inválidas."""
         origin = 'http://qa-a.waiter.localhost:3117'
         identity = {'component': 'api', 'sha': 'a' * 40}
         base = {'referencia': 'f' * 48, 'caso': 'M-01', 'intento': 'ci-1', 'actor': 'mesero', 'sede': 1}
