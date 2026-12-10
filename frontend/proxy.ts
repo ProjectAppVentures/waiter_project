@@ -1,9 +1,7 @@
-import { createHash } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { NextResponse, type NextRequest } from 'next/server'
 
 import { isLocalHost, isPlatformHost, orgFromHost, qaCentralName, qaHost } from '@/lib/domain/tenant'
+import { admiteAccesoQa, qaIdentity } from '@/lib/server/qaRuntime'
 import { SITIO, type Sitio } from '@/lib/sitio'
 
 // Waiter es una sola app de Next que sirve tres sitios según el host:
@@ -25,22 +23,7 @@ const INTERNO = /^\/(diner|landing)(\/|$)/
 // pantalla en la ruta nueva, con su consulta. En el host del menú /plataforma sigue siendo del comensal.
 const CONSOLA_VIEJA = /^\/plataforma(?=\/|$)/
 const IDENTITY_PATH = '/__waiter_qa/identity'
-
-function readQaIdentity() {
-  if (!qaCentralName() || !process.env.WAITER_QA_RUNTIME) return null
-  try {
-    const { component, sha, checkout, mount_id, boot_id } = JSON.parse(process.env.WAITER_QA_RUNTIME)
-    if (component !== 'frontend' || checkout !== realpathSync(resolve(process.cwd(), '..'))
-      || typeof sha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)
-      || typeof boot_id !== 'string' || !/^[a-f0-9]{32}$/.test(boot_id)
-      || typeof mount_id !== 'string' || mount_id.length > 32 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(mount_id)) return null
-    return { component, sha, mount_id, boot_id, checkout_digest: createHash('sha256').update(checkout).digest('hex') }
-  } catch {
-    return null
-  }
-}
-
-const qaIdentity = readQaIdentity()
+const ACCESO_QA = /^\/(?:qa-acceso|(?:experience\/)?api\/qa\/v1\/(?:sesion|contexto))(?:\/|$)/
 
 export const esHostDelMenu = (host: string): boolean => {
   const qa = qaCentralName()
@@ -67,6 +50,7 @@ export type Decision = { tipo: 'pasar' } | { tipo: 'no-encontrado' } | { tipo: '
 export function decidir(host: string, pathname: string, desarrollo = false): Decision {
   const qa = qaCentralName()
   if (pathname === IDENTITY_PATH || (qa && !qaHost(host, qa))) return { tipo: 'no-encontrado' }
+  if (ACCESO_QA.test(pathname) && !admiteAccesoQa(host)) return { tipo: 'no-encontrado' }
   // La galería del kit es una herramienta local: el servidor publicado no sirve esta ruta.
   if (!desarrollo && (pathname === '/kit' || pathname.startsWith('/kit/'))) return { tipo: 'no-encontrado' }
   if (INTERNO.test(pathname)) return { tipo: 'no-encontrado' }

@@ -133,20 +133,64 @@ el origen acreditado. El destino del inicio universal se confirma antes de
 abrirla. Para una vista POS del dueño, el runner entra por la sede indicada
 desde la consola de la organización. Plataforma usa su propio origen y ámbito.
 
-El fixture hijo llama a
+#### Entrega a la pestaña titular · contrato v1
+
+Estabilidad entrega el JSON privado emitido por la receta mediante la vía
+protegida, con un nombre de archivo neutro. La titular abre `/qa-acceso` en
+su pestaña asignada del navegador integrado. Para una sesión preparada, usa el
+origen acreditado de la organización o de plataforma. Para un guion de acceso,
+registro, recuperación o cambio de contexto, usa el origen central para cotejar
+el estado previo y después abre el flujo ordinario que indica el guion.
+
+En el formulario, coteja caso, intento, actor ficticio e ID de sede del reparto.
+Deja la sede vacía para plataforma. Selecciona el JSON de referencia desde el
+selector del navegador. La página envía la referencia y esa identidad por
+POST al canje del mismo origen. Sólo lo admite un montaje de desarrollo
+acreditado por WT-002. El canje valida la referencia vigente, actor, sede,
+copia, arranques, caso, intento y ausencia de otra sesión en el origen.
+Antes del primer canje, la pantalla comprueba la ocupación de todos los
+orígenes habilitados de la copia con la misma partición del navegador. Cada
+origen devuelve sólo si recibió una cookie de sesión. Si alguno está ocupado o
+el navegador impide la comprobación, la entrada detiene el canje. La titular
+coteja con Estabilidad una partición aislada que pueda verificar por completo
+desde su interfaz admitida. Una pestaña nueva dentro de un perfil compartido
+puede conservar las cookies del perfil. La comprobación no altera sesiones
+existentes.
+El servidor abre la sesión mediante el inicio universal y su canje ordinario.
+La cookie de Waiter queda en el contexto de esa pestaña y la navegación abre la vista
+asignada. En estado previo, el canje no abre sesión ni ejecuta el formulario.
+
+El recibo v1 del canje indica receta, caso, intento, SHA servido, copia, actor,
+ámbito, propósito y vista. Excluye credenciales, referencias, pases y cookies.
+Ante un rechazo de origen o vigencia, conserva el contexto y pide la renovación
+por la vía protegida. La QA confirma con una lectura inocua el actor, sus
+permisos efectivos, ámbito y destino, y continúa en la misma pestaña. Para
+M-01, coteja que el mesero de A1 puede seguir en `/caja` con caja cerrada.
+
+Si el canje queda sin respuesta confirmable, la misma pestaña ofrece
+**Comprobar entrega** con la referencia del intento. Si recibió la cookie
+original, DEV coteja esa sesión y devuelve el recibo sin autenticar de nuevo.
+Si el servidor emitió la sesión y la pestaña carece de su cookie, el canje
+devuelve `sesion_emitida_sin_cookie`. Devuelve ese intento a DEV, que concilia
+la entrega, revoca sólo la sesión huérfana que pueda acreditar y emite un
+intento nuevo cuando proceda. Si falta el recibo o venció la referencia,
+DEV concilia el intento por la misma vía antes de renovar el acceso.
+
+El spec existente llama a
 `prepararSesionQa(page, testInfo, { config, referencia, caso, intento })`
-desde `frontend/e2e/qa-dev/sesionFixture.ts`. Usa la página del caso en el
-contexto aislado de QA con grabación de video, capturas automáticas y trace
-desactivados. El recibo devuelve actor, ámbito, sede y permisos, copia, destino
-y vista verificados. Las credenciales se leen del archivo privado del perfil y
-la sesión queda en el navegador del caso. El modo `login`, `registro`,
-`recuperacion`, `cambio-sesion` o `cambio-permisos` entrega sólo el estado
-previo. La QA titular ejecuta la acción del guion.
+desde `frontend/e2e/qa-dev/sesionFixture.ts`. El spec del consumidor usa la
+página y su selector de archivo. Ambos controles usan contextos aislados y
+desactivan video, capturas automáticas y trace.
 
 El paso `Sesión por roles · Chromium y MySQL 8.4` de `Validación de la ronda`
 ejecuta `python -m pytest -q -p no:django scripts/calidad/tests/test_sesion_qa.py`
 en una copia desechable. Acredita login y salida ordinarios, cambio de rol en
 el mismo contexto, destino y vista, sedes elegibles y ámbito de plataforma,
-referencias vencidas y ajenas, rechazo fuera de QA DEV y caja cerrada. La
-entrega, la primera carga en el contexto de la QA titular y el preflight
-operativo requieren una ronda habilitada.
+referencias vencidas y ajenas, rechazo fuera de QA DEV y caja cerrada. La prueba
+del consumidor cubre dos copias, conserva el baseline y verifica que M-01
+continúa en la misma página con los permisos de lectura del mesero. Comprueba
+la retoma con la misma sesión, la devolución sin cookie y la presencia de
+sesiones de otra organización o plataforma. Para el negativo por copia,
+ambos montajes sirven el SHA y la referencia de A sigue vigente al rechazarse
+en B. La entrega
+real a la QA titular y su primera carga siguen pendientes de una autorización.
