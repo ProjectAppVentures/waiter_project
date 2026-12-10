@@ -120,12 +120,13 @@ def platform_destination(user):
     return {**item, 'pass': issue_pass(platform_user=user)}
 
 
-def login_everywhere(data):
+def login_everywhere(data, querysets=None):
     data = payload(data, ('login', 'password'), ('login', 'password'))
     password = data['password']
     require(isinstance(password, str), *INVALID)
-    identities = [user for user in find_identities([Account.objects.select_related('organization'), PlatformUser.objects.all()], data['login'])
-                  if user.activated]
+    if querysets is None:
+        querysets = [Account.objects.select_related('organization'), PlatformUser.objects.all()]
+    identities = [user for user in find_identities(querysets, data['login']) if user.activated]
     if not identities:
         make_password(password)  # el mismo tiempo de respuesta exista o no la cuenta
     found = [user for user in identities if check_password(password, user.password)]

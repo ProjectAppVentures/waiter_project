@@ -2,19 +2,20 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 
 import pytest
 
-from test_lanzador_qa import ROOT, mount as mount
+from test_lanzador_qa import ROOT, Fixture, mount as mount
 
 
 def session(mount, command, case, *extra, reference=None):
     return subprocess.run(
-        [sys.executable, str(ROOT / "scripts/calidad/sesion_qa.py"), command,
+        [sys.executable, str(mount.checkout / "scripts/calidad/sesion_qa.py"), command,
          "--config", str(mount.config_path), "--caso", case, "--intento", "ci-1", *extra],
-        cwd=ROOT, capture_output=True, input=reference, text=True, timeout=150,
+        cwd=mount.checkout, capture_output=True, input=reference, text=True, timeout=150,
     )
 
 
@@ -25,8 +26,20 @@ def emitir(mount, case, purpose, view, *scope):
             "referencia": json.loads(result.stdout)["referencia"]}
 
 
+def chromium(spec, control):
+    browser = subprocess.run(
+        ["npx", "playwright", "test", "--config=e2e/qa-dev/playwright.config.ts", spec],
+        cwd=ROOT / "frontend", capture_output=True, text=True, timeout=660,
+        env={**os.environ, "WAITER_QA_SESION_CI": json.dumps(control)},
+    )
+    # El runner desactiva grabaciones. Sus comprobaciones excluyen materiales de autenticación.
+    if browser.returncode:
+        salida = re.sub(r"\b[a-f0-9]{48}\b", "[referencia reservada]", browser.stdout + browser.stderr)
+        pytest.fail(salida, pytrace=False)
+
+
 @pytest.mark.parametrize("mount", [True], indirect=True)
-def test_sesion_por_roles_en_chromium_preserva_el_corpus(mount):
+def test_sesion_por_roles_en_chromium_preserva_el_corpus(mount, tmp_path):
     # Falla si el runner evita el login, acepta referencias ajenas, elige una sede indebida o altera caja y negocio.
     mount.result("up", "creado", "--prepare")
     before = json.loads(mount.data_path.read_text())
@@ -55,18 +68,48 @@ def test_sesion_por_roles_en_chromium_preserva_el_corpus(mount):
     ]
     control = {"roles": roles, "previous": previous, "expired": expired, "origins": mount.config["origins"],
                "sites": {key: int(value) for key, value in sites.items()}}
-    browser = subprocess.run(
-        ["npx", "playwright", "test", "--config=e2e/qa-dev/playwright.config.ts"],
-        cwd=ROOT / "frontend", capture_output=True, text=True, timeout=660,
-        env={**os.environ, "WAITER_QA_SESION_CI": json.dumps(control)},
-    )
-    # El runner desactiva registro de navegador y devuelve comprobaciones sin materiales de autenticación.
-    assert browser.returncode == 0, browser.stdout + browser.stderr
+    chromium("sesion.check.ts", control)
+    site = int(sites["Sede QA A1"])
+    m01 = emitir(mount, "M-01", "preparacion", "/caja", "--actor", "mesero", "--sede", str(site))
+    chromium("acceso.check.ts", {
+        "m01": m01, "site": site, "copia": mount.mount, "sha": mount.config["sha"], "origins": control["origins"],
+        "cajero": roles["cajero"], "plataforma": roles["plataforma"], "expired": expired, "previous": previous,
+        "meseroB": roles["mesero.b1"], "sedeB": int(sites["Sede QA B1"]),
+    })
     mount.result("status", "listo")
     assert json.loads(mount.data_path.read_text()) == before
     assert set(inventory["business"].values()) == {0}
     assert all(row["cash"] == "cerrada" for row in inventory["restaurants"])
 
+    # Falla si B acepta una referencia aún vigente de A mientras las dos copias sirven el mismo SHA.
+    other = tmp_path / "copia-b"
+    other.mkdir()
+    checkout = tmp_path / "checkout-b"
+    subprocess.run(["git", "worktree", "add", "--detach", str(checkout), mount.config["sha"]],
+                   cwd=ROOT, check=True, capture_output=True, timeout=90)
+    try:
+        subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                       cwd=checkout / "frontend", check=True, timeout=360)
+        peer = Fixture(other.resolve(), slot="b", checkout=checkout.resolve())
+        try:
+            peer.result("up", "creado", "--prepare")
+            baseline = json.loads(peer.data_path.read_text())
+            peer_site = next(row["id"] for row in baseline["inventory"]["restaurants"] if row["name"] == "Sede QA A1")
+            from_a = emitir(mount, "M-01", "preparacion", "/caja", "--actor", "mesero", "--sede", str(site))
+            assert session(mount, "resolver", "M-01", reference=from_a["referencia"]).returncode == 0
+            fresh = emitir(peer, "M-01", "preparacion", "/caja", "--actor", "mesero", "--sede", str(peer_site))
+            chromium("acceso.check.ts", {
+                "m01": fresh, "ajena": from_a, "site": peer_site, "copia": peer.mount, "sha": peer.config["sha"],
+                "origins": peer.config["origins"],
+            })
+            assert session(mount, "resolver", "M-01", reference=from_a["referencia"]).returncode == 0
+            peer.result("status", "listo")
+            assert json.loads(peer.data_path.read_text()) == baseline
+        finally:
+            peer.close()
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(checkout)],
+                       cwd=ROOT, check=True, capture_output=True, timeout=120)
     mount.result("down", "detenido")
     stopped = session(mount, "resolver", "mesero", reference=roles["mesero"]["referencia"])
     assert stopped.returncode == 2 and "montaje QA DEV listo" in stopped.stderr

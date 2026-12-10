@@ -247,6 +247,7 @@ class Mount:
         api_env = {
             **system, "DJANGO_SETTINGS_MODULE": "experience_project.settings", "DJANGO_ENV": "development",
             "DJANGO_DEBUG": "false", "PYTHON_DOTENV_DISABLED": "1", "WAITER_QA_STATE_DIR": str(self.directory),
+            "WAITER_QA_MOUNT_CONFIG": str(self.source),
             "DJANGO_DB_ENGINE": "django.db.backends.mysql", "DJANGO_DB_NAME": db["name"],
             "DB_HOST": db["host"], "DB_PORT": str(db["port"]), "DB_USER": db["user"], "DB_PASSWORD": password,
             "POS_URL": origins["central"], "PLATFORM_URL": origins["platform"], "DINER_PUBLIC_URL": origins["menu"],
@@ -258,6 +259,7 @@ class Mount:
         front_env = {
             **system, "NODE_ENV": "development", "NEXT_TELEMETRY_DISABLED": "1",
             "NEXT_PUBLIC_WAITER_QA_CENTRAL_HOST": urlsplit(origins["central"]).hostname,
+            "WAITER_QA_ACCESS_HOSTS": ",".join(urlsplit(url).netloc for url in public if url != origins["menu"]),
             "EXPERIENCE_ORIGIN": origins["api"],
         }
         versions = (

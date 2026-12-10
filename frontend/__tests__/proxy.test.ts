@@ -48,6 +48,15 @@ describe('proxy: el host del menú es el comensal', () => {
 })
 
 describe('proxy: el dominio central y los hosts del POS', () => {
+  // Falla si se puede abrir la entrada o llegar al canje directamente en un frontend ordinario.
+  it.each(['/qa-acceso', '/qa-acceso/', '/experience/api/qa/v1/sesion', '/api/qa/v1/sesion', '/api/qa/v1/contexto'])(
+    '%s requiere una identidad QA DEV acreditada', (ruta) => {
+      for (const host of ['waiter.projectapp.co', 'qa-a.waiter.localhost:3117']) {
+        expect(proxy(pedido(host, ruta)).status).toBe(404)
+      }
+    },
+  )
+
   // Falla si el servidor ordinario publica la sonda QA aun con un host de aspecto válido.
   it('mantiene la sonda QA fuera del enrutamiento ordinario', () => {
     expect(decidir('qa-a.waiter.localhost:3117', '/__waiter_qa/identity', true)).toEqual({ tipo: 'no-encontrado' })

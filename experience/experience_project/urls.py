@@ -23,6 +23,7 @@ from whatsapp.views import webhook as whatsapp_webhook
 
 
 from assistant.api import ProfileView
+from accounts.qa_session import QaContextView, QaSessionView
 
 urlpatterns = [
     path('', include('delivery.urls')),
@@ -32,6 +33,8 @@ urlpatterns = [
     path('api/pos/v1/', include('whatsapp.urls')),
     # El inicio universal: sin organización, para todas las personas (accounts/universal.py).
     path('api/access/v1/', include('accounts.universal')),
+    path('api/qa/v1/sesion', QaSessionView.as_view(http_method_names=['post'])),
+    path('api/qa/v1/contexto', QaContextView.as_view(http_method_names=['post', 'options'])),
     path('api/platform/v1/', include('tenancy.urls')),
     path('api/pos/v1/', include('tenancy.pos_urls')),
     path('api/pos/v1/', include('catalog.urls')),

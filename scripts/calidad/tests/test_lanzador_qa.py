@@ -53,9 +53,10 @@ def new_ports():
 
 
 class Fixture:
-    def __init__(self, path, *, platform=False):
+    def __init__(self, path, *, platform=False, slot="a", checkout=ROOT):
         path.chmod(0o700)
         self.directory = path
+        self.checkout = checkout
         self.mount = "ci-wt2-" + secrets.token_hex(4)
         self.volume = f"waiter-qa-{self.mount}"
         self.config_path = path / "config.json"
@@ -63,7 +64,7 @@ class Fixture:
         self.data_path = path / "perfil-datos.json"
         self.ports = new_ports()
         front_port, api_port, mysql = self.ports
-        host = f"qa-a.waiter.localhost:{front_port}"
+        host = f"qa-{slot}.waiter.localhost:{front_port}"
         credentials = path / "accesos.json"
         actors = ("dueno", "encargado", "cajero", "mesero", "mesero.a2", "mesero.b1")
         access = {"db_password": secrets.token_urlsafe(32),
@@ -71,10 +72,10 @@ class Fixture:
         if platform:
             access["platform"] = {"plataforma.r2.qa": secrets.token_urlsafe(20)}
         write_private(credentials, access)
-        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
         self.config = {
             "version": 1, "environment": "development", "mount_id": self.mount, "owner": "CI",
-            "checkout": str(ROOT), "sha": sha, "profile": "caja-cerrada", "profile_version": 1,
+            "checkout": str(checkout), "sha": sha, "profile": "caja-cerrada", "profile_version": 1,
             "namespace": "wt2-ci", "state_dir": str(path), "credentials_ref": str(credentials),
             "python": sys.executable,
             "db": {"host": "127.0.0.1", "port": mysql, "source": "waiter_qa_source",
@@ -89,8 +90,9 @@ class Fixture:
         write_private(self.config_path, self.config)
 
     def invoke(self, command, *extra):
-        return subprocess.run(["bash", str(DEV), "qa", command, "--config", str(self.config_path), *extra],
-                              cwd=ROOT, capture_output=True, text=True, timeout=440)
+        return subprocess.run(["bash", str(self.checkout / DEV.relative_to(ROOT)),
+                               "qa", command, "--config", str(self.config_path), *extra],
+                              cwd=self.checkout, capture_output=True, text=True, timeout=440)
 
     def result(self, command, expected, *extra):
         execution = self.invoke(command, *extra)
@@ -113,6 +115,13 @@ class Fixture:
     def resources(self):
         return docker("ps", "-aq", "--filter", f"label=io.waiter.qa.mount={self.mount}").splitlines()
 
+    def close(self):
+        if self.receipt_path.exists():
+            self.invoke("down")
+        for container in self.resources():
+            docker("rm", "--force", container, check=False)
+        docker("volume", "rm", self.volume, check=False)
+
 
 @pytest.fixture
 def mount(tmp_path, request):
@@ -120,11 +129,7 @@ def mount(tmp_path, request):
     try:
         yield fixture
     finally:
-        if fixture.receipt_path.exists():
-            fixture.invoke("down")
-        for container in fixture.resources():
-            docker("rm", "--force", container, check=False)
-        docker("volume", "rm", fixture.volume, check=False)
+        fixture.close()
 
 
 def test_identidad_de_django_solo_lee_el_registro_qa_de_desarrollo(monkeypatch):
