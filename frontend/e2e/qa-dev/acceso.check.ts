@@ -25,6 +25,12 @@ type CapturaCanje = { cuerpo: Awaited<ReturnType<APIResponse['json']>>; cache: s
 type Capturador = (perder: boolean) => Promise<CapturaCanje>
 const capturadores = new WeakMap<Page, Capturador>()
 
+declare global {
+  interface Window {
+    capturarCanjeCi: (dato: CapturaCanje) => Promise<boolean>
+  }
+}
+
 async function instrumentarCanje(page: Page) {
   if (capturadores.has(page)) return
   let pendiente: { guardar: (dato: CapturaCanje) => void; perder: boolean } | undefined
@@ -35,14 +41,13 @@ async function instrumentarCanje(page: Page) {
     return captura?.perder ?? false
   })
   await page.addInitScript((path) => {
-    const browser = window as Window & { capturarCanjeCi: (dato: CapturaCanje) => Promise<boolean> }
-    const fetchReal = browser.fetch.bind(browser)
-    browser.fetch = async (...args) => {
+    const fetchReal = window.fetch.bind(window)
+    window.fetch = async (...args) => {
       const response = await fetchReal(...args)
-      if (new URL(response.url).pathname === path) {
+      if (response.url && new URL(response.url).pathname === path) {
         // Lee una copia antes de entregar la respuesta que hace navegar el documento.
         const cuerpo = await response.clone().json().catch(() => null)
-        const perder = await browser.capturarCanjeCi({ cuerpo, cache: response.headers.get('cache-control') })
+        const perder = await window.capturarCanjeCi({ cuerpo, cache: response.headers.get('cache-control') })
         if (perder) throw new TypeError('Respuesta interrumpida por el control de CI.')
       }
       return response
