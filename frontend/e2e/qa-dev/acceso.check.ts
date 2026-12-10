@@ -21,9 +21,38 @@ const API = '/experience/api'
 const CANJE = API + '/qa/v1/sesion'
 const ORG = 'wt2-ci-a'
 const cookiesQa = ['waiter_sid', 'waiter_platform_sid']
-type CapturaCanje = { cuerpo: Awaited<ReturnType<APIResponse['json']>>; cabeceras: ReturnType<APIResponse['headers']> }
+type CapturaCanje = { cuerpo: Awaited<ReturnType<APIResponse['json']>>; cache: string | null }
+type Capturador = (perder: boolean) => Promise<CapturaCanje>
+const capturadores = new WeakMap<Page, Capturador>()
+
+async function instrumentarCanje(page: Page) {
+  if (capturadores.has(page)) return
+  let pendiente: { guardar: (dato: CapturaCanje) => void; perder: boolean } | undefined
+  await page.exposeFunction('capturarCanjeCi', (dato: CapturaCanje) => {
+    const captura = pendiente
+    pendiente = undefined
+    captura?.guardar(dato)
+    return captura?.perder ?? false
+  })
+  await page.addInitScript((path) => {
+    const browser = window as Window & { capturarCanjeCi: (dato: CapturaCanje) => Promise<boolean> }
+    const fetchReal = browser.fetch.bind(browser)
+    browser.fetch = async (...args) => {
+      const response = await fetchReal(...args)
+      if (new URL(response.url).pathname === path) {
+        // Lee una copia antes de entregar la respuesta que hace navegar el documento.
+        const cuerpo = await response.clone().json().catch(() => null)
+        const perder = await browser.capturarCanjeCi({ cuerpo, cache: response.headers.get('cache-control') })
+        if (perder) throw new TypeError('Respuesta interrumpida por el control de CI.')
+      }
+      return response
+    }
+  }, CANJE)
+  capturadores.set(page, (perder) => new Promise((guardar) => { pendiente = { guardar, perder } }))
+}
 
 async function llenar(page: Page, origin: string, input: SolicitudSesionQa, actor = '', site?: number) {
+  await instrumentarCanje(page)
   await page.goto(origin + '/qa-acceso')
   await page.getByLabel('Caso', { exact: true }).fill(input.caso)
   await page.getByLabel('Intento').fill(input.intento)
@@ -38,19 +67,14 @@ async function llenar(page: Page, origin: string, input: SolicitudSesionQa, acto
 }
 
 async function canjear(page: Page, button: string, perderRespuesta = false) {
-  let guardar!: (captura: CapturaCanje) => void
-  const api = new Promise<CapturaCanje>((resolve) => { guardar = resolve })
-  // Captura el recibo real fuera del documento que va a navegar. La respuesta conserva su cookie ordinaria.
-  await page.route('**' + CANJE, async (route) => {
-    const original = await route.fetch()
-    guardar({ cuerpo: await original.json(), cabeceras: original.headers() })
-    await route.fulfill(perderRespuesta ? { response: original, status: 502 } : { response: original })
-  }, { times: 1 })
+  const capturar = capturadores.get(page)
+  if (!capturar) throw new Error('Falta el control del canje en la pestaña.')
+  const api = capturar(perderRespuesta)
   const red = page.waitForResponse((r) => new URL(r.url()).pathname === CANJE && r.request().method() === 'POST')
   const [response, original] = await Promise.all([red, api, page.getByRole('button', { name: button }).click()])
   return {
     status: () => response.status(), ok: () => response.ok(),
-    json: () => original.cuerpo, headers: () => original.cabeceras,
+    json: () => original.cuerpo, cache: original.cache,
   }
 }
 
@@ -148,7 +172,7 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
     alcance: { org: ORG, role: 'waiter', site: { id: site, name: 'Sede QA A1' } },
   })
   expect(receipt.sha).toBe(control.sha)
-  expect(response.headers()['cache-control']).toBe('no-store')
+  expect(response.cache).toBe('no-store')
   await page.waitForURL(origin + '/caja')
   expect(context.pages()).toStrictEqual([page])
   expect(await autentica()).toEqual(['waiter_sid'])
@@ -186,7 +210,7 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
     const pageB = await otro.newPage()
     expect((await otro.cookies()).filter(({ name }) => cookiesQa.includes(name))).toHaveLength(0)
     // Falla si una respuesta incompleta obliga a autenticar de nuevo o cambia la asistencia del primer canje.
-    expect((await consumir(pageB, origin, control.cajero, 'cajero', site, true)).status()).toBe(502)
+    expect((await consumir(pageB, origin, control.cajero, 'cajero', site, true)).ok()).toBe(true)
     await expect(pageB.getByRole('alert')).toContainText('sin respuesta')
     const primero = await leerM01(pageB, site)
     expect(primero.asistencia).toBeTruthy()
