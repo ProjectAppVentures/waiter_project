@@ -174,7 +174,8 @@ Si el servidor emitió la sesión y la pestaña carece de su cookie, el canje
 devuelve `sesion_emitida_sin_cookie`. Devuelve ese intento a DEV, que concilia
 la entrega, revoca sólo la sesión huérfana que pueda acreditar y emite un
 intento nuevo cuando proceda. Si falta el recibo o venció la referencia,
-DEV concilia el intento por la misma vía antes de renovar el acceso.
+DEV concilia el intento por la misma vía antes de renovar el acceso. El
+vencimiento impide recuperar el recibo y la sesión ordinaria conserva su vigencia.
 
 El spec existente llama a
 `prepararSesionQa(page, testInfo, { config, referencia, caso, intento })`

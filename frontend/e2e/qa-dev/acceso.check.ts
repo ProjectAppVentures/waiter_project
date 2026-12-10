@@ -153,6 +153,16 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
   await page.waitForURL(origin + '/caja')
   expect(await leerM01(page, site)).toEqual(lectura)
 
+  // Falla si una referencia caducada puede recuperar el recibo de una sesión ordinaria que sigue abierta.
+  if (control.expired) {
+    const cookie = (await context.cookies()).find(({ name }) => name === 'waiter_sid')?.value
+    const vencida = await pedirDesdeApi(page, origin, control.expired, 'mesero', site, true)
+    expect(vencida.status()).toBe(403)
+    expect((await vencida.json()).error).toBe('referencia_no_admitida')
+    expect(Boolean(cookie) && (await context.cookies()).find(({ name }) => name === 'waiter_sid')?.value === cookie).toBe(true)
+    expect(await leerM01(page, site)).toEqual(lectura)
+  }
+
   if (!control.cajero || !control.plataforma || !control.meseroB || !control.sedeB) return
   expect((await pedirDesdeApi(page, origin, control.cajero, 'cajero', site)).status()).toBe(409)
   const otro = await browser.newContext()
