@@ -3,6 +3,8 @@
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
+from plataforma_qa import ACTOR_PLATAFORMA, plataforma_qa_defaults
+
 
 class ProfileError(Exception):
     pass
@@ -29,13 +31,13 @@ def validate_passwords(passwords):
     )
 
 
-def create(config, passwords):
+def create(config, passwords, *, platform_password=None):
     from django.contrib.auth.hashers import make_password
 
     from accounts.models import Account
     from catalog.services import seed_organization
     from tables.models import Table
-    from tenancy.models import Organization, Restaurant
+    from tenancy.models import Organization, PlatformUser, Restaurant
 
     organizations = {}
     for key, capacity in (("a", 2), ("b", 1)):
@@ -60,24 +62,30 @@ def create(config, passwords):
         if site:
             person.restaurants.add(restaurants[site])
 
+    if platform_password is not None:
+        PlatformUser.objects.create(username=ACTOR_PLATAFORMA, **plataforma_qa_defaults(platform_password))
+
     # La señal de alta de la sede crea el salón base.
     Table.objects.create(floor=restaurants["a1"].floors.get(), number=1)
 
 
-def business_inventory(config, *, initial):
+def business_inventory(config, *, initial, with_platform):
     from accounts.models import Attendance, LoginPass, Session
     from notifications.models import Notification
     from sales.models import CashMove, CashShift, Course, Order, Payment
-    from tenancy.models import PlatformUser
+    from tenancy.models import PlatformSession, PlatformUser
 
     mail = Path(config["state_dir"]) / "mail"
     if mail.is_symlink() or (mail.exists() and not mail.is_dir()):
         raise ProfileError("El correo del perfil no usa un directorio propio.")
     models = {
         "openings": CashShift, "cash_moves": CashMove, "orders": Order, "payments": Payment,
-        "courses": Course, "notifications": Notification, "platform_users": PlatformUser,
+        "courses": Course, "notifications": Notification,
     }
+    if not with_platform:
+        models["platform_users"] = PlatformUser
     if initial:
+        models["platform_sessions"] = PlatformSession
         models.update({"sessions": Session, "attendances": Attendance, "login_passes": LoginPass})
     changes = [key for key, model in models.items() if model.objects.exists()]
     if mail.is_dir() and any(mail.iterdir()):
@@ -103,14 +111,29 @@ def permissions_for(account):
     return entries
 
 
-def inventory(config, passwords, *, initial=False):
+def platform_actor(password):
+    from django.contrib.auth.hashers import check_password
+
+    from tenancy.models import PlatformUser
+
+    people = list(PlatformUser.objects.order_by("pk")[:2])
+    if len(people) != 1:
+        raise ProfileError("El perfil de sesión exige un único operador ficticio de plataforma.")
+    person = people[0]
+    if (person.username != ACTOR_PLATAFORMA or person.role != "operator" or not person.active
+            or not person.activated or person.two_factor or not check_password(password, person.password)):
+        raise ProfileError("El operador de plataforma difiere de la receta o del acceso protegido.")
+    return {ACTOR_PLATAFORMA: {"id": person.pk, "name": person.name, "role": person.role}}
+
+
+def inventory(config, passwords, *, initial=False, platform_password=None):
     from django.contrib.auth.hashers import check_password
 
     from accounts.models import Account
     from tables.models import Table
     from tenancy.models import Organization, Restaurant
 
-    business = business_inventory(config, initial=initial)
+    business = business_inventory(config, initial=initial, with_platform=platform_password is not None)
     organizations = {
         org.slug: {"id": str(org.pk), "name": org.name, "status": org.status, "plan": org.plan,
                    "role_policy": org.role_policy, "max_restaurants": org.max_restaurants,
@@ -149,6 +172,9 @@ def inventory(config, passwords, *, initial=False):
         "url_template": f"{config['origins']['menu']}/{site.organization.slug}/{site.slug}/t/{{token}}",
         "access_ref": {"model": "tables.Table", "id": table.pk, "field": "token"},
     }
-    return {"organizations": organizations, "restaurants": restaurants, "actors": actors,
+    data = {"organizations": organizations, "restaurants": restaurants, "actors": actors,
             "m01": {"actor": "mesero", "restaurant_id": site.pk, "path": "/caja"},
             "qr": qr, "business": business}
+    if platform_password is not None:
+        data["platform"] = platform_actor(platform_password)
+    return data

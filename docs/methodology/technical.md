@@ -96,3 +96,57 @@ se comprueba durante el montaje autorizado.
 corpus. El mismo recibo guarda la verificación de parada y los pendientes
 si queda un recurso sin acreditar. Las salidas de prueba se aíslan en el
 montaje. El arranque no hereda archivos de entorno del servicio.
+
+### Fixture de sesión por roles QA DEV
+
+La raíz usa el perfil de caja cerrada v1 y un arranque acreditado de WT-002.
+Emite un archivo privado por caso e intento en el directorio del montaje. La
+referencia vence a los 15 minutos como máximo y queda vinculada al montaje, SHA,
+titular y arranques de frontend y API. Estabilidad entrega el identificador por
+el canal protegido del proyecto. La sesión autenticada sigue la vigencia
+ordinaria de Waiter.
+
+| ACTOR FICTICIO | ÁMBITO | DESTINO NATURAL CON CAJA CERRADA |
+|---|---|---|
+| dueno | Organización A. Las sedes elegibles salen de la política del servidor. | /organizacion |
+| encargado | Organización A, sede A2 | /dashboard |
+| cajero | Organización A, sede A1 | /caja |
+| mesero, mesero.a2, mesero.b1 | Sedes A1, A2 y B1 respectivamente | /caja |
+| plataforma.r2.qa | Operador de plataforma | /platform |
+
+Para incluir plataforma en un montaje nuevo autorizado, el JSON privado de
+credenciales acepta la sección opcional `platform` con una entrada
+`plataforma.r2.qa` y su contraseña ficticia. La semilla reutiliza la identidad
+de operador de CI y prepara el perfil de caja cerrada. Los montajes v1 sin
+esa sección conservan su inventario y los consumidores de
+`seed_ronda.py` conservan su receta de caja abierta y su salida.
+
+Este ejemplo emite una referencia para un montaje autorizado.
+
+```bash
+python3 scripts/calidad/sesion_qa.py emitir --config "$CONFIG" --caso M-01 \
+  --intento m01-a --actor mesero --sede "$SEDE_A1" --vista /caja --proposito preparacion
+```
+
+Usa el ID efectivo de sede del manifiesto. La vista es una ruta de pantalla en
+el origen acreditado. El destino del inicio universal se confirma antes de
+abrirla. Para una vista POS del dueño, el runner entra por la sede indicada
+desde la consola de la organización. Plataforma usa su propio origen y ámbito.
+
+El fixture hijo llama a
+`prepararSesionQa(page, testInfo, { config, referencia, caso, intento })`
+desde `frontend/e2e/qa-dev/sesionFixture.ts`. Usa la página del caso en el
+contexto aislado de QA con grabación de video, capturas automáticas y trace
+desactivados. El recibo devuelve actor, ámbito, sede y permisos, copia, destino
+y vista verificados. Las credenciales se leen del archivo privado del perfil y
+la sesión queda en el navegador del caso. El modo `login`, `registro`,
+`recuperacion`, `cambio-sesion` o `cambio-permisos` entrega sólo el estado
+previo. La QA titular ejecuta la acción del guion.
+
+El paso `Sesión por roles · Chromium y MySQL 8.4` de `Validación de la ronda`
+ejecuta `python -m pytest -q -p no:django scripts/calidad/tests/test_sesion_qa.py`
+en una copia desechable. Acredita login y salida ordinarios, cambio de rol en
+el mismo contexto, destino y vista, sedes elegibles y ámbito de plataforma,
+referencias vencidas y ajenas, rechazo fuera de QA DEV y caja cerrada. La
+entrega, la primera carga en el contexto de la QA titular y el preflight
+operativo requieren una ronda habilitada.

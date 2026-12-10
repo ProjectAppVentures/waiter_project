@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 from perfil_caja_cerrada import ProfileError, create, inventory, validate_passwords
+from plataforma_qa import ACTOR_PLATAFORMA
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE_DB = "waiter_qa_source"
@@ -303,6 +304,14 @@ def run_profile(config, command):
 
         passwords = credentials.get("accounts")
         require(validate_passwords(passwords), "Faltan credenciales ficticias válidas para los actores del perfil.")
+        platform_password = None
+        if "platform" in credentials:
+            platform = credentials["platform"]
+            require(isinstance(platform, dict) and platform.keys() == {ACTOR_PLATAFORMA},
+                    "La sección de plataforma requiere el operador ficticio de la receta.")
+            platform_password = platform[ACTOR_PLATAFORMA]
+            require(isinstance(platform_password, str) and 8 <= len(platform_password) <= 128,
+                    "Falta una credencial ficticia válida de plataforma.")
         identity["server_uuid"] = mysql_identity(connection, SOURCE_DB)
         name = config["db"]["name"]
         if saved is not None:
@@ -311,7 +320,7 @@ def run_profile(config, command):
             connection.settings_dict["NAME"] = name
             require(mysql_identity(connection, name) == identity["server_uuid"], "Cambió el servidor MySQL.")
             require(saved.get("schema_version") == schema_identity(connection), "Cambió el esquema del perfil.")
-            require(saved.get("inventory") == inventory(config, passwords), "El estado del perfil difiere del manifiesto.")
+            require(saved.get("inventory") == inventory(config, passwords, platform_password=platform_password), "El estado del perfil difiere del manifiesto.")
             return ("reutilizado" if command == "prepare" else "verificado"), saved
 
         with connection.cursor() as cursor:
@@ -322,8 +331,8 @@ def run_profile(config, command):
         require(mysql_identity(connection, name) == identity["server_uuid"], "Cambió el servidor MySQL.")
         schema = schema_identity(connection)
         with transaction.atomic():
-            create(config, passwords)
-            data = inventory(config, passwords, initial=True)
+            create(config, passwords, platform_password=platform_password)
+            data = inventory(config, passwords, initial=True, platform_password=platform_password)
         manifest = {"version": 1, "state": "listo", "config": config, "database": identity,
                     "schema_version": schema, "inventory": data, "initial_access": INITIAL_ACCESS}
         publish(path, manifest, fd)

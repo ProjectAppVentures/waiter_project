@@ -419,6 +419,19 @@ class Mount:
         return "detenido"
 
 
+def load_mount_config(path, *, check_runtime=True):
+    raw = private_json(path)
+    config = validate_config(raw, check_checkout=check_runtime, unassigned_container=True)
+    if check_runtime:
+        require(urlsplit(config["origins"]["central"]).scheme == "http",
+                "El lanzador QA local sólo sirve HTTP. Un origen HTTPS requiere terminación TLS.")
+    python = Path(raw.get("python", str(ROOT / "experience/venv/bin/python")))
+    require(python.is_absolute() and Path(os.path.abspath(python)) == python,
+            "Se requiere una ruta absoluta para el intérprete Python de la copia.")
+    # Invocar el venv por su enlace de entrada conserva su instalación aislada.
+    return {**config, "python": str(python)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("up", "status", "down"))
@@ -427,16 +440,7 @@ def main():
     args = parser.parse_args()
     try:
         require(not args.prepare or args.action == "up", "Sólo up admite --prepare.")
-        raw = private_json(args.config)
-        config = validate_config(raw, check_checkout=args.action != "down", unassigned_container=True)
-        if args.action in ("up", "status"):
-            require(urlsplit(config["origins"]["central"]).scheme == "http",
-                    "El lanzador QA local sólo sirve HTTP. Un origen HTTPS requiere terminación TLS.")
-        python = Path(raw.get("python", str(ROOT / "experience/venv/bin/python")))
-        require(python.is_absolute() and Path(os.path.abspath(python)) == python,
-                "Se requiere una ruta absoluta para el intérprete Python de la copia.")
-        # Invocar el venv por su enlace de entrada conserva su instalación aislada.
-        config["python"] = str(python)
+        config = load_mount_config(args.config, check_runtime=args.action != "down")
         with locked(Path(config["state_dir"]), write=args.action != "status") as fd:
             mount = Mount(config, fd, args.config.absolute())
             result = mount.execute(args.action, args.prepare)
