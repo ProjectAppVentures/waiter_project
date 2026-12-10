@@ -105,7 +105,7 @@ async function exigirContextoOcupado(page: Page, origin: string, input: Solicitu
   page.on('request', registrar)
   try {
     await page.getByRole('button', { name: 'Preparar acceso' }).click()
-    await expect(page.getByRole('alert')).toContainText('El contexto conserva una sesión')
+    await expect(page.getByRole('alert').filter({ hasText: 'El contexto conserva una sesión' })).toBeVisible()
     expect(envios).toHaveLength(0)
   } finally {
     page.off('request', registrar)
@@ -216,7 +216,7 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
     expect((await otro.cookies()).filter(({ name }) => cookiesQa.includes(name))).toHaveLength(0)
     // Falla si una respuesta incompleta obliga a autenticar de nuevo o cambia la asistencia del primer canje.
     expect((await consumir(pageB, origin, control.cajero, 'cajero', site, true)).ok()).toBe(true)
-    await expect(pageB.getByRole('alert')).toContainText('sin respuesta')
+    await expect(pageB.getByRole('alert').filter({ hasText: 'El intento quedó sin respuesta' })).toBeVisible()
     const primero = await leerM01(pageB, site)
     expect(primero.asistencia).toBeTruthy()
     const cookie = (await otro.cookies()).find(({ name }) => name === 'waiter_sid')?.value
