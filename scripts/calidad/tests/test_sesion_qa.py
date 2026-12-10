@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -32,7 +33,9 @@ def chromium(spec, control):
         env={**os.environ, "WAITER_QA_SESION_CI": json.dumps(control)},
     )
     # El runner desactiva grabaciones. Sus comprobaciones excluyen materiales de autenticación.
-    assert browser.returncode == 0, browser.stdout + browser.stderr
+    if browser.returncode:
+        salida = re.sub(r"\b[a-f0-9]{48}\b", "[referencia reservada]", browser.stdout + browser.stderr)
+        pytest.fail(salida, pytrace=False)
 
 
 @pytest.mark.parametrize("mount", [True], indirect=True)

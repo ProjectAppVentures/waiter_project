@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type APIResponse, type Page } from '@playwright/test'
 
 import type { SolicitudSesionQa } from './sesionFixture'
 
@@ -21,6 +21,7 @@ const API = '/experience/api'
 const CANJE = API + '/qa/v1/sesion'
 const ORG = 'wt2-ci-a'
 const cookiesQa = ['waiter_sid', 'waiter_platform_sid']
+type CapturaCanje = { cuerpo: Awaited<ReturnType<APIResponse['json']>>; cabeceras: ReturnType<APIResponse['headers']> }
 
 async function llenar(page: Page, origin: string, input: SolicitudSesionQa, actor = '', site?: number) {
   await page.goto(origin + '/qa-acceso')
@@ -36,11 +37,26 @@ async function llenar(page: Page, origin: string, input: SolicitudSesionQa, acto
   })
 }
 
-async function consumir(page: Page, origin: string, input: SolicitudSesionQa, actor = '', site?: number) {
+async function canjear(page: Page, button: string, perderRespuesta = false) {
+  let guardar!: (captura: CapturaCanje) => void
+  const api = new Promise<CapturaCanje>((resolve) => { guardar = resolve })
+  // Captura el recibo real fuera del documento que va a navegar. La respuesta conserva su cookie ordinaria.
+  await page.route('**' + CANJE, async (route) => {
+    const original = await route.fetch()
+    guardar({ cuerpo: await original.json(), cabeceras: original.headers() })
+    await route.fulfill(perderRespuesta ? { response: original, status: 502 } : { response: original })
+  }, { times: 1 })
+  const red = page.waitForResponse((r) => new URL(r.url()).pathname === CANJE && r.request().method() === 'POST')
+  const [response, original] = await Promise.all([red, api, page.getByRole('button', { name: button }).click()])
+  return {
+    status: () => response.status(), ok: () => response.ok(),
+    json: () => original.cuerpo, headers: () => original.cabeceras,
+  }
+}
+
+async function consumir(page: Page, origin: string, input: SolicitudSesionQa, actor = '', site?: number, perderRespuesta = false) {
   await llenar(page, origin, input, actor, site)
-  const recibo = page.waitForResponse((r) => new URL(r.url()).pathname === CANJE && r.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Preparar acceso' }).click()
-  return recibo
+  return canjear(page, 'Preparar acceso', perderRespuesta)
 }
 
 function pedirDesdeApi(page: Page, origin: string, input: SolicitudSesionQa, actor: string, sede: number, retomar = false) {
@@ -170,19 +186,14 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
     const pageB = await otro.newPage()
     expect((await otro.cookies()).filter(({ name }) => cookiesQa.includes(name))).toHaveLength(0)
     // Falla si una respuesta incompleta obliga a autenticar de nuevo o cambia la asistencia del primer canje.
-    await pageB.route('**' + CANJE, async (route) => {
-      const original = await route.fetch()
-      await route.fulfill({ response: original, status: 502 })
-    }, { times: 1 })
-    expect((await consumir(pageB, origin, control.cajero, 'cajero', site)).status()).toBe(502)
+    expect((await consumir(pageB, origin, control.cajero, 'cajero', site, true)).status()).toBe(502)
     await expect(pageB.getByRole('alert')).toContainText('sin respuesta')
     const primero = await leerM01(pageB, site)
     expect(primero.asistencia).toBeTruthy()
     const cookie = (await otro.cookies()).find(({ name }) => name === 'waiter_sid')?.value
     expect(Boolean(cookie)).toBe(true)
-    const retoma = pageB.waitForResponse((r) => new URL(r.url()).pathname === CANJE && r.request().method() === 'POST')
-    await pageB.getByRole('button', { name: 'Comprobar entrega' }).click()
-    expect((await (await retoma).json()).estado).toBe('recuperada')
+    const retoma = await canjear(pageB, 'Comprobar entrega')
+    expect((await retoma.json()).estado).toBe('recuperada')
     await pageB.waitForURL(origin + '/caja')
     expect(await leerM01(pageB, site)).toEqual(primero)
     expect(primero).toMatchObject({ role: 'cashier', charge: true, shift: null })
