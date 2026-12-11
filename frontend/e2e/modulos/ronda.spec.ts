@@ -314,7 +314,9 @@ test('WT-093-C04 aplica los tres módulos en Poblado y conserva el pedido y el s
     await expect(detalle.getByText('Pedido #' + datos.order.slice(0, 8), { exact: true })).toBeVisible()
     const linea = detalle.locator('.sm-receipt-lines > div')
     await expect(linea).toHaveCount(1)
-    await expect(linea.getByText(datos.product.name, { exact: true, selector: 'strong' })).toBeVisible()
+    const nombre = linea.locator('strong').filter({ hasText: datos.product.name })
+    await expect(nombre).toHaveText(datos.product.name)
+    await expect(nombre).toBeVisible()
     const total = detalle.locator('.sm-receipt-total').filter({ hasText: 'Total del pedido' }).locator('strong')
     await expect(total).toHaveText(/^\$\s*22\.000$/)
     await registrar('WT-093-C04-fidelizacion', {
