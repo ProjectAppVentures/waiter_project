@@ -67,8 +67,11 @@ def migrar_poblado(sede, piso, principal, contraste):
 
 
 def sembrar():
+    from accounts.models import Account
     from catalog.models import Category, Product, RestaurantPrice
+    from django.contrib.auth.hashers import make_password
     from django.db import transaction
+    from sales.models import CashShift
     from tables.models import Table
     from tenancy.models import Organization, Restaurant
 
@@ -95,7 +98,33 @@ def sembrar():
             plato.categories.add(categoria)
         RestaurantPrice.objects.get_or_create(restaurant=laureles, product=Product.objects.get(
             organization=multiple, name="Arepa QA"), defaults={"price": 19000})
-        return migrar_poblado(poblado, piso, principal, contraste)
+        cajero, _ = Account.objects.get_or_create(
+            organization=multiple, username="cajero-wt093-c05",
+            defaults={"name": "Cajero ficticio C05", "role": "cashier", "activated": True,
+                      "email": "cajero-wt093-c05@example.invalid", "password": make_password(None)},
+        )
+        cajero.restaurants.set([poblado])
+        turno = CashShift.objects.select_for_update().filter(restaurant=poblado, state="open").first()
+        if cajero.role != "cashier" or (turno and (turno.opened_by_id != cajero.pk or turno.opening_cash != 0)):
+            raise RuntimeError("La caja ficticia de C05 debe pertenecer al cajero de Poblado y tener fondo cero.")
+        # El migrador de planos exige caja cerrada. Al resembrar, sólo cambia el turno de esta
+        # fixture dentro de la transacción y se restablece su estado antes de confirmar.
+        if turno:
+            turno.state = "closed"
+            turno.save(update_fields=["state"])
+        datos = migrar_poblado(poblado, piso, principal, contraste)
+        if turno:
+            turno.state = "open"
+            turno.save(update_fields=["state"])
+        else:
+            turno = CashShift.objects.create(restaurant=poblado, opened_by=cajero, opening_cash=0)
+        datos["caja_c05"] = {
+            "organizacion": turno.opened_by.organization.slug, "sede": turno.restaurant.slug,
+            "turno_id": turno.pk, "estado": turno.state, "fondo": float(turno.opening_cash),
+            "cajero_id": turno.opened_by_id, "rol": turno.opened_by.role,
+            "sedes_cajero": list(turno.opened_by.restaurants.values_list("slug", flat=True)),
+        }
+        return datos
 
 
 def referencias():
