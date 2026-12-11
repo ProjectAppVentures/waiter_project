@@ -127,14 +127,18 @@ jobs:
           if-no-files-found: error
 
       - name: Cualificación y retoma ficticia · Chromium y MySQL 8.4
+        id: retoma
         run: |
           python -m pytest -q -p no:django scripts/calidad/tests/test_cualificar_qa.py scripts/calidad/tests/test_respaldo_qa.py scripts/calidad/tests/test_retoma_qa.py --junitxml=test-results/wt-116-117.xml
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.retoma.outcome == 'success' || steps.retoma.outcome == 'failure') }}
         with:
           name: wt-116-117-cualificacion-retoma
           path: |
             test-results/wt-116-117.xml
             test-results/wt-116-origenes.json
+            test-results/wt-117-lectura.json
+            test-results/wt-117-turno-distinto.json
             test-results/wt-117-retoma.json
           if-no-files-found: error
 

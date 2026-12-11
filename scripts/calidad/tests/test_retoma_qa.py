@@ -77,7 +77,7 @@ def configure_destination(dest, source, snapshot):
     write_private(dest.config_path, dest.config)
 
 
-def receipt_from_chromium(spec, control, tmp_path, attachment):
+def receipt_from_chromium(spec, control, tmp_path, *names):
     report = tmp_path / f"{spec}.json"
     protected_file = control.get("accesos")
     env = {**os.environ, "WAITER_QA_SESION_CI": json.dumps(control), "WAITER_QA_DEV_REPORT": str(report)}
@@ -85,6 +85,28 @@ def receipt_from_chromium(spec, control, tmp_path, attachment):
         ["npx", "playwright", "test", "--config=e2e/qa-dev/playwright.config.ts", f"{spec}.check.ts"],
         cwd=ROOT / "frontend", env=env, text=True, capture_output=True, timeout=160, check=False,
     )
+    document = json.loads(report.read_text()) if report.is_file() else {}
+
+    def attachments(suites):
+        for suite in suites:
+            for case in suite.get("specs", []):
+                for test in case["tests"]:
+                    for result in test["results"]:
+                        yield from result.get("attachments", [])
+            yield from attachments(suite.get("suites", []))
+
+    receipts = {}
+    for item in attachments(document.get("suites", [])):
+        name = item["name"]
+        if name in names:
+            assert name not in receipts
+            receipts[name] = json.loads(base64.b64decode(item["body"]))
+    if receipts and os.environ.get("CI"):
+        artifacts = ROOT / "test-results"
+        artifacts.mkdir(exist_ok=True)
+        for name, receipt in receipts.items():
+            (artifacts / name).write_text(json.dumps(receipt, ensure_ascii=False) + "\n")
+
     if outcome.returncode:
         import re
         safe = re.sub(r"\b[a-f0-9]{48}\b", "[referencia reservada]", outcome.stdout + outcome.stderr)
@@ -94,17 +116,8 @@ def receipt_from_chromium(spec, control, tmp_path, attachment):
             for value in values:
                 safe = safe.replace(value["qr"], "[QR reservado]").replace(value["cookie"], "[cookie reservada]")
         pytest.fail(safe, pytrace=False)
-    document = json.loads(report.read_text())
     assert document["stats"]["expected"] == 1 and document["stats"]["unexpected"] == 0
-    def attachments(suites):
-        for suite in suites:
-            for case in suite.get("specs", []):
-                for test in case["tests"]:
-                    for result in test["results"]:
-                        yield from result.get("attachments", [])
-            yield from attachments(suite.get("suites", []))
-    att, = [item for item in attachments(document["suites"]) if item["name"] == attachment]
-    return json.loads(base64.b64decode(att["body"]))
+    return tuple(receipts[name] for name in names)
 
 
 def check_preexisting_database(dest, snapshot):
@@ -175,7 +188,7 @@ def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
         dest.result("up", "creado", "--prepare")
         check_foreign_database(dest)
         env = dest.result("qualify", "entorno_verificado")
-        origins = receipt_from_chromium("cualificacion", env, tmp_path, "wt-116-origenes.json")
+        origins, = receipt_from_chromium("cualificacion", env, tmp_path, "wt-116-origenes.json")
         assert origins["alias_menu_rechazado"] and origins["estado"] == "origenes_cualificados"
 
         before = dest.result("precondition", "precondicion_tecnica")
@@ -193,9 +206,13 @@ def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
         assert "caso del respaldo restaurado" in foreign_case.stderr
         request = emitir(dest, "WT-005-C02", "preparacion", "/salon", *scope)
         wrong_shift = emitir(dest, "WT-005-C02", "preparacion", "/salon", *scope, attempt="ci-turno-distinto")
-        evidence = receipt_from_chromium("retoma", {"recibo": before, "accesos": access, "mesero": request,
-                                                    "meseroTurnoDistinto": wrong_shift, "python": sys.executable},
-                                         tmp_path, "wt-117-lectura.json")
+        evidence, wrong_turn = receipt_from_chromium(
+            "retoma", {"recibo": before, "accesos": access, "mesero": request,
+                       "meseroTurnoDistinto": wrong_shift, "python": sys.executable},
+            tmp_path, "wt-117-lectura.json", "wt-117-turno-distinto.json",
+        )
+        assert wrong_turn["rechazado"] and wrong_turn["esperado"] == before["escenario"]["shift"]
+        assert wrong_turn["observado"] != wrong_turn["esperado"] and wrong_turn["sha"] == dest.config["sha"]
         after = dest.result("precondition", "precondicion_tecnica")
         assert before == after and all(value == 0 for value in after["efectos"].values())
         assert evidence["escrituras"] == 0 and evidence["sha"] == dest.config["sha"]
@@ -207,9 +224,8 @@ def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
         if os.environ.get("CI"):
             artifacts = ROOT / "test-results"
             artifacts.mkdir(exist_ok=True)
-            (artifacts / "wt-116-origenes.json").write_text(json.dumps(origins, ensure_ascii=False) + "\n")
             (artifacts / "wt-117-retoma.json").write_text(json.dumps({
-                "precondicion": after, "lectura": evidence, "importacion": "restaurada",
+                "precondicion": after, "lectura": evidence, "turno_distinto": wrong_turn, "importacion": "restaurada",
                 "compatibilidad": "esquema_acreditado", "destino_preexistente_preservado": True,
                 "escritura_ajena_denegada": True, "caso_ajeno_denegado": True,
             }, ensure_ascii=False) + "\n")

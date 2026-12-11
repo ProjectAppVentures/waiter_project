@@ -120,7 +120,6 @@ test('WT-117 acredita la retoma técnica con cuatro visitas aisladas', async ({ 
   expect(new Set(ROLES.map(rol => privado[rol].visit)).size).toBe(ROLES.length)
   expect(new Set(ROLES.map(rol => privado[rol].diner)).size).toBe(ROLES.length)
   const meseroReal = await leerMesero(page, recibo, mesero, testInfo)
-  const turnoDistinto = await rechazarTurnoDistinto(browser, recibo, meseroTurnoDistinto, testInfo)
   const lecturas = []
   const cookies: Partial<Record<Rol, string>> = {}
   const aperturas: Record<Rol, number> = { principal: 0, otra_mesa: 0, otra_sede: 0, otra_organizacion: 0 }
@@ -180,7 +179,12 @@ test('WT-117 acredita la retoma técnica con cuatro visitas aisladas', async ({ 
   await testInfo.attach('wt-117-lectura.json', {
     body: JSON.stringify({ caso: recibo.caso, estado: 'lectura_tecnica_acreditada', sha: entorno.sha,
       copia: entorno.copia, mesero: meseroReal, lecturas: lecturas.map(item => ({ ...item, ...actual[item.rol] })),
-      aperturas, escrituras, turno_distinto: turnoDistinto, pedido: escenario.number }),
+      aperturas, escrituras, pedido: escenario.number }),
+    contentType: 'application/json',
+  })
+  const turnoDistinto = await rechazarTurnoDistinto(browser, recibo, meseroTurnoDistinto, testInfo)
+  await testInfo.attach('wt-117-turno-distinto.json', {
+    body: JSON.stringify({ caso: recibo.caso, sha: entorno.sha, copia: entorno.copia, ...turnoDistinto }),
     contentType: 'application/json',
   })
 })
