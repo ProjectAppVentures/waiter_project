@@ -12,6 +12,7 @@ from lanzador_qa import Mount, load_mount_config, locked
 from recursos_qa import expected_identity
 from seed_perfil_qa import (
     MANIFEST,
+    RESTORE_PROFILE,
     ProfileError,
     matches,
     private_json,
@@ -56,13 +57,23 @@ def alcance(config, inventory, selection):
                 and site["organization_id"] == person["organization_id"] and str(site_id) in permissions,
                 "La sede indicada no es elegible para el actor de la organización.")
         org = person["organization"]
-        return {
+        scope = {
             "kind": "organization", "origin": config["origins"]["organizations"][org],
             "org": org, "org_id": person["organization_id"], "site": {"id": site_id, "name": site["name"]},
             "eligible": sorted(map(int, permissions)), "assigned": person["assigned"],
             "id": person["id"], "role": person["role"], "landing": person.get("landing") or DESTINOS[person["role"]],
             "permissions": permissions[str(site_id)],
         }
+        if config["profile"] == RESTORE_PROFILE:
+            retoma = inventory["retoma"]
+            shift = retoma["shift"]
+            require(
+                person["id"] == retoma["actor_id"] and site["cash"] == "abierta"
+                and site_id == retoma["tables"]["principal"]["site_id"] and type(shift) is int and shift > 0,
+                "El turno restaurado no corresponde al mesero y la sede acreditados.",
+            )
+            scope["open_shift_id"] = shift
+        return scope
 
     person = inventory.get("platform", {}).get(actor)
     require(person is not None and site_id is None, "Se requiere el operador de plataforma sin sede.")
@@ -111,10 +122,12 @@ def ejecutar(args):
             require(0 < args.segundos <= MAX_VIGENCIA, "La vigencia debe ser de uno a 900 segundos.")
             selection = {"actor": args.actor, "site": args.sede, "purpose": args.proposito, "view": args.vista}
 
-        # status verifica copia, proxy, procesos, MySQL, permisos y el inventario de caja cerrada.
+        # status verifica copia, proxy, procesos, MySQL y el inventario del perfil.
         require(mount.status() == "listo", "El montaje QA DEV dejó de estar disponible.")
-        inventory = private_json(directory / MANIFEST)["inventory"]
-        scope = alcance(config, inventory, selection)
+        manifest = private_json(directory / MANIFEST)
+        if config["profile"] == RESTORE_PROFILE:
+            require(args.caso == manifest["snapshot"]["case"], "La referencia requiere el caso del respaldo restaurado.")
+        scope = alcance(config, manifest["inventory"], selection)
         validar_seleccion(selection, scope)
         if args.action == "emitir":
             reference = secrets.token_hex(24)
