@@ -181,6 +181,8 @@ jobs:
       POS_URL: http://127.0.0.1:3117
       PLATFORM_URL: http://127.0.0.1:3117
       EXPERIENCE_ORIGIN: http://127.0.0.1:8117
+      DINER_PUBLIC_URL: http://menu.localhost:3117
+      PAYMENTS_LIVE_ENABLED: 'false'
       NEXT_PUBLIC_DEFAULT_ORG: qa-x0
       NEXT_TELEMETRY_DISABLED: '1'
       PLAYWRIGHT_BASE_URL: http://127.0.0.1:3117
@@ -210,10 +212,18 @@ jobs:
       - name: Fixture de pruebas aislada
         run: |
           mkdir -p test-results
+          export WAITER_ANTICIPO_RONDA_DIR="$(mktemp -d "$RUNNER_TEMP/waiter-anticipo.XXXXXX")"
+          printf 'WAITER_ANTICIPO_RONDA_DIR=%s\n' "$WAITER_ANTICIPO_RONDA_DIR" >> "$GITHUB_ENV"
+          python scripts/calidad/simular_pasarela_ronda.py preparar
           python scripts/calidad/seed_ronda.py > test-results/fixture.json
       - name: Aplicación y recorridos
         run: |
-          DJANGO_DB_NAME=test_waiter_qa_ui gunicorn --chdir experience experience_project.wsgi:application --bind 127.0.0.1:8117 --workers 2 --threads 4 --timeout 60 --keep-alive 0 --no-control-socket > test-results/backend-server.log 2>&1 &
+          python scripts/calidad/simular_pasarela_ronda.py servir > test-results/proveedor-anticipo.log 2>&1 &
+          proveedor_pid=$!
+          trap 'kill "$proveedor_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 6 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:8127/health > /dev/null
+          export DJANGO_DB_NAME="$DJANGO_TEST_DB_NAME"
+          gunicorn --chdir experience --pythonpath "$PWD/scripts/calidad" 'anticipo_ronda:aplicacion()' --bind 127.0.0.1:8117 --workers 2 --threads 4 --timeout 60 --keep-alive 0 --no-control-socket > test-results/backend-server.log 2>&1 &
           cd frontend
           npm run build
           npm run start -- --hostname 127.0.0.1 --port 3117 > ../test-results/pos-server.log 2>&1 &
