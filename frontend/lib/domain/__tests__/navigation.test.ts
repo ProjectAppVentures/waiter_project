@@ -9,6 +9,24 @@ it('gives each role its tabs', () => {
   expect(tabsFor('admin')).toContain('admin')
 })
 
+// Falla si el cajero ve Reservas sin delegación o queda sin pestaña o ruta cuando recibe la vista.
+it('lets cashiers open reservations only when delegated', () => {
+  const reservationsPath = TAB_ROUTES.reservations
+  expect(reservationsPath).toBe('/reservas')
+  expect(tabsFor('cashier', DEFAULT_ROLE_POLICY)).toEqual(['orders'])
+  expect(allowedPath('cashier', reservationsPath, DEFAULT_ROLE_POLICY)).toBe(false)
+
+  const delegatedPolicy: typeof DEFAULT_ROLE_POLICY = {
+    ...DEFAULT_ROLE_POLICY,
+    cashier: {
+      ...DEFAULT_ROLE_POLICY.cashier,
+      views: [...DEFAULT_ROLE_POLICY.cashier.views, 'reservations'],
+    },
+  }
+  expect(tabsFor('cashier', delegatedPolicy)).toEqual(['orders', 'reservations'])
+  expect(allowedPath('cashier', reservationsPath, delegatedPolicy)).toBe(true)
+})
+
 // Falla si el cajero ve chips de administración que no le tocan (catálogo, configuración).
 it('filters the administration row by role', () => {
   expect(adminSubtabsFor('cashier').map(([key]) => key)).toEqual([])
