@@ -27,6 +27,10 @@ NEW_TESTS = {
         'experience/experience_app/tests/utils/test_access_logging.py',
         'experience/experience_app/tests/utils/test_round_validation.py',
     ],
+    'test/wt-093-c01-ci-qr-portada': [
+        'frontend/app/(diner)/__tests__/organizationLanding.test.tsx',
+        'frontend/e2e/hosts/ronda.spec.ts',
+    ],
     'improve/cookie-y-correo': [
         'experience/experience_app/tests/views/test_entry_and_sessions.py',
         'experience/accounts/tests/views/test_invitations.py',
@@ -152,6 +156,8 @@ BACKEND = [
     'sales/tests/views/test_cash_moves_idempotency.py',
     'sales/tests/test_operations.py::test_seed_and_unique_shift',
     'sales/tests/test_operations.py::test_payment_change_tip_and_cash',
+    'tenancy/tests/test_odoo_migration.py::test_all_domains',
+    'experience_app/tests/test_organization_scope.py::test_public_organization_index_has_exact_contract_and_local_addresses',
     'sales/tests/test_operations.py::test_closing_note_tolerance_and_recipients',
     'sales/tests/test_operations.py::test_nobody_closes_with_drafts',
     'sales/tests/test_operations.py::test_database_unique_open_shift',
