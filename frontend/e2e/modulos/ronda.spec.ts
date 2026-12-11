@@ -311,9 +311,12 @@ test('WT-093-C04 aplica los tres módulos en Poblado y conserva el pedido y el s
     await expect(principal.page.getByText('Pendiente de pago', { exact: true })).toBeVisible()
     const detalle = principal.page.locator('.sm-status-details')
     await detalle.locator('summary').filter({ hasText: 'Tu pedido y sus precios' }).click({ timeout: 10_000 })
-    await expect(detalle.getByText(datos.product.name, { exact: true })).toBeVisible()
-    const total = detalle.locator('.sm-receipt-total').filter({ hasText: 'Total del pedido' })
-    await expect(total).toHaveText(/Total del pedido\s*\$\s*22\.000/)
+    await expect(detalle.getByText('Pedido #' + datos.order.slice(0, 8), { exact: true })).toBeVisible()
+    const linea = detalle.locator('.sm-receipt-lines > div')
+    await expect(linea).toHaveCount(1)
+    await expect(linea.getByText(datos.product.name, { exact: true, selector: 'strong' })).toBeVisible()
+    const total = detalle.locator('.sm-receipt-total').filter({ hasText: 'Total del pedido' }).locator('strong')
+    await expect(total).toHaveText(/^\$\s*22\.000$/)
     await registrar('WT-093-C04-fidelizacion', {
       ...fidelizacion, guardias: cuentaGuardada, rutas_de_cuenta: RUTAS_CUENTA,
       pantalla_pedido: { estado: 'Pendiente de pago', plato: datos.product.name, total_cop: IMPORTE },
