@@ -23,6 +23,7 @@ NEW_TESTS = {
     ],
     'improve/rendimiento': ['experience/sales/tests/views/test_shift_list_queries.py'],
     'improve/responsividad': ['frontend/e2e/pedidos/ronda.spec.ts'],
+    'test/wt-056-c01-ci-reservas-dueno': ['frontend/app/(waiter)/(pos)/__tests__/reservas.test.tsx'],
     'improve/contexto-y-validacion': [
         'experience/experience_app/tests/utils/test_access_logging.py',
         'experience/experience_app/tests/utils/test_round_validation.py',
