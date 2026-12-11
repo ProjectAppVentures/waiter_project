@@ -146,9 +146,12 @@ def check_foreign_database(dest):
     table = f"`{foreign}`.marker"
     run(root, input=f"CREATE DATABASE `{foreign}`; CREATE TABLE {table} (id int); INSERT INTO {table} VALUES (19);").check_returncode()
     passwd = json.loads(Path(resolved["credentials_ref"]).read_text())["db_password"]
-    denied = run(base + ["--env", "MYSQL_PWD", db["container_id"], "mysql", "--no-defaults",
-                         "--protocol=TCP", "--host=127.0.0.1", "--user", db["user"], "--database", db["name"]],
-                 input=f"INSERT INTO {table} VALUES (20);", env={**os.environ, "MYSQL_PWD": passwd})
+    writer = base + ["--env", "MYSQL_PWD", db["container_id"], "mysql", "--no-defaults", "--protocol=TCP",
+                     "--host=127.0.0.1", "--user", db["user"], "--database", db["name"], "--batch", "--skip-column-names"]
+    access = {**os.environ, "MYSQL_PWD": passwd}
+    allowed = run(writer, input="SELECT DATABASE();", env=access)
+    assert allowed.returncode == 0 and allowed.stdout.strip() == db["name"]
+    denied = run(writer, input=f"INSERT INTO {table} VALUES (20);", env=access)
     assert denied.returncode != 0 and ("1044" in denied.stderr or "1142" in denied.stderr)
     intact = run(root, input=f"SELECT id FROM {table} ORDER BY id;")
     assert intact.returncode == 0 and intact.stdout.strip() == "19"
@@ -168,6 +171,7 @@ def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
         assert snapshot["source"]["sha"] != dest.config["sha"]
         assert target.sql("SELECT count(*) FROM accounts_session WHERE expires > UTC_TIMESTAMP()") == ((1,),)
         dest.result("up", "creado", "--prepare")
+        check_foreign_database(dest)
         env = dest.result("qualify", "entorno_verificado")
         origins = receipt_from_chromium("cualificacion", env, tmp_path, "wt-116-origenes.json")
         assert origins["alias_menu_rechazado"] and origins["estado"] == "origenes_cualificados"
@@ -189,7 +193,6 @@ def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
         assert before == after and all(value == 0 for value in after["efectos"].values())
         assert evidence["escrituras"] == 0 and evidence["sha"] == dest.config["sha"]
         check_preexisting_database(dest, snapshot)
-        check_foreign_database(dest)
         assert after == dest.result("precondition", "precondicion_tecnica")
         assert target.sql("SELECT count(*) FROM accounts_session WHERE expires > UTC_TIMESTAMP()") == ((1,),)
         assert target.sql("SELECT count(*) FROM sales_order WHERE number = %s AND state = %s",

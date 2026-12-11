@@ -237,7 +237,9 @@ class Mount:
         restoring = self.config["profile"] == RESTORE_PROFILE
         database = db["name"] if restoring else db["source"]
         variables = {"MYSQL_DATABASE": database, "MYSQL_ROOT_PASSWORD": root_password}
-        if db["user"] == "root":
+        if restoring:
+            variables["MYSQL_ROOT_HOST"] = "localhost"
+        elif db["user"] == "root":
             variables["MYSQL_ROOT_HOST"] = "%"
         else:
             variables.update({"MYSQL_USER": db["user"], "MYSQL_PASSWORD": password})
@@ -262,6 +264,20 @@ class Mount:
             capture([*self.docker, "exec", "--env", "MYSQL_PWD", db["container_id"],
                      "mysql", "--user=root", "--execute", grant],
                     env={**os.environ, "MYSQL_PWD": root_password})
+
+    def grant_restore_database(self, config, root_password, password):
+        db = config["db"]
+        writer = f"'{db['user']}'@'%'"
+        secret = password.replace("'", "''")
+        # Con partial_revokes activo el nombre se concede sin el escape de guiones bajos del entrypoint.
+        sql = ("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES';\n"
+               f"CREATE USER {writer} IDENTIFIED BY '{secret}';\n"
+               f"GRANT ALL PRIVILEGES ON `{db['name']}`.* TO {writer};\n")
+        command = [*self.docker, "exec", "-i", "--env", "MYSQL_PWD", db["container_id"], "mysql",
+                   "--no-defaults", "--binary-mode=1", "--protocol=socket", "--user=root"]
+        result = subprocess.run(command, input=sql, text=True, env={**os.environ, "MYSQL_PWD": root_password},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+        require(result.returncode == 0, "MySQL no pudo preparar el permiso literal del esquema de restauración.")
 
     def data_config(self, config, *, register=False):
         data = {key: value for key, value in config.items() if key != "python"}
@@ -418,8 +434,11 @@ class Mount:
                     self.wait_mysql(config["db"]["container_id"])
                 self.check_storage(config["db"]["container_id"])
                 with self.phase("preparacion_datos" if new_profile else "verificacion_datos"):
-                    if new_profile and config["profile"] != RESTORE_PROFILE:
-                        self.grant_profile_database(config, root_password)
+                    if new_profile:
+                        if config["profile"] == RESTORE_PROFILE:
+                            self.grant_restore_database(config, root_password, password)
+                        else:
+                            self.grant_profile_database(config, root_password)
                     self.profile(config, prepare=new_profile, register=new_profile)
             else:
                 self.data_config(config, register=True)

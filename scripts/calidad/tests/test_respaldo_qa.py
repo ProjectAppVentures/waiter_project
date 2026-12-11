@@ -7,6 +7,7 @@ import pytest
 from test_lanzador_qa import ROOT, write_private
 
 sys.path.insert(0, str(ROOT / "scripts/calidad"))
+import lanzador_qa as launcher
 from restaurar_qa import ProfileError, mysql_version, snapshot_manifest, verified_dump
 
 
@@ -72,3 +73,25 @@ def test_mysql_compatible_compara_version_del_motor():
     assert mysql_version("8.4.13") > mysql_version("8.4.9-Community")
     with pytest.raises(ProfileError, match="MySQL 8.4"):
         mysql_version("8.0.43")
+
+
+
+def test_permiso_literal_del_restaurador_viaja_por_entrada_protegida(monkeypatch):
+    # Falla si el permiso altera los guiones bajos o expone la credencial en argumentos.
+    mount = object.__new__(launcher.Mount)
+    mount.docker = ["docker", "--host", "unix:///privado.sock"]
+    calls = []
+    def capture(args, **kwargs):
+        calls.append((args, kwargs))
+        return launcher.subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(launcher.subprocess, "run", capture)
+    config = {"db": {"container_id": "ficticio", "user": "waiter_qa", "name": "test_waiter_qa_ficticio"}}
+    secret = "ficticia'con\\barras"
+    mount.grant_restore_database(config, "raiz-ficticia", secret)
+    (command, options), = calls
+    assert command[:7] == ["docker", "--host", "unix:///privado.sock", "exec", "-i", "--env", "MYSQL_PWD"]
+    assert options["env"]["MYSQL_PWD"] == "raiz-ficticia" and secret not in command
+    assert "NO_BACKSLASH_ESCAPES" in options["input"]
+    assert "IDENTIFIED BY 'ficticia''con\\barras'" in options["input"]
+    assert "ON `test_waiter_qa_ficticio`.* TO 'waiter_qa'@'%'" in options["input"]
