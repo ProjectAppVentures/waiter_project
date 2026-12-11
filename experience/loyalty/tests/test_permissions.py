@@ -1,6 +1,6 @@
 """Matriz de permisos T3: cada ruta, con organización y sede ajenas."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from rest_framework.test import APIClient
@@ -246,6 +246,41 @@ def test_policy_grants_reservations_but_not_deposits(context):
     s["org"].role_policy = policy
     s["org"].save()
     client = pos_client(account(s["org"], "waiter", "mesero", [s["r1"]]))
+    reservation = s["reservation"]
+    day = reservation.date
+    booking = {
+        "customer_name": "Cliente",
+        "people": 2,
+        "time_start": 15,
+    }
+    create(
+        s["person"],
+        {
+            **booking,
+            "restaurant_id": s["r1"].pk,
+            "date": (day + timedelta(days=1)).isoformat(),
+            "table_ids": [s["table"].pk],
+        },
+    )
+    other_table = Table.objects.create(floor=s["r2"].floors.get(), number=1)
+    other_reservation = create(
+        s["person"],
+        {
+            **booking,
+            "restaurant_id": s["r2"].pk,
+            "date": day.isoformat(),
+            "table_ids": [other_table.pk],
+        },
+    )
+
+    agenda = call(client, "get", f"reservations/timeline?restaurant_id={s['r1'].pk}&date={day}")
+    visible_ids = [item["id"] for table in agenda["tables"] for item in table["reservations"]]
+    assert agenda["date"] == day.isoformat()
+    assert visible_ids == [reservation.pk]
+    assert call(client, "get", f"reservations/{reservation.pk}")["id"] == reservation.pk
+    call(client, "get", f"reservations/timeline?restaurant_id={s['r2'].pk}&date={day}", status=404)
+    call(client, "get", f"reservations/{other_reservation.pk}", status=404)
+
     for method, route, permission in ROUTES:
         if permission not in ("reservations", "manager") or route in (
             "seat",
