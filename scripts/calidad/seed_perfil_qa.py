@@ -148,10 +148,17 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
         "Se requiere MySQL por loopback con origen y destino de prueba explícitos y recursos identificados.",
     )
     validate_origins(raw.get("origins"), namespace)
+    qualification = raw.get("qualification")
+    if "qualification" in raw:
+        require(isinstance(qualification, dict) and qualification.keys() == {"system", "socket", "engine_id"}
+                and qualification["system"] in ("wsl2", "linux-ci")
+                and matches(qualification["socket"], r"unix:///[A-Za-z0-9_./-]+", 512)
+                and matches(qualification["engine_id"], r"[A-Za-z0-9:_-]+", 128),
+                "La cualificación requiere sistema, socket Unix explícito e identidad del motor Docker.")
     # Los campos operativos del lanzador pueden convivir con el contrato de datos.
     keys = ("version", "environment", "mount_id", "owner", "checkout", "sha", "profile",
             "profile_version", "namespace", "state_dir", "credentials_ref", "db", "origins")
-    return {key: raw[key] for key in keys}
+    return {key: raw[key] for key in keys + (("qualification",) if qualification else ())}
 
 
 @contextmanager
@@ -184,15 +191,23 @@ def publish(path, data, directory_fd):
             temporary.unlink(missing_ok=True)
 
 
-def docker_command():
-    socket = os.getenv("DOCKER_HOST") or "unix:///var/run/docker.sock"
+def docker_command(config=None):
+    qualification = (config or {}).get("qualification")
+    inherited = os.getenv("DOCKER_HOST")
+    socket = qualification["socket"] if qualification else inherited or "unix:///var/run/docker.sock"
     require(socket.startswith("unix:///"), "Se requiere un socket Docker local.")
-    return ["docker", "--host", socket]
+    command = ["docker", "--host", socket]
+    if qualification:
+        require(not inherited or inherited == socket, "DOCKER_HOST apunta a un socket ajeno a la copia.")
+        require(Path(socket.removeprefix("unix://")).is_socket(), "El socket Docker acreditado está ausente.")
+        engine = capture([*command, "info", "--format", "{{.ID}}"]).strip()
+        require(engine == qualification["engine_id"], "El socket responde con un motor Docker ajeno a la copia.")
+    return command
 
 
 def mysql_container(config):
     db = config["db"]
-    docker = docker_command()
+    docker = docker_command(config)
     container, = json.loads(capture([*docker, "inspect", "--type", "container", db["container_id"]]))
     volume, = json.loads(capture([*docker, "volume", "inspect", db["volume"]]))
     mount_id = config["mount_id"]

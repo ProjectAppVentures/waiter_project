@@ -2,11 +2,13 @@ import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: '.',
-  testMatch: /(?:sesion|acceso)\.check\.ts$/,
+  testMatch: /(?:sesion|acceso|cualificacion)\.check\.ts$/,
   timeout: 600_000,
   workers: 1,
   retries: 0,
-  reporter: 'list',
+  reporter: process.env.WAITER_QA_DEV_REPORT
+    ? [['list'], ['json', { outputFile: process.env.WAITER_QA_DEV_REPORT }]]
+    : 'list',
   use: {
     locale: 'es-CO',
     timezoneId: 'America/Bogota',

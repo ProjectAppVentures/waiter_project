@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -15,11 +16,33 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 from perfil_caja_cerrada import validate_passwords
-from recursos_qa import (assert_identity, await_service, http_json, launch, now, port_occupied, stop_service,
-                         verify_service)
-from seed_perfil_qa import (MANIFEST, MOUNT_LABEL, ROOT, ProfileError, capture, docker_command, inspect_mysql,
-                           mysql_container, private_json, publish, require, validate_config)
-
+from recursos_qa import (
+    assert_identity,
+    await_service,
+    expected_identity,
+    http_json,
+    launch,
+    native_mysql_storage,
+    native_storage,
+    now,
+    port_occupied,
+    stop_service,
+    verify_service,
+)
+from seed_perfil_qa import (
+    MANIFEST,
+    MOUNT_LABEL,
+    ROOT,
+    ProfileError,
+    capture,
+    docker_command,
+    inspect_mysql,
+    mysql_container,
+    private_json,
+    publish,
+    require,
+    validate_config,
+)
 
 RECEIPT = "montaje-qa.json"
 RESOLVED = "perfil-config.json"
@@ -67,7 +90,9 @@ class Mount:
         self.source = source
         self.directory = Path(config["state_dir"])
         self.directory_fd = directory_fd
-        self.docker = docker_command()
+        self.docker = docker_command(config)
+        self.qualification = config.get("qualification")
+        self.filesystems = {}
         self.front = ROOT / "frontend"
         self.api = ROOT / "experience"
         self.ports = {"frontend": urlsplit(config["origins"]["central"]).port,
@@ -117,6 +142,20 @@ class Mount:
     def ensure_free(self, keys):
         for key in keys:
             require(not port_occupied(self.ports[key]), f"El puerto de {key} ya tiene un listener.")
+
+    def check_storage(self, container=None):
+        if not self.qualification:
+            return
+        paths = {"checkout": ROOT, "estado": self.directory}
+        for name in ("logs", "media", "mail"):
+            path = self.directory / name
+            if path.exists():
+                paths[name] = path
+        if (self.front / ".next").exists():
+            paths["next_cache"] = self.front / ".next"
+        self.filesystems = native_storage(paths, self.qualification["system"])
+        if container is not None:
+            self.filesystems["mysql"] = native_mysql_storage(self.docker, container)
 
     def check_frontend(self):
         for name in (".env", ".env.local", ".env.development", ".env.development.local"):
@@ -229,6 +268,7 @@ class Mount:
         execution = subprocess.run(
             [config["python"], str(ROOT / "scripts/calidad/seed_perfil_qa.py"), command, "--config", str(path)],
             cwd=ROOT, capture_output=True, text=True, timeout=120,
+            env={**os.environ, "DOCKER_HOST": self.docker[-1]},
         )
         if execution.returncode:
             diagnostic = next((line for line in execution.stderr.splitlines() if line.startswith("Perfil QA: ")), "")
@@ -247,7 +287,7 @@ class Mount:
         api_env = {
             **system, "DJANGO_SETTINGS_MODULE": "experience_project.settings", "DJANGO_ENV": "development",
             "DJANGO_DEBUG": "false", "PYTHON_DOTENV_DISABLED": "1", "WAITER_QA_STATE_DIR": str(self.directory),
-            "WAITER_QA_MOUNT_CONFIG": str(self.source),
+            "WAITER_QA_MOUNT_CONFIG": str(self.source), "DOCKER_HOST": self.docker[-1],
             "DJANGO_DB_ENGINE": "django.db.backends.mysql", "DJANGO_DB_NAME": db["name"],
             "DB_HOST": db["host"], "DB_PORT": str(db["port"]), "DB_USER": db["user"], "DB_PASSWORD": password,
             "POS_URL": origins["central"], "PLATFORM_URL": origins["platform"], "DINER_PUBLIC_URL": origins["menu"],
@@ -307,6 +347,7 @@ class Mount:
         config, container = self.database()
         require(container["State"]["Running"] and self.receipt["services"].keys() == {"api", "frontend"},
                 "El recibo tiene servicios incompletos. Conserva el montaje para su diagnóstico.")
+        self.check_storage(config["db"]["container_id"])
         with self.phase("verificacion_datos"):
             self.profile(config)
         with self.phase("disponibilidad"):
@@ -317,6 +358,7 @@ class Mount:
 
     def up(self, prepare):
         self.check_frontend()
+        self.check_storage()
         if self.receipt and self.receipt["state"] == "listo":
             self.verify_running()
             return "reutilizado"
@@ -341,6 +383,7 @@ class Mount:
         else:
             config = self.resolve_config(self.config["db"]["container_id"])
             inspect_mysql(config)
+            self.check_storage(config["db"]["container_id"])
             with self.phase("verificacion_datos"):
                 self.profile(config, external=True)
         for name in ("logs", "media", "mail"):
@@ -362,6 +405,7 @@ class Mount:
             if new_profile or deferred:
                 with self.phase("espera_mysql"):
                     self.wait_mysql(config["db"]["container_id"])
+                self.check_storage(config["db"]["container_id"])
                 with self.phase("preparacion_datos" if new_profile else "verificacion_datos"):
                     if new_profile:
                         self.grant_profile_database(config, root_password)
@@ -387,6 +431,17 @@ class Mount:
         self.check_frontend()
         self.verify_running()
         return "listo"
+
+    def qualify(self):
+        require(self.qualification, "La copia carece de la configuración explícita de cualificación.")
+        require(self.status() == "listo", "La cualificación requiere una copia disponible.")
+        return {
+            "version": 1, "estado": "pendiente_de_lectura_en_cliente", "copia": self.config["mount_id"],
+            "sha": self.config["sha"], "origins": self.config["origins"], "filesystems": self.filesystems,
+            "system": self.qualification["system"],
+            "engine_digest": hashlib.sha256(self.qualification["engine_id"].encode()).hexdigest(),
+            "identity": {name: expected_identity(self.registered_service(name)) for name in ("frontend", "api")},
+        }
 
     def down(self):
         require(self.receipt is not None, "El montaje aún no tiene un recibo operativo.")
@@ -436,17 +491,20 @@ def load_mount_config(path, *, check_runtime=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("up", "status", "down"))
+    parser.add_argument("action", choices=("up", "status", "qualify", "down"))
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
     try:
         require(not args.prepare or args.action == "up", "Sólo up admite --prepare.")
         config = load_mount_config(args.config, check_runtime=args.action != "down")
-        with locked(Path(config["state_dir"]), write=args.action != "status") as fd:
+        with locked(Path(config["state_dir"]), write=args.action in ("up", "down")) as fd:
             mount = Mount(config, fd, args.config.absolute())
             result = mount.execute(args.action, args.prepare)
-        print(json.dumps({"result": result, "receipt": mount.receipt, "timings": mount.timings}, ensure_ascii=False))
+        receipt = mount.receipt
+        if args.action == "qualify":
+            result, receipt = "entorno_verificado", result
+        print(json.dumps({"result": result, "receipt": receipt, "timings": mount.timings}, ensure_ascii=False))
         return 0
     except ProfileError as exc:
         print(f"Montaje QA: {exc}", file=sys.stderr)
