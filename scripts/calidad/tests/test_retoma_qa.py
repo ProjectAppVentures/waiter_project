@@ -12,6 +12,9 @@ from urllib.parse import urlsplit
 
 import pytest
 from test_lanzador_qa import ROOT, Fixture, write_private
+from test_seed_perfil_qa import (
+    target as target,  # noqa: PLC0414 - fixture recolectada por pytest
+)
 from test_sesion_qa import emitir
 
 BASE = "0c90460b3ba89d5b74cf831d6298ae12de789f00"
@@ -151,8 +154,7 @@ def check_foreign_database(dest):
     assert intact.returncode == 0 and intact.stdout.strip() == "19"
 
 
-def test_restauracion_compatible_y_lectura_del_punto_seguro(source_target, tmp_path):
-    target = source_target
+def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
     # Falla si se requiere igualdad de SHA, se sobrescribe otro esquema o se confunden las visitas del QR.
     checkout = tmp_path / "sha-de-origen"
     subprocess.run(["git", "worktree", "add", "--detach", str(checkout), BASE], cwd=ROOT,
