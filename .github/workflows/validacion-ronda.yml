@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  WAITER_REQUIRE_ROUND_TESTS: ${{ (github.head_ref || github.ref_name) == 'test/wt-004-c01-cobertura-qa-dev' && '1' || '0' }}
+
 concurrency:
   group: ronda-${{ github.ref }}
   cancel-in-progress: true
@@ -216,17 +219,28 @@ jobs:
           printf 'WAITER_ANTICIPO_RONDA_DIR=%s\n' "$WAITER_ANTICIPO_RONDA_DIR" >> "$GITHUB_ENV"
           python scripts/calidad/simular_pasarela_ronda.py preparar
           python scripts/calidad/seed_ronda.py > test-results/fixture.json
+          export WAITER_C04_DIR="$(mktemp -d "$RUNNER_TEMP/waiter-c04.XXXXXX")"
+          printf 'WAITER_C04_DIR=%s\n' "$WAITER_C04_DIR" >> "$GITHUB_ENV"
+          python scripts/calidad/pasarela_modulos_ronda.py preparar
+          DJANGO_DB_NAME="$DJANGO_TEST_DB_NAME" python scripts/calidad/modulos_ronda.py sembrar
       - name: Aplicación y recorridos
         run: |
+          pids=()
+          trap 'for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done' EXIT
           python scripts/calidad/simular_pasarela_ronda.py servir > test-results/proveedor-anticipo.log 2>&1 &
-          proveedor_pid=$!
-          trap 'kill "$proveedor_pid" 2>/dev/null || true' EXIT
-          curl --fail --silent --show-error --retry 6 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:8127/health > /dev/null
+          pids+=("$!")
+          python scripts/calidad/pasarela_modulos_ronda.py servir > test-results/c04-simulador.log 2>&1 &
+          pids+=("$!")
+          for port in 8127 8128; do
+            curl --fail --silent --show-error --retry 6 --retry-connrefused --retry-delay 1 --max-time 2 "http://127.0.0.1:$port/health" > /dev/null
+          done
           export DJANGO_DB_NAME="$DJANGO_TEST_DB_NAME"
-          gunicorn --chdir experience --pythonpath "$PWD/scripts/calidad" 'anticipo_ronda:aplicacion()' --bind 127.0.0.1:8117 --workers 2 --threads 4 --timeout 60 --keep-alive 0 --no-control-socket > test-results/backend-server.log 2>&1 &
+          gunicorn --chdir experience --pythonpath "$PWD/scripts/calidad" 'wsgi_ronda:aplicacion()' --bind 127.0.0.1:8117 --workers 2 --threads 4 --timeout 60 --keep-alive 0 --no-control-socket > test-results/backend-server.log 2>&1 &
+          pids+=("$!")
           cd frontend
           npm run build
           npm run start -- --hostname 127.0.0.1 --port 3117 > ../test-results/pos-server.log 2>&1 &
+          pids+=("$!")
           npx playwright test --config=playwright.ronda.config.ts
       - uses: actions/upload-artifact@v4
         if: always()
