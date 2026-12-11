@@ -169,6 +169,8 @@ BACKEND = [
     'billing/tests/test_documents.py',
     'reservations/tests/test_reservations.py',
     'sales/tests/test_tables_reports_events.py::test_insights_local_days_and_previous_window',
+    'sales/tests/test_tables_reports_events.py::test_sse_after_tenant_and_cleanup',
+    'sales/tests/test_tables_reports_events.py::test_purge_sales_events_preserves_current_events_and_orders',
     'sales/tests/test_operations.py::test_kitchen_only_shows_the_open_shift',
     'sales/tests/test_operations.py::test_kitchen_ticket_carries_the_chosen_options',
     'sales/tests/test_operations.py::test_kitchen_line_and_course_workflow',

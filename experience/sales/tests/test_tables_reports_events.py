@@ -1,11 +1,13 @@
 import json
 import base64
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from uuid import uuid4
 
 import pytest
+from django.core.management import call_command
+from freezegun import freeze_time
 from PIL import Image
 
 from notifications.models import Notification
@@ -230,6 +232,29 @@ def test_sse_after_tenant_and_cleanup(setup, settings):
     assert response["Content-Type"] == "text/event-stream" and not SalesEvent.objects.filter(pk=old.pk).exists()
     assert "event: orders\ndata: {}\n\n" in data and "event: cash" not in data
     assert all(int(chunk.split("\n")[0][4:]) > first.pk for chunk in data.strip().split("\n\n"))
+
+
+def test_purge_sales_events_preserves_current_events_and_orders(setup):
+    # Falla si la purga conserva un evento vencido, borra uno vigente o cambia el pedido.
+    s = setup
+    ahora = datetime(2026, 10, 2, 15, tzinfo=UTC)
+    limite = ahora - timedelta(days=1)
+    with freeze_time(ahora):
+        open_shift(s)
+        pedido_id = order(s)["id"]
+        pedido_antes = Order.objects.values().get(pk=pedido_id)
+
+        vencido = SalesEvent.objects.create(organization=s["org"], restaurant=s["r1"], kind="orders")
+        vigente = SalesEvent.objects.create(organization=s["org"], restaurant=s["r1"], kind="orders")
+        SalesEvent.objects.filter(pk=vencido.pk).update(created_at=limite - timedelta(seconds=1))
+        SalesEvent.objects.filter(pk=vigente.pk).update(created_at=limite)
+        eventos_antes = set(SalesEvent.objects.values_list("pk", flat=True))
+        assert {vencido.pk, vigente.pk} <= eventos_antes
+
+        call_command("purge_sales_events")
+
+        assert set(SalesEvent.objects.values_list("pk", flat=True)) == eventos_antes - {vencido.pk}
+        assert Order.objects.values().get(pk=pedido_id) == pedido_antes
 
 
 def test_sse_accepts_event_stream(setup, settings):
