@@ -22,6 +22,7 @@ from plataforma_qa import ACTOR_PLATAFORMA
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE_DB = "waiter_qa_source"
 PROFILE = "caja-cerrada"
+RESTORE_PROFILE = "wt005-c02-restaurado"
 MOUNT_LABEL = "io.waiter.qa.mount"
 MANIFEST = "perfil-datos.json"
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -43,21 +44,25 @@ def private_path(value):
     return path
 
 
-def private_json(path, *, missing_ok=False):
+def private_json(path, *, missing_ok=False, expected_sha256=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         if missing_ok:
             return None
         raise ProfileError("Falta un archivo privado requerido por el perfil.") from None
-    with os.fdopen(fd, encoding="utf-8") as stream:
+    with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         require(
             stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077,
             "El archivo de QA debe ser regular, privado y del operador.",
         )
+        raw = stream.read()
+        if expected_sha256 is not None:
+            require(hashlib.sha256(raw).hexdigest() == expected_sha256,
+                    "La huella del manifiesto difiere de la configuración protegida.")
         try:
-            data = json.load(stream)
+            data = json.loads(raw.decode("utf-8"))
         except ValueError:
             raise ProfileError("Un archivo privado del perfil no tiene JSON válido.") from None
     require(isinstance(data, dict), "Se esperaba un objeto JSON en un archivo del perfil.")
@@ -106,7 +111,7 @@ def load_config(path):
 def validate_config(raw, *, check_checkout=True, unassigned_container=False):
     require(
         type(raw.get("version")) is int and raw["version"] == 1
-        and raw.get("profile") == PROFILE
+        and raw.get("profile") in (PROFILE, RESTORE_PROFILE)
         and type(raw.get("profile_version")) is int and raw["profile_version"] == 1,
         "Versión de configuración o perfil incompatible.",
     )
@@ -158,7 +163,18 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
     # Los campos operativos del lanzador pueden convivir con el contrato de datos.
     keys = ("version", "environment", "mount_id", "owner", "checkout", "sha", "profile",
             "profile_version", "namespace", "state_dir", "credentials_ref", "db", "origins")
-    return {key: raw[key] for key in keys + (("qualification",) if qualification else ())}
+    if qualification:
+        keys += ("qualification",)
+    if raw["profile"] == RESTORE_PROFILE:
+        require(qualification and db["user"] != "root", "La restauración requiere motor acreditado y usuario propio.")
+        snapshot = raw.get("snapshot_ref")
+        require(isinstance(snapshot, str) and private_path(snapshot) == state_dir / "snapshot.json",
+                "Falta el manifiesto privado snapshot.json de la restauración.")
+        require(all(matches(raw.get(key), r"[a-f0-9]{64}", 64)
+                    for key in ("snapshot_sha256", "origin_receipt_sha256")),
+                "Faltan las huellas esperadas del manifiesto y del recibo de custodia.")
+        keys += ("snapshot_ref", "snapshot_sha256", "origin_receipt_sha256")
+    return {key: raw[key] for key in keys}
 
 
 @contextmanager
@@ -236,7 +252,7 @@ def inspect_mysql(config):
     return {"container_id": container["Id"], "volume": volume["Name"], "volume_created_at": volume["CreatedAt"]}
 
 
-def configure_django(config, db_password):
+def configure_django(config, db_password, *, database=SOURCE_DB):
     db = config["db"]
     # El comando sólo importa Django después de fijar un entorno propio. No hereda proveedores ni archivos .env.
     os.environ.clear()
@@ -246,7 +262,7 @@ def configure_django(config, db_password):
         "DJANGO_DEBUG": "false",
         "PYTHON_DOTENV_DISABLED": "1",
         "DJANGO_DB_ENGINE": "django.db.backends.mysql",
-        "DJANGO_DB_NAME": SOURCE_DB,
+        "DJANGO_DB_NAME": database,
         "DJANGO_TEST_DB_NAME": db["name"],
         "DB_HOST": db["host"],
         "DB_PORT": str(db["port"]),
@@ -300,6 +316,9 @@ def run_profile(config, command):
     path = directory / MANIFEST
     with lock_state(directory, write=command == "prepare") as fd:
         saved = private_json(path, missing_ok=True)
+        if config["profile"] == RESTORE_PROFILE:
+            from restaurar_qa import run_profile as restore
+            return restore(config, command, saved, fd)
         if saved is None:
             require(command == "prepare", "El montaje aún no tiene un manifiesto de datos.")
         else:

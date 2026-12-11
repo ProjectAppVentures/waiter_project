@@ -22,7 +22,7 @@ async function identidad(page: Page, origin: string, path: string, identity: Ide
 async function apareceCarta(page: Page, origin: string) {
   expect(new URL(page.url()).origin).toBe(origin)
   return page.evaluate(async () => {
-    const response = await fetch('/manifest.webmanifest', { cache: 'no-store', redirect: 'error' })
+    const response = await fetch('/manifest.webmanifest', { cache: 'no-store', redirect: 'manual' })
     if (!response.ok || !/json/.test(response.headers.get('content-type') ?? '')) return false
     const body = await response.json()
     return body.name === 'Carta del restaurante'

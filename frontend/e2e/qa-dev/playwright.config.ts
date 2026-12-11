@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: '.',
-  testMatch: /(?:sesion|acceso|cualificacion)\.check\.ts$/,
+  testMatch: /(?:sesion|acceso|cualificacion|retoma)\.check\.ts$/,
   timeout: 600_000,
   workers: 1,
   retries: 0,

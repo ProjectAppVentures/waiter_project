@@ -10,7 +10,14 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from lanzador_qa import Mount, load_mount_config, locked
 from recursos_qa import expected_identity
-from seed_perfil_qa import MANIFEST, ProfileError, matches, private_json, publish, require
+from seed_perfil_qa import (
+    MANIFEST,
+    ProfileError,
+    matches,
+    private_json,
+    publish,
+    require,
+)
 
 DESTINOS = {"owner": "/organizacion", "admin": "/dashboard", "cashier": "/caja", "waiter": "/caja"}
 PROPOSITOS = ("preparacion", "login", "registro", "recuperacion", "cambio-sesion", "cambio-permisos")
@@ -53,7 +60,7 @@ def alcance(config, inventory, selection):
             "kind": "organization", "origin": config["origins"]["organizations"][org],
             "org": org, "org_id": person["organization_id"], "site": {"id": site_id, "name": site["name"]},
             "eligible": sorted(map(int, permissions)), "assigned": person["assigned"],
-            "id": person["id"], "role": person["role"], "landing": DESTINOS[person["role"]],
+            "id": person["id"], "role": person["role"], "landing": person.get("landing") or DESTINOS[person["role"]],
             "permissions": permissions[str(site_id)],
         }
 

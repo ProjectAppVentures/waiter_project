@@ -32,6 +32,7 @@ from recursos_qa import (
 from seed_perfil_qa import (
     MANIFEST,
     MOUNT_LABEL,
+    RESTORE_PROFILE,
     ROOT,
     ProfileError,
     capture,
@@ -167,7 +168,14 @@ class Mount:
         data = private_json(Path(self.config["credentials_ref"]))
         require(isinstance(data.get("db_password"), str) and data["db_password"],
                 "Falta la referencia válida de acceso a MySQL.")
-        require(validate_passwords(data.get("accounts")), "Faltan credenciales ficticias del perfil.")
+        if self.config["profile"] == RESTORE_PROFILE:
+            from restaurar_qa import snapshot_manifest
+            scenario = snapshot_manifest(self.config)["scenario"]
+            accounts = data.get("accounts")
+            require(isinstance(accounts, dict) and isinstance(accounts.get(scenario["actor"]), str),
+                    "Falta la referencia protegida del mesero del respaldo.")
+        else:
+            require(validate_passwords(data.get("accounts")), "Faltan credenciales ficticias del perfil.")
         return data["db_password"]
 
     def check_new_database(self):
@@ -226,7 +234,9 @@ class Mount:
                 "Otro proceso reservó el volumen. Se conserva intacto.")
         self.ensure_free(("mysql",))
         root_password = password if db["user"] == "root" else secrets.token_urlsafe(32)
-        variables = {"MYSQL_DATABASE": db["source"], "MYSQL_ROOT_PASSWORD": root_password}
+        restoring = self.config["profile"] == RESTORE_PROFILE
+        database = db["name"] if restoring else db["source"]
+        variables = {"MYSQL_DATABASE": database, "MYSQL_ROOT_PASSWORD": root_password}
         if db["user"] == "root":
             variables["MYSQL_ROOT_HOST"] = "%"
         else:
@@ -238,6 +248,7 @@ class Mount:
             "--mount", f"type=volume,source={db['volume']},target=/var/lib/mysql",
             "--publish", f"127.0.0.1:{db['port']}:3306", *env_args,
             "mysql:8.4", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
+            *(["--partial-revokes=ON"] if restoring else []),
         ], env={**os.environ, **variables}, timeout=180).strip()
         config = self.resolve_config(container_id)
         self.register_db(config)
@@ -407,7 +418,7 @@ class Mount:
                     self.wait_mysql(config["db"]["container_id"])
                 self.check_storage(config["db"]["container_id"])
                 with self.phase("preparacion_datos" if new_profile else "verificacion_datos"):
-                    if new_profile:
+                    if new_profile and config["profile"] != RESTORE_PROFILE:
                         self.grant_profile_database(config, root_password)
                     self.profile(config, prepare=new_profile, register=new_profile)
             else:
@@ -442,6 +453,17 @@ class Mount:
             "engine_digest": hashlib.sha256(self.qualification["engine_id"].encode()).hexdigest(),
             "identity": {name: expected_identity(self.registered_service(name)) for name in ("frontend", "api")},
         }
+
+    def precondition(self):
+        require(self.config["profile"] == RESTORE_PROFILE, "Se requiere el perfil restaurado del caso.")
+        qualification = self.qualify()
+        data = private_json(self.directory / MANIFEST)
+        return {"version": 1, "estado": "pendiente_de_lectura_en_cliente", "caso": data["snapshot"]["case"],
+                "origen": data["snapshot"]["source"], "dump_sha256": data["snapshot"]["dump_sha256"],
+                "manifest_sha256": self.config["snapshot_sha256"],
+                "schema": data["schema_version"], "compatibilidad": data["compatibility"],
+                "importacion": data["restoration"], "entorno": qualification,
+                "escenario": data["inventory"]["retoma"], "efectos": data["inventory"]["business"]}
 
     def down(self):
         require(self.receipt is not None, "El montaje aún no tiene un recibo operativo.")
@@ -491,7 +513,7 @@ def load_mount_config(path, *, check_runtime=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("up", "status", "qualify", "down"))
+    parser.add_argument("action", choices=("up", "status", "qualify", "precondition", "down"))
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
@@ -502,8 +524,8 @@ def main():
             mount = Mount(config, fd, args.config.absolute())
             result = mount.execute(args.action, args.prepare)
         receipt = mount.receipt
-        if args.action == "qualify":
-            result, receipt = "entorno_verificado", result
+        if args.action in ("qualify", "precondition"):
+            result, receipt = "entorno_verificado" if args.action == "qualify" else "precondicion_tecnica", result
         print(json.dumps({"result": result, "receipt": receipt, "timings": mount.timings}, ensure_ascii=False))
         return 0
     except ProfileError as exc:

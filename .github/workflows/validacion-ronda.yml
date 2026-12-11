@@ -89,6 +89,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -123,6 +124,18 @@ jobs:
         with:
           name: sesion-qa-ronda
           path: test-results/sesion-qa.xml
+          if-no-files-found: error
+
+      - name: Cualificación y retoma ficticia · Chromium y MySQL 8.4
+        run: |
+          python -m pytest -q -p no:django scripts/calidad/tests/test_cualificar_qa.py scripts/calidad/tests/test_respaldo_qa.py scripts/calidad/tests/test_retoma_qa.py --junitxml=test-results/wt-116-117.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wt-116-117-cualificacion-retoma
+          path: |
+            test-results/wt-116-117.xml
+            test-results/wt-116-origenes.json
+            test-results/wt-117-retoma.json
           if-no-files-found: error
 
   pos:
