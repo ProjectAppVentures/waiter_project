@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { expect, test, type APIResponse, type Page } from '@playwright/test'
 
 import type { SolicitudSesionQa } from './sesionFixture'
@@ -5,14 +7,17 @@ import type { SolicitudSesionQa } from './sesionFixture'
 type Control = {
   m01: SolicitudSesionQa
   site: number
+  sedeA2: number
+  sedeB: number
   copia: string
   sha: string
   origins: { central: string; platform: string; menu: string; organizations: Record<string, string> }
+  python: string
+  lanzador: string
   ajena?: SolicitudSesionQa
   cajero?: SolicitudSesionQa
   plataforma?: SolicitudSesionQa
   meseroB?: SolicitudSesionQa
-  sedeB?: number
   expired?: SolicitudSesionQa
   previous?: SolicitudSesionQa[]
 }
@@ -21,6 +26,7 @@ const API = '/experience/api'
 const CANJE = API + '/qa/v1/sesion'
 const ORG = 'wt2-ci-a'
 const cookiesQa = ['waiter_sid', 'waiter_platform_sid']
+const ejecutar = promisify(execFile)
 type CapturaCanje = { cuerpo: Awaited<ReturnType<APIResponse['json']>>; cache: string | null }
 type Capturador = (perder: boolean) => Promise<CapturaCanje>
 const capturadores = new WeakMap<Page, Capturador>()
@@ -131,6 +137,28 @@ async function leerM01(page: Page, site: number) {
   }, { api: API, org: ORG, site })
 }
 
+async function comprobarAlcanceDeCaja(page: Page, { site, sedeA2, sedeB }: Control) {
+  const turnos = await page.evaluate(async ({ api, org, sedes }) => {
+    return Promise.all(sedes.map(async (sede) => {
+      const respuesta = await fetch(api + '/pos/v1/shifts/open?restaurant_id=' + sede, {
+        headers: { 'X-Waiter-Org': org }, cache: 'no-store',
+      })
+      return { sede, estado: respuesta.status, cuerpo: await respuesta.json() }
+    }))
+  }, { api: API, org: ORG, sedes: [site, sedeA2, sedeB] })
+  expect(turnos).toMatchObject([
+    { sede: site, estado: 200, cuerpo: { shift: null } },
+    { sede: sedeA2, estado: 404, cuerpo: { error: 'not_found' } },
+    { sede: sedeB, estado: 404, cuerpo: { error: 'not_found' } },
+  ])
+}
+
+async function verificarNegocioM01({ python, lanzador, m01 }: Control) {
+  // El lanzador verifica MySQL y correo contra el mismo manifiesto de caja cerrada.
+  const { stdout } = await ejecutar(python, [lanzador, 'status', '--config', m01.config], { timeout: 180_000 })
+  expect(JSON.parse(stdout).result).toBe('listo')
+}
+
 // Falla si el consumidor abandona la pestaña de QA, mezcla copias o autentica antes de comprobar la asignación.
 test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser }) => {
   const config = process.env.WAITER_QA_SESION_CI
@@ -194,9 +222,22 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
   expect(lectura.modules).toEqual(expect.arrayContaining(['nucleo', 'salon']))
   expect(lectura.policy).toEqual({ views: ['tables'], actions: ['create_orders', 'serve_orders'] })
   expect(receipt.alcance.permissions).toMatchObject(lectura.policy)
+
+  await test.step('M-01 · Inventario posterior al inicio de sesión', () => verificarNegocioM01(control))
+
   await page.goto(origin + '/salon')
   await page.waitForURL(origin + '/caja')
+  await expect(page.getByText('Sede QA A1', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Notas', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Efectivo inicial (COP)', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Abrir caja', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Entrar a administración sin abrir caja', exact: true })).toHaveCount(0)
+
+  await test.step('M-01 · Turno de A1 y denegaciones de A2 y B', () => comprobarAlcanceDeCaja(page, control))
+
   expect(await leerM01(page, site)).toEqual(lectura)
+
+  await test.step('M-01 · Inventario conservado tras la navegación', () => verificarNegocioM01(control))
 
   // Falla si una referencia caducada puede recuperar el recibo de una sesión ordinaria que sigue abierta.
   if (control.expired) {
@@ -208,7 +249,7 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
     expect(await leerM01(page, site)).toEqual(lectura)
   }
 
-  if (!control.cajero || !control.plataforma || !control.meseroB || !control.sedeB) return
+  if (!control.cajero || !control.plataforma || !control.meseroB) return
   expect((await pedirDesdeApi(page, origin, control.cajero, 'cajero', site)).status()).toBe(409)
   const otro = await browser.newContext()
   try {
