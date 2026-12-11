@@ -184,6 +184,7 @@ BACKEND = [
     # La consola en platform.: los slugs reservados y la invitación de ProjectApp, en archivos con deuda previa de la puerta.
     'tenancy/tests/test_platform.py::test_invalid_slug',
     'accounts/tests/test_inicio_universal.py::test_la_invitacion_de_projectapp_lleva_al_inicio_universal',
+    'experience_app/tests/views/test_reservation_payments.py',
 ]
 # r4: las matrices completas de permisos por rol corren en la combinación (tren y main).
 PERMISSION_MATRICES = [

@@ -102,6 +102,10 @@ def main():
     call('post', f"orders/{paid['id']}/payments", {'method_id': method.pk,
          'amount': paid['total'], 'request_key': str(uuid4())})
     call('post', f"orders/{paid['id']}/pay")
+    if os.environ.get('WAITER_ANTICIPO_RONDA_DIR'):
+        from anticipo_ronda import sembrar
+        sembrar()
+
     print(json.dumps({'organization': org.slug, 'restaurant_id': restaurant.pk,
          'shift_id': shift['id'], 'pending_id': pending['id'], 'paid_id': paid['id'],
          'product_id': dish.pk, 'total': pending['total'],
