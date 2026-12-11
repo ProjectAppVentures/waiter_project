@@ -156,9 +156,16 @@ def test_low_stock_episode_recovery_and_request_supplier(setup):
 
     stock.filter(restaurant_id=a1).update(qty=1)
     stock.filter(restaurant_id=a2).update(qty=0)
-    evaluar_con_stock({a1: 1, a2: 0})
-    abiertos = alertas.filter(low_stock_open=True)
-    assert sorted(abiertos.values_list("restaurant_id", flat=True)) == sorted((a1, a2))
+    dos_sedes_bajas = {a1: 1, a2: 0}
+    evaluar_con_stock(dos_sedes_bajas)
+    abiertos = alertas.filter(low_stock_open=True).order_by("restaurant_id", "pk")
+    ids_por_sede = list(abiertos.values_list("restaurant_id", "pk"))
+    assert [sede for sede, _ in ids_por_sede] == sorted((a1, a2))
+
+    evaluar_con_stock(dos_sedes_bajas)
+    assert list(abiertos.values_list("restaurant_id", "pk")) == ids_por_sede
+    assert alertas.count() == 1 + len(ids_por_sede)
+
     recaida = abiertos.get(restaurant_id=a1)
     assert recaida.pk != row.pk
     result2 = call(s["client"], "post", f"notifications/{recaida.pk}/request-ingredient")
