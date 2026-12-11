@@ -77,10 +77,12 @@ it('Administración del POS solo trae lo del restaurante', () => {
 // Falla si la política de roles guardada no se aplica a pestañas y rutas, o si da acciones que no otorga.
 it('uses the saved policy for links, direct routes and action routes', () => {
   const policy = JSON.parse(JSON.stringify(DEFAULT_ROLE_POLICY))
-  policy.waiter.views.push('orders', 'history')
+  policy.waiter.views.push('orders', 'reservations', 'history')
   policy.waiter.actions.push('charge_orders')
   policy.cashier.actions = ['charge_orders']
-  expect(tabsFor('waiter', policy)).toEqual(['orders', 'tables', 'history'])
+  expect(tabsFor('waiter', policy)).toEqual(['orders', 'tables', 'reservations', 'history'])
+  expect(TAB_ROUTES.reservations).toBe('/reservas')
+  expect(allowedPath('waiter', '/reservas', policy)).toBe(true)
   expect(allowedPath('waiter', '/pago/1', policy)).toBe(true)
   expect(allowedPath('waiter', '/pago/1')).toBe(false)
   expect(allowedPath('waiter', '/salon/nuevo')).toBe(true)
