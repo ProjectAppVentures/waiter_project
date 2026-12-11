@@ -117,25 +117,57 @@ def test_notify_preferences_are_personal_partial_and_boolean(setup):
 
 
 def test_low_stock_episode_recovery_and_request_supplier(setup):
-    # Falla si el cron duplica avisos, solicitar recrea el episodio o recuperarse no permite avisar otra caída.
+    # Falla si el cron avisa por encima del umbral, duplica avisos, altera el stock o no cierra el mismo episodio.
     s = setup
-    call_command("notify_low_stock")
-    call_command("notify_low_stock")
-    assert Notification.objects.filter(kind="inventory").count() == 2
-    row = Notification.objects.get(restaurant=s["r1"], kind="inventory")
+    a1, a2 = s["r1"].pk, s["r2"].pk
+    stock = Stock.objects.filter(ingredient=s["ingredient"])
+    alertas = Notification.objects.filter(kind="inventory")
+
+    def evaluar_con_stock(esperado):
+        assert dict(stock.values_list("restaurant_id", "qty")) == esperado
+        call_command("notify_low_stock")
+        assert dict(stock.values_list("restaurant_id", "qty")) == esperado
+
+    stock.filter(restaurant_id=a1).update(qty=3, min=5)
+    stock.filter(restaurant_id=a2).update(qty=8, min=5)
+    inicial = {a1: 3, a2: 8}
+
+    evaluar_con_stock(inicial)
+    row = alertas.get()
+    assert row.organization_id == s["org"].pk and row.restaurant_id == a1
+    assert (row.res_model, row.res_id, row.recipient_id) == ("catalog.Product", s["ingredient"].pk, None)
+    assert row.low_stock_open and not row.action_done
+
+    evaluar_con_stock(inicial)
+    assert list(alertas.values_list("pk", "low_stock_open")) == [(row.pk, True)]
+
     result = call(s["client"], "post", f"notifications/{row.pk}/request-ingredient")
     assert result["request"]["lines"][0]["qty"] == 17
     assert PurchaseRequest.objects.get(pk=result["request"]["id"]).supplier_id == s["supplier"].pk
     call(s["client"], "post", f"notifications/{row.pk}/request-ingredient", status=409)
-    call_command("notify_low_stock")
-    assert Notification.objects.filter(kind="inventory").count() == 2
-    Stock.objects.filter(restaurant=s["r1"]).update(qty=5)
-    call_command("notify_low_stock")
+    evaluar_con_stock(inicial)
+    assert list(alertas.values_list("pk", "low_stock_open")) == [(row.pk, True)]
+
+    stock.filter(restaurant_id=a1).update(qty=5)
+    evaluar_con_stock({a1: 5, a2: 8})
     row.refresh_from_db()
     assert row.action_done and not row.low_stock_open
-    Stock.objects.filter(restaurant=s["r1"]).update(qty=1)
-    call_command("notify_low_stock")
-    row = Notification.objects.get(restaurant=s["r1"], low_stock_open=True)
-    result2 = call(s["client"], "post", f"notifications/{row.pk}/request-ingredient")
+    assert list(alertas.values_list("pk", flat=True)) == [row.pk]
+
+    stock.filter(restaurant_id=a1).update(qty=1)
+    stock.filter(restaurant_id=a2).update(qty=0)
+    dos_sedes_bajas = {a1: 1, a2: 0}
+    evaluar_con_stock(dos_sedes_bajas)
+    abiertos = alertas.filter(low_stock_open=True).order_by("restaurant_id", "pk")
+    ids_por_sede = list(abiertos.values_list("restaurant_id", "pk"))
+    assert [sede for sede, _ in ids_por_sede] == sorted((a1, a2))
+
+    evaluar_con_stock(dos_sedes_bajas)
+    assert list(abiertos.values_list("restaurant_id", "pk")) == ids_por_sede
+    assert alertas.count() == 1 + len(ids_por_sede)
+
+    recaida = abiertos.get(restaurant_id=a1)
+    assert recaida.pk != row.pk
+    result2 = call(s["client"], "post", f"notifications/{recaida.pk}/request-ingredient")
     assert result2["request"]["id"] == result["request"]["id"]
     assert result2["request"]["lines"][0]["qty"] == 36
