@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 
 import { LocateDelivery } from '../LocateDelivery'
 import { SavedAddresses } from '../SavedAddresses'
@@ -138,7 +139,10 @@ it('busca la dirección una sola vez y deja escoger entre varias', async () => {
   const api = jest.requireMock('@diner/lib/services/api')
   api.searchAddress.mockResolvedValue({ resultados: [{ texto: 'Cl 10 #43-12, El Poblado, Medellín', lat: 6.21, lng: -75.57 }, { texto: 'Cl 10 #43-12, Envigado', lat: 6.17, lng: -75.59 }], fueraDeCobertura: false })
   const escoger = jest.fn()
-  function Campo() { const [v, setV] = require('react').useState(''); return <AddressSearch rest="demo" value={v} enabled onType={setV} onPick={escoger} /> }
+  function Campo() {
+    const [valor, setValor] = useState('')
+    return <AddressSearch rest="demo" value={valor} enabled onType={setValor} onPick={escoger} />
+  }
   render(<Campo />)
   fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'cl 10' } })
   await act(async () => fireEvent.keyDown(screen.getByLabelText('Dirección'), { key: 'Enter' }))

@@ -12,6 +12,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
+    'test/wt-094-c01-ci-carrito-compartido': [
+        'frontend/e2e/comensal/ronda.spec.ts',
+        'experience/experience_app/tests/views/test_entry_and_sessions.py',
+        'experience/experience_app/tests/services/test_cart_attribution.py',
+        'frontend/diner/components/smart/__tests__/SmartMenu.test.tsx',
+        'frontend/diner/components/smart/__tests__/SmartOrder.flujos.test.tsx',
+        'frontend/diner/components/smart/__tests__/Domicilio.test.tsx',
+    ],
     'feat/wt-fixture-login-consumidor-qa': [
         'experience/accounts/tests/views/test_qa_session.py',
         'frontend/__tests__/proxy.test.ts',

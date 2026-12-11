@@ -29,6 +29,7 @@ from sales.models import PaymentMethod
 from tables.models import Floor, Table
 from tenancy.models import Organization, PlatformUser, Restaurant
 
+from carrito_comensal_ronda import sembrar as sembrar_carrito_comensal
 from plataforma_qa import ACTOR_PLATAFORMA, plataforma_qa_defaults
 
 USERNAME = 'operador.qa'
@@ -43,6 +44,7 @@ def main():
             or not test_name.startswith('test_waiter_qa_')):
         raise SystemExit('La fixture exige desarrollo, MySQL local y nombres explícitos de pruebas.')
     setup_databases(verbosity=0, interactive=False, keepdb=True)
+    carrito_comensal = sembrar_carrito_comensal() if test_name == 'test_waiter_qa_ui' else None
     org, _ = Organization.objects.get_or_create(slug='qa-x0', defaults={'name': 'Waiter QA x0', 'status': 'active'})
     seed_organization(org)
     restaurant, _ = Restaurant.objects.get_or_create(
@@ -108,7 +110,7 @@ def main():
          'taxed_product_id': taxed_dish.pk, 'taxed_total': 11900,
          'round_category_id': round_category.pk,
          'round_table_id': table.pk, 'round_table_number': table.number,
-         'diner_table_number': diner_table.number}, ensure_ascii=False))
+         'diner_table_number': diner_table.number, 'carrito_comensal': carrito_comensal}, ensure_ascii=False))
 
 
 if __name__ == '__main__':

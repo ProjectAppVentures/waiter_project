@@ -1,3 +1,4 @@
+"""Contratos de importes y propiedad de las líneas del carrito compartido."""
 import pytest
 
 from experience_app.services.sessions import add_line, cart_view, update_line
