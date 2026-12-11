@@ -253,7 +253,7 @@ def test_deposit_lifecycle_public_exact_idempotent_and_private(s, settings):
 
 
 def test_cashier_delegated_reservations_by_date_and_restaurant(s):
-    # Falla si la delegación mezcla fechas o sedes, o altera los anticipos que ve el cajero.
+    # Falla si el cajero ve reservas sin permiso, mezcla fechas o sedes, o recibe anticipos incorrectos.
     day = "2026-10-02"
     with_deposit = create(s, date=day, deposit_amount=20000)
     without_deposit = create(s, date=day, table_ids=[s["table2"].pk])
@@ -261,16 +261,21 @@ def test_cashier_delegated_reservations_by_date_and_restaurant(s):
     other_restaurant = create(s, date=day, restaurant_id=s["r2"].pk, table_ids=[s["foreign_table"].pk])
 
     org = s["org"]
+    client = pos_client(account(org, "cashier", "cajero", [s["r1"]]))
+    agenda_path = f"reservations/timeline?restaurant_id={s['r1'].pk}&date={day}"
+    detail_path = f"reservations/{with_deposit['id']}"
+    call(client, "get", agenda_path, status=403)
+    call(client, "get", detail_path, status=403)
+
     org.role_policy["cashier"]["views"].append("reservations")
     org.save(update_fields=["role_policy"])
-    client = pos_client(account(org, "cashier", "cajero", [s["r1"]]))
 
-    agenda = call(client, "get", f"reservations/timeline?restaurant_id={s['r1'].pk}&date={day}")
+    agenda = call(client, "get", agenda_path)
     visible_ids = sorted(item["id"] for table in agenda["tables"] for item in table["reservations"])
     assert agenda["date"] == day
     assert visible_ids == sorted([with_deposit["id"], without_deposit["id"]])
 
-    detail = call(client, "get", f"reservations/{with_deposit['id']}")
+    detail = call(client, "get", detail_path)
     assert (detail["id"], detail["deposit_amount"], detail["deposit_state"]) == (with_deposit["id"], 20000, "pending")
     detail = call(client, "get", f"reservations/{without_deposit['id']}")
     assert (detail["id"], detail["deposit_amount"], detail["deposit_state"]) == (without_deposit["id"], 0, "none")
