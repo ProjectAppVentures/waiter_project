@@ -13,7 +13,8 @@ type Control = {
   sha: string
   origins: { central: string; platform: string; menu: string; organizations: Record<string, string> }
   python: string
-  lanzador: string
+  lectorNegocio: string
+  perfil: string
   ajena?: SolicitudSesionQa
   cajero?: SolicitudSesionQa
   plataforma?: SolicitudSesionQa
@@ -153,10 +154,17 @@ async function comprobarAlcanceDeCaja(page: Page, { site, sedeA2, sedeB }: Contr
   ])
 }
 
-async function verificarNegocioM01({ python, lanzador, m01 }: Control) {
-  // El lanzador verifica MySQL y correo contra el mismo manifiesto de caja cerrada.
-  const { stdout } = await ejecutar(python, [lanzador, 'status', '--config', m01.config], { timeout: 180_000 })
-  expect(JSON.parse(stdout).result).toBe('listo')
+async function leerNegocioM01({ python, lectorNegocio, perfil, copia, sha }: Control) {
+  const { stdout } = await ejecutar(python, [lectorNegocio, '--perfil', perfil], { timeout: 180_000 })
+  const lectura = JSON.parse(stdout) as {
+    resultado: string
+    copia: string
+    sha: string
+    pases: { cantidad: number; ids: number[] }
+  }
+  expect(lectura).toMatchObject({ resultado: 'verificado', copia, sha })
+  expect(lectura.pases.ids).toHaveLength(lectura.pases.cantidad)
+  return lectura.pases
 }
 
 // Falla si el consumidor abandona la pestaña de QA, mezcla copias o autentica antes de comprobar la asignación.
@@ -223,7 +231,7 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
   expect(lectura.policy).toEqual({ views: ['tables'], actions: ['create_orders', 'serve_orders'] })
   expect(receipt.alcance.permissions).toMatchObject(lectura.policy)
 
-  await test.step('M-01 · Inventario posterior al inicio de sesión', () => verificarNegocioM01(control))
+  const pasesAntes = await test.step('M-01 · Inventario y pases posteriores al acceso', () => leerNegocioM01(control))
 
   await page.goto(origin + '/salon')
   await page.waitForURL(origin + '/caja')
@@ -237,7 +245,10 @@ test('entrega M-01 y conserva el control de la pestaña', async ({ page, browser
 
   expect(await leerM01(page, site)).toEqual(lectura)
 
-  await test.step('M-01 · Inventario conservado tras la navegación', () => verificarNegocioM01(control))
+  await test.step('M-01 · Inventario y pases conservados tras la navegación', async () => {
+    const pasesDespues = await leerNegocioM01(control)
+    expect(pasesDespues).toEqual(pasesAntes)
+  })
 
   // Falla si una referencia caducada puede recuperar el recibo de una sesión ordinaria que sigue abierta.
   if (control.expired) {

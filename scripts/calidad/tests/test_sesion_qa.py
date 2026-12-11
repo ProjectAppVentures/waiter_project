@@ -43,7 +43,9 @@ def control_m01(mount, sites):
         "m01": emitir(mount, "M-01", "preparacion", "/caja", "--actor", "mesero", "--sede", sites["Sede QA A1"]),
         "site": int(sites["Sede QA A1"]), "sedeA2": int(sites["Sede QA A2"]), "sedeB": int(sites["Sede QA B1"]),
         "copia": mount.mount, "sha": mount.config["sha"], "origins": mount.config["origins"],
-        "python": sys.executable, "lanzador": str(mount.checkout / "scripts/calidad/lanzador_qa.py"),
+        "python": sys.executable,
+        "lectorNegocio": str(mount.checkout / "scripts/calidad/tests/leer_negocio_m01.py"),
+        "perfil": str(mount.directory / "perfil-config.json"),
     }
 
 
