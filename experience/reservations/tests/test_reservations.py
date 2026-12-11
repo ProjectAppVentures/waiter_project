@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.core import mail
@@ -294,3 +295,141 @@ def test_plan_cannot_remove_future_reserved_table(s):
     failure = call(s["client"], "put", f"floors/{s['table'].floor_id}/plan", plan, 409)
     assert failure["error"] == "table_reserved"
     assert Table.objects.filter(pk=s["table"].pk).exists()
+
+
+@pytest.fixture
+def admin_a1(s):
+    return pos_client(account(s["org"], "admin", "encargado", [s["r1"]]))
+
+
+def test_admin_reservation_lifecycle_a1(s, admin_a1, monkeypatch, settings):
+    # Falla si el encargado pierde la reserva, el anticipo o el pre-pedido entre el alta y la llegada.
+    now = datetime(2026, 10, 2, 14, 29, tzinfo=ZoneInfo(s["org"].timezone))
+    monkeypatch.setattr("django.utils.timezone.now", lambda: now.astimezone(UTC))
+    settings.DINER_PUBLIC_URL = "https://menu.ejemplo.co"
+    day = now.date().isoformat()
+    shift = open_shift(s)
+    created = call(
+        admin_a1,
+        "post",
+        "reservations",
+        raw(
+            s,
+            date=day,
+            prep_minutes=30,
+            customer_email="",
+            deposit_amount=15000,
+            lines=[{"product_id": s["dish"].pk, "qty": 1}],
+        ),
+        201,
+    )
+    url = f"reservations/{created['id']}"
+    assert (created["people"], created["table_id"], created["prep_minutes"]) == (2, s["table"].pk, "30")
+    assert (created["deposit_amount"], created["deposit_state"]) == (15000, "pending")
+    assert created["pay_url"] == f"https://menu.ejemplo.co/{s['org'].slug}/{s['r1'].slug}/reserva/{created['pay_token']}"
+    preorder = Order.objects.get(pk=created["preorder_id"], restaurant=s["r1"])
+    line = preorder.lines.get(product_id=s["dish"].pk)
+    assert line.qty == 1
+    orders_url = f"orders?restaurant_id={s['r1'].pk}"
+    assert not call(admin_a1, "get", orders_url)["orders"]
+
+    timeline = call(admin_a1, "get", f"reservations/timeline?restaurant_id={s['r1'].pk}&date={day}")
+    row = next(table for table in timeline["tables"] if table["id"] == s["table"].pk)
+    assert [(card["id"], card["hold_label"]) for card in row["reservations"]] == [(created["id"], "14:30")]
+    plan_url = f"floors/{s['table'].floor_id}/plan"
+    before = call(admin_a1, "get", plan_url)
+    assert next(table for table in before["tables"] if table["id"] == s["table"].pk)["reserved_at"] is None
+    now += timedelta(minutes=1)
+    after = call(admin_a1, "get", plan_url)
+    reserved = next(table for table in after["tables"] if table["id"] == s["table"].pk)["reserved_at"]
+    assert reserved["id"] == created["id"]
+
+    reference = "Transferencia simulada"
+    call(admin_a1, "post", f"{url}/deposit/paid", {"reference": reference})
+    paid = call(admin_a1, "get", url)
+    assert (paid["id"], paid["deposit_amount"], paid["deposit_state"]) == (created["id"], 15000, "paid")
+    assert paid["deposit_reference"] == reference
+
+    call(admin_a1, "put", f"{url}/tables", {"table_ids": [s["table2"].pk]})
+    moved = call(admin_a1, "get", url)
+    assert (moved["id"], moved["table_id"], moved["preorder_id"]) == (created["id"], s["table2"].pk, preorder.pk)
+    preorder.refresh_from_db()
+    assert preorder.table_id == s["table2"].pk
+
+    call(admin_a1, "post", f"{url}/seat")
+    seated = call(admin_a1, "get", url)
+    assert (seated["id"], seated["state"], seated["preorder_id"]) == (created["id"], "seated", preorder.pk)
+    preorder.refresh_from_db()
+    assert (preorder.table_id, preorder.shift_id) == (s["table2"].pk, shift["id"])
+    kept_line = preorder.lines.get()
+    assert (kept_line.pk, kept_line.product_id, kept_line.qty) == (line.pk, s["dish"].pk, 1)
+    assert [order["id"] for order in call(admin_a1, "get", orders_url)["orders"]] == [preorder.pk]
+
+
+@pytest.mark.parametrize("action,state", [("no-show", "no_show"), ("cancel", "cancelled")], ids=["no-show", "cancel"])
+def test_admin_terminal_reservation_a1(s, admin_a1, monkeypatch, action, state):
+    # Falla si el encargado cierra una reserva pero deja su mesa o pre-pedido activos.
+    from realtime.models import SalesEvent
+
+    now = datetime(2026, 10, 2, 14, 30, tzinfo=ZoneInfo(s["org"].timezone)).astimezone(UTC)
+    monkeypatch.setattr("django.utils.timezone.now", lambda: now)
+    open_shift(s)
+    created = call(
+        admin_a1, "post", "reservations",
+        raw(s, customer_email="", lines=[{"product_id": s["dish"].pk, "qty": 1}]),
+        201,
+    )
+    assert created["state"] == "confirmed"
+    plan_url = f"floors/{s['table'].floor_id}/plan"
+    before = call(admin_a1, "get", plan_url)
+    reserved = next(table for table in before["tables"] if table["id"] == s["table"].pk)["reserved_at"]
+    assert reserved["id"] == created["id"]
+    events = SalesEvent.objects.filter(restaurant=s["r1"], kind="tables")
+    before_events = events.count()
+
+    url = f"reservations/{created['id']}"
+    call(admin_a1, "post", f"{url}/{action}")
+    closed = call(admin_a1, "get", url)
+    assert (closed["id"], closed["state"], closed["preorder_id"]) == (created["id"], state, created["preorder_id"])
+    preorder = Order.objects.get(pk=created["preorder_id"])
+    assert preorder.state == "cancelled" and preorder.lines.get().cancelled
+    after = call(admin_a1, "get", plan_url)
+    assert next(table for table in after["tables"] if table["id"] == s["table"].pk)["reserved_at"] is None
+    assert events.count() == before_events + 1
+
+
+def test_admin_schedule_and_reservation_limits_a1(s, admin_a1):
+    # Falla si el horario de A1 no se guarda, rompe reservas previas o permite escribir fuera de sede o rol.
+    restaurant_id = s["r1"].pk
+    schedule_url = f"reservations/schedule?restaurant_id={restaurant_id}"
+    other_url = f"reservations/schedule?restaurant_id={s['r2'].pk}"
+    previous_a2 = call(s["client"], "get", other_url)
+    previous_a1 = call(admin_a1, "get", schedule_url)
+    closed_day = "2026-10-03"
+    existing = call(admin_a1, "post", "reservations", raw(s, date=closed_day, customer_email=""), 201)
+    updated = {
+        "weekly": {**previous_a1["weekly"], "4": [[11, 22]]},
+        "overrides": [{"date": closed_day, "ranges": [], "note": "Cerrado"}],
+        "rules": {"minNotice": 0, "maxDays": 3},
+    }
+    call(admin_a1, "put", schedule_url, updated)
+    assert call(admin_a1, "get", schedule_url) == updated
+
+    for day in (closed_day, "2026-10-06"):
+        assert call(admin_a1, "get", f"reservations/slots?restaurant_id={restaurant_id}&date={day}") == []
+        call(admin_a1, "post", "reservations", raw(s, date=day, customer_email=""), 400)
+
+    preserved = call(admin_a1, "get", f"reservations/{existing['id']}")
+    assert (preserved["id"], preserved["state"]) == (existing["id"], "confirmed")
+    assert list(Reservation.objects.filter(restaurant=s["r1"]).values_list("pk", flat=True)) == [existing["id"]]
+    call(admin_a1, "get", other_url, status=404)
+    call(admin_a1, "put", other_url, updated, 404)
+    assert call(s["client"], "get", other_url) == previous_a2
+
+    org = s["org"]
+    org.role_policy["cashier"]["views"].append("reservations")
+    org.save(update_fields=["role_policy"])
+    delegated = pos_client(account(org, "cashier", "cajero", [s["r1"]]))
+    assert call(delegated, "get", schedule_url) == updated
+    call(delegated, "put", schedule_url, previous_a1, 403)
+    assert call(admin_a1, "get", schedule_url) == updated
