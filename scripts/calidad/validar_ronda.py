@@ -183,6 +183,7 @@ PERMISSION_MATRICES = [
     'billing/tests/test_permissions_company.py',
 ]
 POS = [
+    'lib/domain/__tests__/navigation.test.ts',
     'lib/services/__tests__/cashRegister.test.ts',
     'lib/offline/__tests__/cashMoves.test.ts',
     'lib/offline/__tests__/offline.test.ts',
@@ -226,7 +227,14 @@ def commands(layer):
         present += ['frontend/lib/stores/__tests__/authStore.test.ts', 'frontend/lib/services/core/__tests__/http.test.ts']
     if layer == 'backend':
         paths = list(dict.fromkeys(BACKEND + [path.removeprefix('experience/') for path in present if path.startswith('experience/')]))
-        permissions = PERMISSION_MATRICES if combined else ['sales/tests/test_permissions.py', '-k', 'shifts']
+        permissions = PERMISSION_MATRICES
+        if not combined:
+            reservations_test = 'test_policy_grants_reservations_but_not_deposits'
+            permissions = [
+                'sales/tests/test_permissions.py',
+                f'loyalty/tests/test_permissions.py::{reservations_test}',
+                '-k', f'shifts or {reservations_test}',
+            ]
         return [
             (ROOT / 'experience', [sys.executable, '-m', 'pytest', *paths, '--junitxml=../test-results/backend.xml', '-q']),
             (ROOT / 'experience', [sys.executable, '-m', 'pytest', *permissions,
