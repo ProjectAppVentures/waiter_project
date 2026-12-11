@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { constants, closeSync, fstatSync, openSync, readFileSync } from 'node:fs'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Browser, type Page, type TestInfo } from '@playwright/test'
 
 import { prepararSesionQa, type SolicitudSesionQa } from './sesionFixture'
 
@@ -18,7 +18,8 @@ type Precondicion = {
     principal_visit: string; tables: Record<Rol, Mesa> }
   efectos: Record<string, number>
 }
-type Entrada = { recibo: Precondicion; accesos: string; mesero: SolicitudSesionQa; python: string }
+type Entrada = { recibo: Precondicion; accesos: string; mesero: SolicitudSesionQa
+  meseroTurnoDistinto: SolicitudSesionQa; python: string }
 
 function accesoPrivado(file: string, recibo: Precondicion) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW)
@@ -46,7 +47,7 @@ async function leer(page: Page, path: string, organization?: string) {
   }, { path, organization })
 }
 
-async function leerMesero(page: Page, data: Precondicion, solicitud: SolicitudSesionQa, testInfo: Parameters<typeof prepararSesionQa>[1]) {
+async function leerMesero(page: Page, data: Precondicion, solicitud: SolicitudSesionQa, testInfo: TestInfo) {
   await prepararSesionQa(page, testInfo, solicitud)
   const { escenario, entorno } = data
   const sede = escenario.tables.principal
@@ -70,9 +71,46 @@ async function leerMesero(page: Page, data: Precondicion, solicitud: SolicitudSe
   return { id: escenario.actor_id, rol: 'waiter', sede: sede.site_id, turno: escenario.shift, llamadas: 0 }
 }
 
+async function rechazarTurnoDistinto(browser: Browser, data: Precondicion, solicitud: SolicitudSesionQa, testInfo: TestInfo) {
+  const { escenario, entorno } = data
+  const sede = escenario.tables.principal
+  const esperado = escenario.shift
+  const observado = esperado + 1
+  const origin = entorno.origins.organizations[sede.organization]
+  const endpoint = origin + '/experience/api/pos/v1/shifts/open?restaurant_id=' + sede.site_id
+  const context = await browser.newContext({ locale: 'es-CO', timezoneId: 'America/Bogota' })
+  try {
+    const page = await context.newPage()
+    let sustituido = false
+    await page.route(endpoint, async route => {
+      const response = await route.fetch({ maxRedirects: 0 })
+      if (!response.ok()) {
+        await route.fulfill({ response })
+        return
+      }
+      const body = await response.json() as { shift: { id: number } | null }
+      if (body.shift?.id !== esperado) {
+        await route.fulfill({ response })
+        return
+      }
+      const headers = response.headers()
+      delete headers['content-length']
+      delete headers['content-encoding']
+      sustituido = true
+      await route.fulfill({ response, headers, json: { ...body, shift: { ...body.shift, id: observado } } })
+    })
+    await expect(prepararSesionQa(page, testInfo, solicitud)).rejects.toThrow('falló la verificación del turno restaurado')
+    expect(sustituido).toBe(true)
+    expect(context.pages()).toHaveLength(0)
+    return { esperado, observado, rechazado: true }
+  } finally {
+    await context.close()
+  }
+}
+
 // Falla si la primera lectura cambia el pedido, mezcla los ámbitos o ejecuta una acción del guion.
 test('WT-117 acredita la retoma técnica con cuatro visitas aisladas', async ({ browser, page }, testInfo) => {
-  const { recibo, accesos, mesero, python } = JSON.parse(process.env.WAITER_QA_SESION_CI ?? '{}') as Entrada
+  const { recibo, accesos, mesero, meseroTurnoDistinto, python } = JSON.parse(process.env.WAITER_QA_SESION_CI ?? '{}') as Entrada
   expect(recibo.estado).toBe('pendiente_de_lectura_en_cliente')
   const { escenario, entorno } = recibo
   const privado = accesoPrivado(accesos, recibo)
@@ -80,6 +118,7 @@ test('WT-117 acredita la retoma técnica con cuatro visitas aisladas', async ({ 
   expect(new Set(ROLES.map(rol => privado[rol].visit)).size).toBe(ROLES.length)
   expect(new Set(ROLES.map(rol => privado[rol].diner)).size).toBe(ROLES.length)
   const meseroReal = await leerMesero(page, recibo, mesero, testInfo)
+  const turnoDistinto = await rechazarTurnoDistinto(browser, recibo, meseroTurnoDistinto, testInfo)
   const lecturas = []
   const cookies: Partial<Record<Rol, string>> = {}
   const aperturas: Record<Rol, number> = { principal: 0, otra_mesa: 0, otra_sede: 0, otra_organizacion: 0 }
@@ -139,7 +178,7 @@ test('WT-117 acredita la retoma técnica con cuatro visitas aisladas', async ({ 
   await testInfo.attach('wt-117-lectura.json', {
     body: JSON.stringify({ caso: recibo.caso, estado: 'lectura_tecnica_acreditada', sha: entorno.sha,
       copia: entorno.copia, mesero: meseroReal, lecturas: lecturas.map(item => ({ ...item, ...actual[item.rol] })),
-      aperturas, escrituras, pedido: escenario.number }),
+      aperturas, escrituras, turno_distinto: turnoDistinto, pedido: escenario.number }),
     contentType: 'application/json',
   })
 })

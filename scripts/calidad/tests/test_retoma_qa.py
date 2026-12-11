@@ -15,7 +15,7 @@ from test_lanzador_qa import ROOT, Fixture, write_private
 from test_seed_perfil_qa import (
     target as target,  # noqa: PLC0414 - fixture recolectada por pytest
 )
-from test_sesion_qa import emitir
+from test_sesion_qa import emitir, session
 
 BASE = "0c90460b3ba89d5b74cf831d6298ae12de789f00"
 
@@ -186,9 +186,14 @@ def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
         access = json.loads(prepared.stdout)["archivo"]
         actor = before["escenario"]["actor"]
         site = str(before["escenario"]["tables"]["principal"]["site_id"])
-        request = emitir(dest, "WT-005-C02", "preparacion", "/salon", "--actor", actor, "--sede", site)
+        scope = ("--actor", actor, "--sede", site)
+        foreign_case = session(dest, "emitir", "M-01", "--proposito", "preparacion", "--vista", "/salon", *scope)
+        assert foreign_case.returncode == 2 and not foreign_case.stdout
+        assert "caso del respaldo restaurado" in foreign_case.stderr
+        request = emitir(dest, "WT-005-C02", "preparacion", "/salon", *scope)
+        wrong_shift = emitir(dest, "WT-005-C02", "preparacion", "/salon", *scope, attempt="ci-turno-distinto")
         evidence = receipt_from_chromium("retoma", {"recibo": before, "accesos": access, "mesero": request,
-                                                    "python": sys.executable},
+                                                    "meseroTurnoDistinto": wrong_shift, "python": sys.executable},
                                          tmp_path, "wt-117-lectura.json")
         after = dest.result("precondition", "precondicion_tecnica")
         assert before == after and all(value == 0 for value in after["efectos"].values())
@@ -205,7 +210,7 @@ def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
             (artifacts / "wt-117-retoma.json").write_text(json.dumps({
                 "precondicion": after, "lectura": evidence, "importacion": "restaurada",
                 "compatibilidad": "esquema_acreditado", "destino_preexistente_preservado": True,
-                "escritura_ajena_denegada": True,
+                "escritura_ajena_denegada": True, "caso_ajeno_denegado": True,
             }, ensure_ascii=False) + "\n")
     finally:
         dest.close()

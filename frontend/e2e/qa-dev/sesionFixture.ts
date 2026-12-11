@@ -125,11 +125,7 @@ async function acreditarSesion(page: Page, scope: Exclude<Scope, { kind: 'public
     && settings.data.can_charge === permissions.actions.includes('charge_orders')
     && settings.data.can_edit_inventory === permissions.actions.includes('edit_inventory'),
   'Los permisos efectivos de la sede difieren del perfil.')
-  if (scope.open_shift_id === undefined) {
-    exigir(cash.data.shift === null, 'La sede de la fixture debe conservar la caja cerrada.')
-  } else {
-    exigir(cash.data.shift?.id === scope.open_shift_id, 'El turno abierto difiere del turno acreditado para la retoma.')
-  }
+  return cash.data.shift
 }
 
 async function abrirVista(page: Page, scope: Exclude<Scope, { kind: 'public' }>, view: string) {
@@ -193,8 +189,15 @@ export async function prepararSesionQa(page: Page, testInfo: TestInfo, input: So
     fase = 'la vista y el alcance autenticado'
     await abrirVista(page, scope, selection.view)
     await acreditarOrigen(page, scope.origin, context)
-    await acreditarSesion(page, scope, actor)
+    const shift = await acreditarSesion(page, scope, actor)
     exigir(page.url() === scope.origin + selection.view, 'La sesión salió de la vista del caso.')
+    if (scope.kind === 'organization' && scope.open_shift_id !== undefined) {
+      fase = 'la verificación del turno restaurado'
+      exigir(shift?.id === scope.open_shift_id, 'El turno abierto difiere del turno acreditado para la retoma.')
+    } else if (scope.kind === 'organization') {
+      fase = 'la verificación de caja cerrada'
+      exigir(shift === null, 'La sede de la fixture debe conservar la caja cerrada.')
+    }
   } catch {
     await page.context().close().catch(() => {})
     throw new Error('Sesión QA: falló ' + fase + '. Revisa el estado privado de la copia.')

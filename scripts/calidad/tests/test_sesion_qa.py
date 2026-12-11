@@ -11,18 +11,18 @@ import pytest
 from test_lanzador_qa import ROOT, Fixture, mount as mount
 
 
-def session(mount, command, case, *extra, reference=None):
+def session(mount, command, case, *extra, reference=None, attempt="ci-1"):
     return subprocess.run(
         [sys.executable, str(mount.checkout / "scripts/calidad/sesion_qa.py"), command,
-         "--config", str(mount.config_path), "--caso", case, "--intento", "ci-1", *extra],
+         "--config", str(mount.config_path), "--caso", case, "--intento", attempt, *extra],
         cwd=mount.checkout, capture_output=True, input=reference, text=True, timeout=150,
     )
 
 
-def emitir(mount, case, purpose, view, *scope):
-    result = session(mount, "emitir", case, "--proposito", purpose, "--vista", view, *scope)
+def emitir(mount, case, purpose, view, *scope, attempt="ci-1"):
+    result = session(mount, "emitir", case, "--proposito", purpose, "--vista", view, *scope, attempt=attempt)
     assert result.returncode == 0, result.stderr
-    return {"config": str(mount.config_path), "caso": case, "intento": "ci-1",
+    return {"config": str(mount.config_path), "caso": case, "intento": attempt,
             "referencia": json.loads(result.stdout)["referencia"]}
 
 
