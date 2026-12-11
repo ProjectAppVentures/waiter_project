@@ -266,9 +266,11 @@ testAnticipo.describe('anticipo público', () => {
 
     const destino = new URL(enlace)
     const checkout = new URL('/api/v1' + destino.pathname.replace('/reserva/', '/reservas/') + '/pagos/', destino.origin)
-    const visitante = await browser.newContext({ locale: 'es-CO', timezoneId: 'America/Bogota' })
+    const visitante = await browser.newContext({
+      locale: 'es-CO', timezoneId: 'America/Bogota', storageState: { cookies: [], origins: [] },
+    })
     try {
-      expect(await visitante.cookies()).toEqual([])
+      expect((await visitante.cookies()).length).toBe(0)
       const page = await visitante.newPage()
       const respuestaDe = (url: URL, metodo: string) =>
         page.waitForResponse((respuesta) => respuesta.url() === url.href && respuesta.request().method() === metodo)
@@ -327,7 +329,7 @@ testAnticipo.describe('anticipo público', () => {
       expect(final.intentos).toHaveLength(1)
       expect(final.intentos[0]).toMatchObject({
         id: aprobado.id, reference: aprobado.reference, status: 'TEST_COMPLETED', amount_in_cents: 1_500_000,
-        method: 'BANCOLOMBIA_QR', reconciled: false, gateway__environment: 'test',
+        method: 'BANCOLOMBIA_QR', reconciled: false, environment: 'test',
       })
       expect(final.proveedor).toEqual([{
         reference: aprobado.reference, provider_id: final.intentos[0].provider_id, submissions: 1,

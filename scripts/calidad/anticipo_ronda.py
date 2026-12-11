@@ -95,14 +95,16 @@ def evidencia(reserva):
 
     intentos = PaymentAttempt.objects.filter(
         gateway__restaurant_slug=ORGANIZACION, gateway__venue_slug=SEDE, reservation_token=reserva.pay_token,
-    ).order_by("created_at").values(
-        "id", "reference", "provider_id", "status", "amount_in_cents", "method", "reconciled", "gateway__environment",
-    )
+    ).select_related("gateway").order_by("created_at")
     return {
         "reserva": {"id": reserva.pk, "codigo": reserva.code, "sede_id": reserva.restaurant_id,
                     "sede": reserva.restaurant.name, "deposit_state": reserva.deposit_state, "state": reserva.state,
                     "amount_in_cents": int(reserva.deposit_amount * 100), "deposit_paid": reserva.deposit_paid_at is not None},
-        "intentos": list(intentos),
+        "intentos": [{
+            "id": intento.id, "reference": intento.reference, "provider_id": intento.provider_id,
+            "status": intento.status, "amount_in_cents": intento.amount_in_cents, "method": intento.method,
+            "reconciled": intento.reconciled, "environment": intento.gateway.environment,
+        } for intento in intentos],
         "proveedor": envios(),
     }
 
