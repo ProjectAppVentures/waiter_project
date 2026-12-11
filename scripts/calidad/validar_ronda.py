@@ -164,6 +164,7 @@ BACKEND = [
     # (viven fuera de las carpetas de área y su deuda previa no es de esta ronda).
     'catalog/tests/test_images.py',
     'catalog/tests/test_contract.py::test_precios_agotados_y_permisos',
+    'loyalty/tests/test_banners_notifications.py::test_low_stock_episode_recovery_and_request_supplier',
     'tenancy/tests/test_subscriptions.py',
     'tenancy/tests/test_metrics.py',
     'billing/tests/test_documents.py',
