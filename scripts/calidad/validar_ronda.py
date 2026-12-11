@@ -147,6 +147,11 @@ NEW_TESTS = {
         'frontend/e2e/consolas/ronda.spec.ts',
         'frontend/e2e/hosts/ronda.spec.ts',
     ],
+    'test/wt-038-c01-ci-reservas-encargado': [
+        'frontend/components/reservations/__tests__/ReservationTimeline.test.tsx',
+        'frontend/components/reservations/__tests__/DateTimeModal.test.tsx',
+        'frontend/components/settings/__tests__/ReservationHoursForm.test.tsx',
+    ],
 }
 BACKEND = [
     'sales/tests/views/test_cash_moves_idempotency.py',
