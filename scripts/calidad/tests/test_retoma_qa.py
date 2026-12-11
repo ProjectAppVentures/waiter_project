@@ -58,7 +58,8 @@ def configure_destination(dest, source, snapshot):
     dest.config["snapshot_ref"] = str(dest.directory / "snapshot.json")
     engine = subprocess.check_output(["docker", "info", "--format", "{{.ID}}"], text=True, timeout=30).strip()
     socket = os.environ.get("DOCKER_HOST") or "unix:///var/run/docker.sock"
-    dest.config["qualification"] = {"system": "linux-ci", "socket": socket, "engine_id": engine}
+    system = "wsl2" if "wsl2" in os.uname().release.lower() else "linux-ci"
+    dest.config["qualification"] = {"system": system, "socket": socket, "engine_id": engine}
     dest.config["namespace"] = source.config["namespace"]
     origins = dest.config["origins"]
     central = urlsplit(origins["central"])

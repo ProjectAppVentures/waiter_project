@@ -7,6 +7,7 @@ from pathlib import Path
 checkout, profile = map(Path, sys.argv[1:])
 sys.path.insert(0, str(checkout / "scripts/calidad"))
 from seed_perfil_qa import (
+    MANIFEST,
     configure_django,
     inspect_mysql,
     load_config,
@@ -18,8 +19,10 @@ from seed_perfil_qa import (
 config = load_config(profile)
 assert config["owner"] == "CI" and config["profile"] == "caja-cerrada"
 inspect_mysql(config)
+manifest = private_json(Path(config["state_dir"]) / MANIFEST)
+assert manifest["state"] == "listo" and manifest["config"] == config
 access = private_json(Path(config["credentials_ref"]))
-configure_django(config, access["db_password"], database=config["db"]["name"])
+configure_django(config, access["db_password"])
 
 from accounts.models import Account, LoginPass, Session
 from catalog.models import Category, Product
@@ -31,7 +34,10 @@ from sales.models import CashShift, Order
 from tables.models import Table
 from tenancy.models import Restaurant
 
-mysql_identity(connection, config["db"]["name"])
+connection.settings_dict["NAME"] = config["db"]["name"]
+assert mysql_identity(connection, config["db"]["name"]) == manifest["database"]["server_uuid"]
+schema = schema_identity(connection)
+assert schema == manifest["schema_version"]
 namespace = config["namespace"]
 with transaction.atomic():
     account = Account.objects.get(username="mesero", organization__slug=f"{namespace}-a")
@@ -64,7 +70,7 @@ with transaction.atomic():
 with connection.cursor() as cur:
     cur.execute("SELECT VERSION()")
     version, = cur.fetchone()
-print(json.dumps({"source_mysql": version, "schema": schema_identity(connection), "scenario": {
+print(json.dumps({"source_mysql": version, "schema": schema, "scenario": {
     "actor": account.username, "actor_id": account.pk, "shift": shift.pk, "visit": str(visit.pk),
     "order": str(order.pk), "tables": {role: table.pk for role, table in tables.items()},
 }}))
