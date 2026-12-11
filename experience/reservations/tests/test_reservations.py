@@ -8,6 +8,7 @@ from reservations.services import deposit_paid, public_deposit
 from sales.models import CashShift, Order, Payment
 from sales.tests.helpers import call, open_shift
 from tables.models import Table
+from tenancy.tests.helpers import account, pos_client
 
 pytestmark = pytest.mark.django_db
 
@@ -249,6 +250,33 @@ def test_deposit_lifecycle_public_exact_idempotent_and_private(s, settings):
     r2 = create(s, table_ids=[s["table2"].pk], deposit_amount=1000)
     result = call(s["client"], "post", f"reservations/{r2['id']}/deposit/paid", {"reference": "Transferencia"})
     assert result["deposit_state"] == "paid"
+
+
+def test_cashier_delegated_reservations_by_date_and_restaurant(s):
+    # Falla si la delegación mezcla fechas o sedes, o altera los anticipos que ve el cajero.
+    day = "2026-10-02"
+    with_deposit = create(s, date=day, deposit_amount=20000)
+    without_deposit = create(s, date=day, table_ids=[s["table2"].pk])
+    create(s, date="2026-10-03")
+    other_restaurant = create(s, date=day, restaurant_id=s["r2"].pk, table_ids=[s["foreign_table"].pk])
+
+    org = s["org"]
+    org.role_policy["cashier"]["views"].append("reservations")
+    org.save(update_fields=["role_policy"])
+    client = pos_client(account(org, "cashier", "cajero", [s["r1"]]))
+
+    agenda = call(client, "get", f"reservations/timeline?restaurant_id={s['r1'].pk}&date={day}")
+    visible_ids = sorted(item["id"] for table in agenda["tables"] for item in table["reservations"])
+    assert agenda["date"] == day
+    assert visible_ids == sorted([with_deposit["id"], without_deposit["id"]])
+
+    detail = call(client, "get", f"reservations/{with_deposit['id']}")
+    assert (detail["id"], detail["deposit_amount"], detail["deposit_state"]) == (with_deposit["id"], 20000, "pending")
+    detail = call(client, "get", f"reservations/{without_deposit['id']}")
+    assert (detail["id"], detail["deposit_amount"], detail["deposit_state"]) == (without_deposit["id"], 0, "none")
+
+    call(client, "get", f"reservations/timeline?restaurant_id={s['r2'].pk}&date={day}", status=404)
+    call(client, "get", f"reservations/{other_restaurant['id']}", status=404)
 
 
 def test_plan_cannot_remove_future_reserved_table(s):

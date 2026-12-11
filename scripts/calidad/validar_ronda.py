@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
+    'test/wt-027-c01-ci-reservas-cajero': ['frontend/lib/domain/__tests__/navigation.test.ts'],
     'feat/wt-fixture-login-consumidor-qa': [
         'experience/accounts/tests/views/test_qa_session.py',
         'frontend/__tests__/proxy.test.ts',
