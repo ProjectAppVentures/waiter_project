@@ -88,6 +88,7 @@ def receipt_from_chromium(spec, control, tmp_path, attachment):
     if outcome.returncode:
         import re
         safe = re.sub(r"\b[a-f0-9]{48}\b", "[referencia reservada]", outcome.stdout + outcome.stderr)
+        safe = re.sub(r"(?im)^(\s*-?\s*(?:cookie|set-cookie|authorization):)[^\r\n]*", r"\1 [cabecera reservada]", safe)
         if protected_file:
             values = json.loads(Path(protected_file).read_text())["entries"].values()
             for value in values:

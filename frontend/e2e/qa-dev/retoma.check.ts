@@ -82,23 +82,25 @@ async function rechazarTurnoDistinto(browser: Browser, data: Precondicion, solic
   try {
     const page = await context.newPage()
     let sustituido = false
-    await page.route(endpoint, async route => {
-      const response = await route.fetch({ maxRedirects: 0 })
-      if (!response.ok()) {
-        await route.fulfill({ response })
-        return
+    await page.exposeFunction('registrarTurnoDistintoQa', () => { sustituido = true })
+    await page.addInitScript(({ endpoint, vista, esperado, observado }) => {
+      const fetchReal = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        const response = await fetchReal(input, init)
+        // El navegador hace la petición real. Sólo cambia la lectura explícita de la fixture en /salon.
+        if (!response.ok || response.url !== endpoint || window.location.href !== vista || init?.redirect !== 'error') return response
+        const body = await response.clone().json() as { shift: { id: number } | null }
+        if (body.shift?.id !== esperado) return response
+        const headers = new Headers(response.headers)
+        headers.delete('content-length')
+        headers.delete('content-encoding')
+        const registro = window as typeof window & { registrarTurnoDistintoQa?: () => Promise<void> }
+        if (!registro.registrarTurnoDistintoQa) throw new Error('Falta el registro privado del contraste de turno.')
+        await registro.registrarTurnoDistintoQa()
+        return new Response(JSON.stringify({ ...body, shift: { ...body.shift, id: observado } }),
+          { status: response.status, headers })
       }
-      const body = await response.json() as { shift: { id: number } | null }
-      if (body.shift?.id !== esperado) {
-        await route.fulfill({ response })
-        return
-      }
-      const headers = response.headers()
-      delete headers['content-length']
-      delete headers['content-encoding']
-      sustituido = true
-      await route.fulfill({ response, headers, json: { ...body, shift: { ...body.shift, id: observado } } })
-    })
+    }, { endpoint, vista: origin + '/salon', esperado, observado })
     await expect(prepararSesionQa(page, testInfo, solicitud)).rejects.toThrow('falló la verificación del turno restaurado')
     expect(sustituido).toBe(true)
     expect(context.pages()).toHaveLength(0)
