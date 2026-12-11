@@ -211,9 +211,18 @@ jobs:
         run: |
           mkdir -p test-results
           python scripts/calidad/seed_ronda.py > test-results/fixture.json
+          export WAITER_C04_DIR="$(mktemp -d "$RUNNER_TEMP/waiter-c04.XXXXXX")"
+          printf 'WAITER_C04_DIR=%s\n' "$WAITER_C04_DIR" >> "$GITHUB_ENV"
+          python scripts/calidad/pasarela_modulos_ronda.py preparar
+          DJANGO_DB_NAME="$DJANGO_TEST_DB_NAME" python scripts/calidad/modulos_ronda.py sembrar
       - name: Aplicación y recorridos
         run: |
-          DJANGO_DB_NAME=test_waiter_qa_ui gunicorn --chdir experience experience_project.wsgi:application --bind 127.0.0.1:8117 --workers 2 --threads 4 --timeout 60 --keep-alive 0 --no-control-socket > test-results/backend-server.log 2>&1 &
+          python scripts/calidad/pasarela_modulos_ronda.py servir > test-results/c04-simulador.log 2>&1 &
+          simulador_pid=$!
+          trap 'kill "$simulador_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 6 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:8128/health > /dev/null
+          export DJANGO_DB_NAME="$DJANGO_TEST_DB_NAME"
+          gunicorn --chdir experience --pythonpath "$PWD/scripts/calidad" 'modulos_ronda:aplicacion()' --bind 127.0.0.1:8117 --workers 2 --threads 4 --timeout 60 --keep-alive 0 --no-control-socket > test-results/backend-server.log 2>&1 &
           cd frontend
           npm run build
           npm run start -- --hostname 127.0.0.1 --port 3117 > ../test-results/pos-server.log 2>&1 &

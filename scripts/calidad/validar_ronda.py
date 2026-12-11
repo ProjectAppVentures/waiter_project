@@ -12,6 +12,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
+    'test/wt-093-c04-ci-modulos-pedido': [
+        'experience/experience_app/tests/views/test_entry_and_sessions.py',
+        'frontend/components/platform/__tests__/modules.test.tsx',
+        'frontend/diner/lib/domain/__tests__/modules.test.ts',
+        'frontend/diner/components/smart/__tests__/SmartOrder.flujos.test.tsx',
+        'frontend/e2e/modulos/ronda.spec.ts',
+    ],
     'feat/wt-fixture-login-consumidor-qa': [
         'experience/accounts/tests/views/test_qa_session.py',
         'frontend/__tests__/proxy.test.ts',
@@ -160,6 +167,11 @@ BACKEND = [
     # r4: las redes de aislamiento entre organizaciones y de suspensión corren en cada PR.
     'tenancy/tests/test_isolation_all_routes.py',
     'tenancy/tests/test_suspension_e2e.py',
+    'tenancy/tests/test_modulos.py::test_contrato_plataforma_y_permisos',
+    'experience_app/tests/views/test_modulos.py::test_chat_apagado_y_configuracion',
+    'experience_app/tests/views/test_online_payments.py::test_pending_context_private_to_payer_and_amount_from_pos',
+    'experience_app/tests/views/test_orders.py::test_confirm_reserves_the_order_for_payment_without_firing_kitchen',
+    'experience_app/tests/views/test_orders.py::test_unpaid_checkout_reports_pending_and_never_preparation',
     # r4: regresiones legadas que la ronda modificó o vuelve a ejercitar; se ejecutan sin entrar en la puerta
     # (viven fuera de las carpetas de área y su deuda previa no es de esta ronda).
     'catalog/tests/test_images.py',
