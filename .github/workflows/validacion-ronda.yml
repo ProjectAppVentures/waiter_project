@@ -118,7 +118,12 @@ jobs:
         working-directory: frontend
         run: npx tsc --ignoreConfig --noEmit --target es2022 --module node16 --strict --skipLibCheck --types node e2e/qa-dev/*.ts
       - name: Sesión por roles · Chromium y MySQL 8.4
-        run: python -m pytest -q -p no:django scripts/calidad/tests/test_sesion_qa.py
+        run: python -m pytest -q -p no:django scripts/calidad/tests/test_sesion_qa.py --junitxml=test-results/sesion-qa.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sesion-qa-ronda
+          path: test-results/sesion-qa.xml
+          if-no-files-found: error
 
   pos:
     name: Frontend · tipos, pruebas y calidad
