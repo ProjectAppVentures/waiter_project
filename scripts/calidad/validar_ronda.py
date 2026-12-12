@@ -13,6 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
     'test/wt-004-c01-cobertura-qa-dev': [
+        'experience/accounts/tests/views/test_wt118_equal_shift.py',
+        'frontend/components/organization/__tests__/organization.test.tsx',
+        'frontend/e2e/consolas/ronda.spec.ts',
         'experience/accounts/tests/views/test_h01_closed_cash_logout.py',
         'frontend/app/(waiter)/caja/__tests__/page.test.tsx',
         'frontend/e2e/acceso/ronda.spec.ts',

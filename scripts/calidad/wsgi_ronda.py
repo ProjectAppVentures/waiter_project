@@ -38,6 +38,9 @@ def aplicacion():
     app = get_wsgi_application()
 
     from experience_app.payments import wompi
+    from turno_igual_ronda import install_actor_clock
+
+    install_actor_clock()
 
     # Sólo este adaptador usa el transporte compuesto. Los clientes HTTP de Django conservan su configuración.
     wompi.BASES = {"test": anticipo.URL_PROVEEDOR}
