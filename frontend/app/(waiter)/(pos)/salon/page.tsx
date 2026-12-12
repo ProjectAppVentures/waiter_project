@@ -240,19 +240,19 @@ export default function SalonPage() {
     <>
       <header className="shrink-0 min-h-[88px] px-5 py-4 flex flex-wrap items-center gap-x-5 gap-y-3">
         <PageTitle>{t('title')}</PageTitle>
-        <div className="ml-auto flex items-center gap-4">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:flex-nowrap">
           {!floor && mayManageFloors && <button type="button" onClick={() => setSettings((v) => !v)} aria-expanded={settings}
             className="min-h-12 px-3 rounded-md border border-border flex items-center gap-2 text-sm text-ink"><Icon name="cog" size={18} />{t('settings')}</button>}
           <TableLegend />
-          <span aria-hidden className="w-px h-8 bg-border" />
+          <span aria-hidden className="hidden h-8 w-px bg-border md:block" />
           {canSplit && (
             <button type="button" aria-label={splitOn ? t('split.off') : t('split.on')} title={splitOn ? t('split.off') : `${t('split.on')} · ${t('split.hint')}`} aria-pressed={splitOn} onClick={() => setSplit(!splitOn)}
               className={cn('hidden md:grid w-12 h-12 rounded-md border place-items-center', splitOn ? 'border-primary bg-primary-soft text-primary' : 'border-border bg-surface text-ink hover:bg-muted')}><Icon name="split" size={22} /></button>
           )}
         </div>
       </header>
-      <div className="relative flex-1 min-h-0 flex">
-      <div className="relative flex-1 min-w-0 min-h-0 flex">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-visible">
+      <div className="relative flex min-w-0 shrink-0 flex-col md:min-h-0 md:flex-1 md:flex-row">
         {([floor, secondFloor] as const).map((f, i) => f && (
           <FloorPane key={`${i}:${f.id}`} floor={f} configId={catalog.settings.configId} views={views.filter((v) => v.table.floorId === f.id)} reserved={reserved} refreshKey={catalog}
             selectedId={moving ? moving.fromTableId : selectedTableId} onSelect={onSelect} pickFree={moving !== null} codeFor={codeFor}
@@ -265,7 +265,7 @@ export default function SalonPage() {
             controls={i === 0 && mayManageFloors ? <Button type="button" size="compact" aria-expanded={settings} onClick={() => setSettings((v) => !v)}
               className="w-full h-auto! min-h-tap-min py-3"><Icon name="cog" size={20} className="shrink-0" /><span>{t('settings')}</span></Button> : undefined} />
         ))}
-        {splitOn && secondFloor && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-border" />}
+        {splitOn && secondFloor && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-1/2 hidden w-px bg-border md:block" />}
         {moving ? (
           <div role="toolbar" aria-label={t('change.title')} className="absolute left-1/2 -translate-x-1/2 bottom-8 z-20 w-max max-w-[calc(100%_-_24px)] min-h-14 py-1.5 pl-4 pr-1.5 rounded-md bg-overlay text-[#F7F7F7] shadow-xl flex flex-wrap justify-center items-center gap-3 text-[15px] font-semibold">
             <span>{t('selected.moving', { code: orderCode(orderPrefix(moving.detail.serviceAt), moving.detail.tracking, moving.detail.id) })}</span>

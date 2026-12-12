@@ -41,17 +41,22 @@ export function FloorPane({ floor, configId, views, reserved, selectedId, onSele
   useEffect(() => { onVisibleTables?.(floor.id, visibleIds) }, [floor.id, visibleIds, onVisibleTables])
   const current = plan?.id === floor.id ? plan : planCache.get(floor.id) ?? null
   return (
-    <section aria-label={parseFloorName(floor.name).label} className="relative flex-1 min-w-0 min-h-0 flex flex-col">
-      <div className="flex flex-1 min-h-0 min-w-0">
-        <aside aria-label={parseFloorName(floor.name).label} className={cn('shrink-0 m-3 mr-0 rounded-lg border border-border bg-surface/40 overflow-y-auto p-4 flex flex-col gap-5', compact ? 'w-[200px]' : 'w-[248px]')}>
-          {header}
-          <div className="border-t border-border pt-4">
-            <FloorInfoChip type={parseFloorName(floor.name).type} remaining={remainingByTemplate(views.filter((v) => !reserved[v.table.id]))} />
+    <section aria-label={parseFloorName(floor.name).label} className="relative flex min-w-0 flex-col md:min-h-0 md:flex-1">
+      <div className="flex min-w-0 flex-col md:min-h-0 md:flex-1 md:flex-row">
+        <aside aria-label={parseFloorName(floor.name).label} className={cn(
+          'mx-3 mt-3 flex shrink-0 flex-col gap-3 rounded-lg border border-border bg-surface/40 p-3 md:m-3 md:mr-0 md:gap-5 md:overflow-y-auto md:p-4',
+          compact ? 'md:w-[200px]' : 'md:w-[248px]'
+        )}>
+          <div className="grid grid-cols-2 items-start gap-3 md:flex md:flex-col md:items-stretch md:gap-5">
+            {header}
+            <div className="md:border-t md:border-border md:pt-4">
+              <FloorInfoChip type={parseFloorName(floor.name).type} remaining={remainingByTemplate(views.filter((v) => !reserved[v.table.id]))} />
+            </div>
           </div>
           {current && <FloorZones key={floor.id} plan={current} floorName={parseFloorName(floor.name).label} configId={configId} onFilter={setVisibleIds} onStaff={setZoneStaff} />}
           {controls && <div className="mt-auto border-t border-border pt-4">{controls}</div>}
         </aside>
-        <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+        <div className="relative flex h-60 min-w-0 flex-col md:h-auto md:min-h-0 md:flex-1">
           <FloorPlan plan={current} zoneStaff={zoneStaff} visibleIds={visibleIds} views={views} selectedId={selectedId} onSelect={onSelect} onOpenTable={onOpenTable} pickFree={pickFree} codeFor={codeFor} reserved={reserved}
             background={floor.hasBackground ? floorBackgroundUrl(floor.id, current?.revision ?? 0) : null} />
           {children}

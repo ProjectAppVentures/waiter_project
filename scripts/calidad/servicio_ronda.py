@@ -1,4 +1,4 @@
-"""Prepara mesas ficticias para comprobar la entrega del prepago en la ronda."""
+"""Prepara mesas ficticias para comprobar el servicio en la ronda."""
 import json
 import os
 import sys
@@ -21,8 +21,8 @@ from accounts.models import Account
 from catalog.models import Category, Product
 from experience_app.models import Order as DinerOrder
 from sales.models import Order
-from sales.services import seed_restaurant
-from tables.models import Table
+from sales.services import create_order, seed_restaurant
+from tables.models import Floor, Table
 from tenancy.models import Organization, Restaurant
 
 
@@ -36,6 +36,16 @@ def require_test_database():
 def describe(restaurant, table):
     return {'id': restaurant.pk, 'slug': restaurant.slug,
             'tableId': table.pk, 'number': table.number, 'token': table.token}
+
+
+def waiter_at(restaurant, username, name):
+    password = token_urlsafe(24)
+    waiter = Account.objects.create(
+        organization=restaurant.organization, username=username, name=name, role='waiter', activated=True,
+        password=make_password(password),
+    )
+    waiter.restaurants.add(restaurant)
+    return {'id': waiter.pk, 'login': username, 'password': password}
 
 
 @transaction.atomic
@@ -57,16 +67,51 @@ def seed():
         )
         product.categories.add(category)
         products.append({'id': product.pk, 'name': product.name})
-    username = f'mesero.wt115.{suffix}'
-    password = token_urlsafe(24)
-    waiter = Account.objects.create(
-        organization=org, username=username, name='Mesero WT115', role='waiter', activated=True,
-        password=make_password(password),
-    )
-    waiter.restaurants.add(poblado)
     return {'site': describe(poblado, table), 'neighbor': describe(poblado, neighbor),
             'other': describe(laureles, other), 'products': products,
-            'waiter': {'login': username, 'password': password}}
+            'waiter': waiter_at(poblado, f'mesero.wt115.{suffix}', 'Mesero WT115')}
+
+
+@transaction.atomic
+def seed_layout():
+    org = Organization.objects.get(slug='qa-x0')
+    suffix = uuid4().hex[:8]
+    venue = Restaurant.objects.create(organization=org, slug=f'wt119-poblado-{suffix}', name='Poblado WT-119')
+    seed_restaurant(venue)
+    first = venue.floors.get()
+    first.name = 'Poblado · Piso 1'
+    first.save(update_fields=['name'])
+    second = Floor.objects.create(restaurant=venue, name='Poblado · Piso 2', sequence=2)
+
+    def mesa(floor, number, x):
+        table = Table.objects.create(floor=floor, number=number, x=x, y=40, width=100, height=100, seats=4)
+        return describe(venue, table)
+
+    category = Category.objects.create(organization=org, name=f'Servicio móvil {suffix}')
+
+    def product(name, price):
+        row = Product.objects.create(organization=org, name=f'{name} {suffix}', kind='dish', price=price)
+        row.categories.add(category)
+        return {'id': row.pk, 'name': row.name}
+
+    return {
+        'floors': [{'id': f.pk, 'name': f.name} for f in (first, second)],
+        'free': mesa(first, 1, 40), 'occupied': mesa(first, 2, 220),
+        'plated': mesa(second, 3, 40), 'billing': mesa(second, 4, 220),
+        'arepa': product('Arepa de prueba M-02', 16000), 'bowl': product('Bowl de prueba M-02', 19000),
+        'waiter': waiter_at(venue, f'sofia.wt119.{suffix}', 'Sofía WT-119'),
+    }
+
+
+def draft_layout(venue_id, waiter_id, table_id, product_id):
+    waiter = Account.objects.get(pk=waiter_id, username__startswith='sofia.wt119.')
+    venue = waiter.restaurants.get(pk=venue_id, slug__startswith='wt119-poblado-')
+    order, _ = create_order(waiter, {
+        'restaurant_id': venue.pk, 'uuid': str(uuid4()), 'service': 'dine_in',
+        'table_id': table_id, 'fire': False, 'note': 'Pedido propio WT-119',
+        'lines': [{'uuid': str(uuid4()), 'product_id': product_id, 'qty': 1}],
+    })
+    return {'id': order.pk, 'lineIds': list(order.lines.values_list('id', flat=True))}
 
 
 def receipt(uid):
@@ -82,8 +127,12 @@ if __name__ == '__main__':
     arguments = sys.argv[1:]
     if arguments == ['seed']:
         result = seed()
+    elif arguments == ['seed-layout']:
+        result = seed_layout()
+    elif len(arguments) == 5 and arguments[0] == 'draft-layout':
+        result = draft_layout(*map(int, arguments[1:]))
     elif len(arguments) == 2 and arguments[0] == 'receipt':
         result = receipt(arguments[1])
     else:
-        raise SystemExit('Usa seed o receipt con el UID del pedido.')
+        raise SystemExit('Usa seed, seed-layout, draft-layout o receipt.')
     print(json.dumps(result))

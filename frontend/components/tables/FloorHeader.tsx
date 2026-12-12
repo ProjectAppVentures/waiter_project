@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils'
 export function TableLegend() {
   const t = useTranslations('tables.legend')
   return (
-    <ul className="flex items-center gap-4 text-[14px] text-soft" aria-label={t('available')}>
+    <ul className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[14px] text-soft md:flex-nowrap" aria-label={t('available')}>
       <li className="flex items-center gap-1.5"><span aria-hidden className="w-2 h-2 rounded-full bg-primary" />{t('available')}</li>
       <li className="flex items-center gap-1.5"><span aria-hidden className="w-2 h-2 rounded-full bg-progress" />{t('unavailable')}</li>
       <li className="flex items-center gap-1.5"><span aria-hidden className="w-2 h-2 rounded-full bg-success" />{t('ready')}</li>

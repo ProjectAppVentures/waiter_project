@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { expect, type APIResponse, type Page } from '@playwright/test'
 
-import { QA_ORG, qaApi } from '../helpers/ronda'
+import { expectNoHorizontalDocumentOverflow, QA_ORG, qaApi } from '../helpers/ronda'
 import { test } from '../helpers/rondaFixture'
 
 type Site = { id: number; slug: string; tableId: number; number: number; token: string }
@@ -50,6 +50,19 @@ async function ready(page: Page, order: Order) {
 
 async function orderById(page: Page, id: number) {
   return (await qaApi<{ order: Order }>(page, 'orders/' + id)).order
+}
+
+
+async function signInWaiter(page: Page, actor: Fixture['waiter']) {
+  await page.goto('/login')
+  const signIn = page.getByRole('button', { name: 'Entrar', exact: true })
+  await expect(async () => {
+    await page.getByLabel('Usuario o correo', { exact: true }).fill(actor.login, { timeout: 2_000 })
+    await page.getByLabel('Contraseña', { exact: true }).fill(actor.password, { timeout: 2_000 })
+    await expect(signIn).toBeEnabled({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  await signIn.click()
+  await expect(page).toHaveURL(/\/salon$/, { timeout: 30_000 })
 }
 
 // Falla si Mesas abre el borrador en vez del prepago listo o el mismo visitante pierde el paso Entregado.
@@ -113,15 +126,7 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     await guest.goto(entry + '/estado/' + uid)
     await expect(guest.getByRole('status')).toContainText('Tu pedido está listo')
 
-    await waiter.goto('/login')
-    const signIn = waiter.getByRole('button', { name: 'Entrar', exact: true })
-    await expect(async () => {
-      await waiter.getByLabel('Usuario o correo', { exact: true }).fill(data.waiter.login, { timeout: 2_000 })
-      await waiter.getByLabel('Contraseña', { exact: true }).fill(data.waiter.password, { timeout: 2_000 })
-      await expect(signIn).toBeEnabled({ timeout: 1_000 })
-    }).toPass({ timeout: 15_000 })
-    await signIn.click()
-    await expect(waiter).toHaveURL(/\/salon$/, { timeout: 30_000 })
+    await signInWaiter(waiter, data.waiter)
     const panel = waiter.locator('#salon-service')
     await panel.getByRole('combobox').selectOption('all')
     const choice = panel.getByRole('group', { name: 'Mesa 1', exact: true })
@@ -159,3 +164,119 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     await guestContext.close()
   }
 })
+
+type LayoutFixture = {
+  floors: [{ id: number; name: string }, { id: number; name: string }]
+  free: Site; occupied: Site; plated: Site; billing: Site
+  arepa: { id: number; name: string }; bowl: { id: number; name: string }
+  waiter: Fixture['waiter'] & { id: number }
+}
+
+const layoutViewports = [
+  { width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1280, height: 800 },
+]
+
+function viewportTarget(element: Element) {
+  const { left, right, top, bottom, width, height } = element.getBoundingClientRect()
+  const hit = document.elementFromPoint(left + width / 2, top + height / 2)
+  return { left, right, top, bottom, receivesPointer: hit === element || element.contains(hit) }
+}
+
+for (const viewport of layoutViewports) {
+  // Falla si Servicio se superpone al selector o el plano deja la mesa fuera del alcance antes de cualquier scroll.
+  test('WT-119 · cambia de piso y abre la mesa ocupada con Servicio visible · ' + viewport.width + ' px', {
+    tag: ['@flow:pos-tables-service-layout', '@outcome:success'],
+  }, async ({ page, browser }, testInfo) => {
+    test.setTimeout(100_000)
+    const data = fixture<LayoutFixture>('seed-layout')
+    const restaurantId = data.occupied.id
+    await page.goto('/dashboard')
+    const { shift } = await qaApi<{ shift: { id: number } }>(page, 'shifts', {
+      method: 'POST', data: { restaurant_id: restaurantId, opening_cash: 50_000, notes: 'QA WT-119' },
+    })
+    const ownOrder = fixture<{ id: number; lineIds: number[] }>('draft-layout',
+      ...[restaurantId, data.waiter.id, data.occupied.tableId, data.arepa.id].map(String))
+    const platedOrder = await orderAt(page, data.plated, data.bowl.id, true, 'Listo en el otro piso')
+    await ready(page, platedOrder)
+    await qaApi(page, 'tables/' + data.billing.tableId + '/call', { method: 'PUT', data: { kind: 'bill' } })
+    const context = await browser.newContext({
+      baseURL: pos.origin, viewport, serviceWorkers: 'block', storageState: { cookies: [], origins: [] },
+    })
+    try {
+      const waiter = await context.newPage()
+      await signInWaiter(waiter, data.waiter)
+
+      const service = waiter.getByRole('complementary', { name: 'Servicio', exact: true })
+      const first = waiter.getByRole('region', { name: data.floors[0].name, exact: true })
+      const second = waiter.getByRole('region', { name: data.floors[1].name, exact: true })
+      const switcher = waiter.getByRole('combobox', { name: 'Cambiar de piso', exact: true })
+      const occupiedTable = first.getByRole('button', { name: /^Mesa 2:/ })
+      await expect(waiter.getByRole('button', { name: /^Sofía WT-119 \/ Mesero/ })).toBeVisible()
+      await expect(first.getByRole('button', { name: 'Mesa 1: Disponible', exact: true })).toBeVisible()
+      await expect(occupiedTable).toHaveAccessibleName('Mesa 2: Sin enviar a cocina')
+      const width = await waiter.evaluate(() => window.innerWidth)
+      const [floorBox, serviceBox, tableBox] = await Promise.all([
+        switcher.evaluate(viewportTarget), service.evaluate(viewportTarget), occupiedTable.evaluate(viewportTarget),
+      ])
+      const verticallyOverlapping = Math.min(floorBox.bottom, serviceBox.bottom) > Math.max(floorBox.top, serviceBox.top)
+      const selectorOverlap = verticallyOverlapping
+        ? Math.max(0, Math.round(Math.min(floorBox.right, serviceBox.right) - Math.max(floorBox.left, serviceBox.left)))
+        : 0
+      const initial = {
+        width, selectorOverlap, selectorReceivesPointer: floorBox.receivesPointer,
+        tableInsideViewport: tableBox.left >= 0 && tableBox.right <= width && tableBox.top >= 0 && tableBox.bottom <= viewport.height,
+        tableReceivesPointer: tableBox.receivesPointer,
+        serviceInViewport: serviceBox.top < viewport.height && serviceBox.bottom > 0,
+      }
+      await testInfo.attach('WT-119 · geometría y testigos ' + width, {
+        contentType: 'application/json',
+        body: JSON.stringify({
+          initial, floorBox, serviceBox, tableBox,
+          shift: shift.id, actor: data.waiter.id, floors: data.floors,
+          table: data.occupied.tableId, order: ownOrder.id, lines: ownOrder.lineIds,
+          readyCourse: platedOrder.courses[0].id, call: data.billing.tableId,
+        }, null, 2),
+      })
+      const initialImage = testInfo.outputPath('wt119-plano-' + width + '.png')
+      await waiter.screenshot({ path: initialImage })
+      await testInfo.attach('WT-119 · plano inicial ' + width, { path: initialImage, contentType: 'image/png' })
+      expect(initial).toEqual({
+        width: viewport.width, selectorOverlap: 0, selectorReceivesPointer: true,
+        tableInsideViewport: true, tableReceivesPointer: true, serviceInViewport: true,
+      })
+      await expectNoHorizontalDocumentOverflow(waiter)
+      await expect(service.getByRole('heading', { name: 'Servicio', exact: true })).toBeInViewport()
+      await service.getByRole('combobox', { name: 'Mesas del panel de servicio' }).selectOption('all')
+      await expect(service.getByRole('button', { name: 'Listos para entregar: 1', exact: true })).toBeInViewport()
+      await expect(service.getByRole('button', { name: 'Sin enviar a cocina: 1', exact: true })).toBeInViewport()
+      await expect(service.getByRole('button', { name: 'Llamadas de mesas: 1', exact: true })).toBeInViewport()
+      await expect(service.getByRole('button', { name: /^Mesa 3 / })).toContainText(data.bowl.name)
+      await expect(service.getByRole('button', { name: /^Mesa 2 / })).toContainText(data.arepa.name)
+      await expect(service.getByRole('button', { name: /^Mesa 4 / })).toContainText('Solicita la cuenta')
+
+      await switcher.click({ trial: true })
+      await switcher.selectOption(String(data.floors[1].id))
+      await expect(second.getByRole('button', { name: 'Mesa 3: Listo para servir', exact: true })).toBeVisible()
+      await switcher.selectOption(String(data.floors[0].id))
+      await occupiedTable.click()
+      await waiter.getByRole('button', { name: 'Detalle de mesa', exact: true }).click()
+      const detail = waiter.getByRole('dialog', { name: 'Detalle de mesa · 2', exact: true })
+      await expect(detail.getByText(data.arepa.name, { exact: true })).toBeVisible()
+      const detailImage = testInfo.outputPath('wt119-detalle-' + width + '.png')
+      await waiter.screenshot({ path: detailImage })
+      await testInfo.attach('WT-119 · pedido propio ' + width, { path: detailImage, contentType: 'image/png' })
+      await detail.getByRole('button', { name: 'Cerrar', exact: true }).click()
+
+      if (viewport.width >= 768) {
+        await waiter.getByRole('button', { name: 'Dividir la pantalla', exact: true }).click()
+        await expect(first).toBeVisible()
+        await expect(second).toBeVisible()
+        await expect(service).toBeVisible()
+        await waiter.getByRole('button', { name: 'Volver a una sola vista', exact: true }).click()
+        await expect(second).toHaveCount(0)
+      }
+    } finally {
+      await context.close()
+    }
+  })
+}

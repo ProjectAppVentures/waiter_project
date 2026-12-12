@@ -42,8 +42,8 @@ export function ServiceSidebar({ orders, calls, tables, visibleTableIds, locatio
     return Number.isFinite(at) ? t('minutes', { count: Math.max(0, Math.floor((now - at) / 60_000)) }) : t('timeUnknown')
   }
   return (
-    <aside id="salon-service" aria-label={t('title')} className="w-[248px] xl:w-[280px] shrink-0 m-3 ml-0 rounded-lg border border-border bg-surface/40 flex flex-col min-h-0">
-      <header className="p-4 border-b border-border shrink-0">
+    <aside id="salon-service" aria-label={t('title')} className="m-3 flex min-w-0 shrink-0 flex-col rounded-lg border border-border bg-surface/40 md:ml-0 md:min-h-0 md:w-[248px] xl:w-[280px]">
+      <header className="shrink-0 border-b border-border p-3 md:p-4">
         <h2 className="font-semibold text-ink">{t('title')}</h2>
         <p className="text-xs text-soft mt-1">{t('subtitle')}</p>
         <label className="block mt-3"><span className="sr-only">{t('scope')}</span><Select value={scope} onChange={(e) => setScope(e.target.value)}><option value="visible">{t('visible')}</option><option value="all">{t('all')}</option></Select></label>
@@ -54,7 +54,7 @@ export function ServiceSidebar({ orders, calls, tables, visibleTableIds, locatio
         </div>
         <p className="mt-2 text-xs text-soft">{t('openHint')}</p>
       </header>
-      <div className="flex-1 min-h-0 overflow-y-auto p-3">
+      <div className="p-3 md:min-h-0 md:flex-1 md:overflow-y-auto">
         {!loaded ? <p role="status" className="text-sm text-soft">{t('loading')}</p> : visible.length === 0 ? <div className="py-6 px-1 text-center"><Icon name="checks" size={26} className="mx-auto text-soft" /><p className="mt-3 text-sm font-semibold text-ink">{filter === 'all' ? t('empty') : t('emptyFilter')}</p><p className="mt-1 text-xs text-soft">{t('emptyHint')}</p></div> :
           <ul className="space-y-2">{visible.map(({ table, tableOrders, ready, pending, call, since }) => {
             const location = locations.get(table.id)
