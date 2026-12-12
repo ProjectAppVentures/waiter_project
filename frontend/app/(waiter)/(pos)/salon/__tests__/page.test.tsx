@@ -144,6 +144,7 @@ it('sin carta muestra el esqueleto de carga', async () => {
   as('waiter')
   useCatalogStore.setState({ catalog: null })
   await wrap()
+  expect(screen.getByRole('status', { busy: true })).toHaveTextContent('Cargando')
   expect(screen.queryByRole('region', { name: 'Piso Salón' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Mesas' })).toBeNull()
 })
@@ -201,6 +202,7 @@ it('respeta la política del restaurante para crear pedidos', async () => {
   useCatalogStore.setState({ catalog: { ...(catalog() as object), settings: { configId: 4, rolePermissions: { waiter: { views: ['tables'], actions: [] }, cashier: { views: [], actions: [] }, admin: { views: [], actions: [] } } } } as never })
   await wrap()
   fireEvent.click(table(2))
+  expect(screen.getByRole('toolbar', { name: 'Mesa seleccionada 2' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Crear pedido' })).toBeNull()
 })
 
@@ -414,6 +416,8 @@ it('si las reservas fallan, el salón sigue sin reservas', async () => {
   jest.mocked(reservedAtByTable).mockRejectedValueOnce(new Error('sin red'))
   await wrap()
   fireEvent.click(table(2))
+  expect(screen.getByRole('toolbar', { name: 'Mesa seleccionada 2' })).toBeInTheDocument()
+  expect(table(2)).toHaveAttribute('data-state', 'free')
   expect(screen.queryByText('Reservada')).toBeNull()
 })
 
@@ -440,6 +444,7 @@ it('con un solo piso no se ofrece partir la pantalla', async () => {
   as('waiter')
   useCatalogStore.setState({ catalog: catalog([{ id: 1, name: 'Salón', tableIds: [1, 2], hasBackground: false }]) })
   await wrap()
+  expect(screen.getByRole('region', { name: 'Piso Salón' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Dividir la pantalla' })).toBeNull()
 })
 
