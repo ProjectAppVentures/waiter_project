@@ -1,7 +1,7 @@
-import { getTimeline } from '@/lib/services/reservations'
+import { createReservation, getTimeline, setReservationState, type ReservationDetail } from '@/lib/services/reservations'
 import { useReservationsStore } from '@/lib/stores/reservationsStore'
 
-jest.mock('@/lib/services/reservations', () => ({ ...jest.requireActual('@/lib/services/reservations'), getTimeline: jest.fn() }))
+jest.mock('@/lib/services/reservations', () => ({ ...jest.requireActual('@/lib/services/reservations'), getTimeline: jest.fn(), createReservation: jest.fn(), setReservationState: jest.fn() }))
 const m = getTimeline as jest.Mock
 
 const table = (id: number, floorId: number) => ({ id, tableNumber: id, name: `Mesa ${id}`, seats: 4, floorId, reservations: [] })
@@ -10,6 +10,8 @@ const store = () => useReservationsStore.getState()
 
 beforeEach(() => {
   m.mockReset(); m.mockResolvedValue(timeline)
+  jest.mocked(createReservation).mockReset()
+  jest.mocked(setReservationState).mockReset()
   useReservationsStore.setState({ ...useReservationsStore.getInitialState(), date: '2030-10-15' }, true)
 })
 
@@ -96,4 +98,59 @@ it('conserva la fecha y la grilla de A2 aunque la consulta o recarga de A1 llegu
   expect(m).toHaveBeenCalledTimes(3)
   expect(m).toHaveBeenLastCalledWith(8, '2030-10-15', null)
   expect(store()).toMatchObject({ configId: 8, date: '2030-10-15', floorId: 30, timeline: timelineA2 })
+})
+
+// Falla si el guardado o el error de una reserva de A1 modifica los datos visibles de A2.
+it('ignora los resultados tardíos de guardar y cambiar estado en A1', async () => {
+  await store().load(7)
+  store().openWizard()
+  store().setDraft({ date: '2030-10-17', timeStart: 16, tableIds: [10] })
+  const created = { id: 51 } as ReservationDetail
+  let finishCreate: (value: ReservationDetail) => void = () => undefined
+  let failState: (reason: Error) => void = () => undefined
+  jest.mocked(createReservation).mockReturnValueOnce(new Promise((resolve) => { finishCreate = resolve }))
+  jest.mocked(setReservationState).mockReturnValueOnce(new Promise((_resolve, reject) => { failState = reject }))
+  const pendingCreate = store().create(7)
+  const pendingState = store().changeState(51, 'seated', 7)
+
+  const date = '2030-10-18'
+  const timelineA2 = { ...timeline, date, floors: [{ id: 30, name: 'Salón A2' }], tables: [table(50, 30)] }
+  store().setDate(date)
+  m.mockResolvedValueOnce(timelineA2)
+  await store().load(8)
+  jest.mocked(setReservationState).mockRejectedValueOnce(new Error('Aviso de A2'))
+  await store().changeState(61, 'seated', 8)
+
+  finishCreate(created)
+  failState(new Error('Error anterior de A1'))
+  await expect(pendingCreate).resolves.toBeNull()
+  await pendingState
+
+  expect(m).toHaveBeenCalledTimes(2)
+  expect(store()).toMatchObject({
+    configId: 8, date, timeline: timelineA2, error: 'Aviso de A2', open: false, busy: false,
+  })
+})
+
+// Falla si guardar o cambiar estado en la sede vigente deja de actualizar su fecha y su grilla.
+it('actualiza las reservas y comunica los errores de la sede vigente', async () => {
+  m.mockImplementation(async (_configId, date) => ({ ...timeline, date }))
+  await store().load(7)
+  const date = '2030-10-17'
+  const created = { id: 51 } as ReservationDetail
+  store().openWizard()
+  store().setDraft({ date, timeStart: 16, tableIds: [10] })
+  jest.mocked(createReservation).mockResolvedValueOnce(created)
+  await expect(store().create(7)).resolves.toBe(created)
+  expect(store()).toMatchObject({ configId: 7, date, open: false, busy: false })
+
+  jest.mocked(setReservationState).mockResolvedValueOnce(undefined)
+  await store().changeState(created.id, 'seated', 7)
+  expect(m).toHaveBeenCalledTimes(3)
+  expect(m).toHaveBeenLastCalledWith(7, date, 1)
+  expect(store().timeline?.date).toBe(date)
+
+  jest.mocked(setReservationState).mockRejectedValueOnce(new Error('No se pudo actualizar'))
+  await store().changeState(created.id, 'cancelled', 7)
+  expect(store().error).toBe('No se pudo actualizar')
 })

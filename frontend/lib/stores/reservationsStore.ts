@@ -56,6 +56,11 @@ interface ReservationsState {
 // cambió de fecha o se salió de la página) se descarta. Sin esto, volver a una fecha ya cargada mientras la otra aún
 // llegaba dejaba la grilla de la otra fecha, y una respuesta tardía deshacía el `forget` de la salida.
 let generation = 0
+let siteRevision = 0
+
+function isCurrentSite(active: number | null, configId: number, revision: number): boolean {
+  return revision === siteRevision && (active === null || active === configId)
+}
 
 export const useReservationsStore = create<ReservationsState>((set, get) => ({
   configId: null,
@@ -76,8 +81,13 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
     // `load` fija el piso por defecto, y el modo desarrollo de React ejecuta cada efecto dos veces.
     if (!force && (loadingKey === key || loadedKey === key)) return
     const mine = ++generation
+    const siteChanged = previousConfigId !== null && !sameSite
+    if (siteChanged) siteRevision++
     // Lo cargado deja de valer en cuanto se pide otra cosa: si se vuelve a la selección anterior, se pide de nuevo.
-    set({ configId, floorId, timeline: sameSite ? timeline : null, loading: true, error: null, loadingKey: key, loadedKey: null })
+    set({
+      configId, floorId, timeline: sameSite ? timeline : null, loading: true, error: null, loadingKey: key, loadedKey: null,
+      ...(siteChanged ? { open: false, busy: false } : {}),
+    })
     try {
       const timeline = await getTimeline(configId, date, floorId)
       if (mine !== generation) return
@@ -121,7 +131,10 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
   clear: () => set({ lines: [] }),
 
   create: async (configId) => {
+    const revision = siteRevision
     const { draft, lines } = get()
+    const current = () => isCurrentSite(get().configId, configId, revision)
+    if (!current()) return null
     if (!draft.date || draft.timeStart === null || draft.tableIds.length === 0) return null
     set({ busy: true, error: null })
     try {
@@ -130,17 +143,26 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
         people: draft.people, babyChair: draft.babyChair, notes: draft.notes.trim(),
         date: draft.date, timeStart: draft.timeStart, tableIds: draft.tableIds, configId, prepMinutes: draft.prepMinutes, depositAmount: depositOf(draft),
       }, lines.map((l) => ({ productId: l.productId, qty: l.qty, note: l.note })))
+      if (!current()) return null
       set({ busy: false, open: false, date: draft.date })
       await get().load(configId, true)
-      return created
+      return current() ? created : null
     } catch (e) {
+      if (!current()) return null
       play('error')
       set({ busy: false, error: message(e) })
       return null
     }
   },
   changeState: async (id, state, configId) => {
-    try { await setReservationState(id, state); await get().load(configId, true) }
-    catch (e) { set({ error: message(e) }) }
+    const revision = siteRevision
+    const current = () => isCurrentSite(get().configId, configId, revision)
+    if (!current()) return
+    try {
+      await setReservationState(id, state)
+      if (current()) await get().load(configId, true)
+    } catch (e) {
+      if (current()) set({ error: message(e) })
+    }
   },
 }))
