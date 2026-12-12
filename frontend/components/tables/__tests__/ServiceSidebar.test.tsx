@@ -63,7 +63,7 @@ it('permite elegir el borrador o el prepago listo en la misma mesa', async () =>
   const card = screen.getByRole('group', { name: 'Mesa 8' })
 
   await userEvent.click(within(card).getByRole('button', { name: 'Pedido DI009 · Prepagado' }))
-  await userEvent.click(within(card).getByRole('button', { name: 'Pedido DI007', exact: true }))
+  await userEvent.click(within(card).getByRole('button', { name: 'Pedido DI007' }))
 
   expect(screen.getAllByRole('listitem')).toHaveLength(1)
   expect(onOpenTable.mock.calls).toEqual([[1, 9], [1, 7]])
