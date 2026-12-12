@@ -23,18 +23,19 @@ from accounts.models import Account
 from sales.models import CashShift, Order, Payment
 from tenancy.models import Organization, Restaurant
 
-PREFIX = 'qa-h01-'
+ORG = 'qa-x0'
+ACTOR_PREFIX = 'mesera.h01.'
 
 
 @transaction.atomic
 def seed():
     suffix = uuid4().hex[:8]
-    org = Organization.objects.create(slug=PREFIX + suffix, name='Waiter QA H-01')
-    venue = Restaurant.objects.create(organization=org, slug='a1', name='A1 caja cerrada')
+    org = Organization.objects.get(slug=ORG)
+    venue = Restaurant.objects.create(organization=org, slug='h01-' + suffix, name='A1 caja cerrada')
     email = f'mesera.h01.{suffix}@example.test'
     password = token_urlsafe(24)
     waiter = Account.objects.create(
-        organization=org, username=f'mesera.h01.{suffix}', name='Mesera A1 QA',
+        organization=org, username=ACTOR_PREFIX + suffix, name='Mesera A1 QA',
         email=email, role='waiter', activated=True, password=make_password(password),
     )
     waiter.restaurants.add(venue)
@@ -45,7 +46,7 @@ def seed():
 
 
 def state(account_id):
-    waiter = Account.objects.get(pk=account_id, organization__slug__startswith=PREFIX)
+    waiter = Account.objects.get(pk=account_id, organization__slug=ORG, username__startswith=ACTOR_PREFIX)
     venue = waiter.restaurants.get()
     return {
         'sessions': list(waiter.sessions.order_by('id').values_list('id', flat=True)),

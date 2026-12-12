@@ -58,8 +58,9 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
 }, async ({ page, browser }) => {
   test.setTimeout(100_000)
   const data = fixture<Fixture>('seed')
-  const guestContext = await browser.newContext({ serviceWorkers: 'block' })
-  const waiterContext = await browser.newContext({ baseURL: pos.origin })
+  const anonymous = { cookies: [], origins: [] }
+  const guestContext = await browser.newContext({ serviceWorkers: 'block', storageState: anonymous })
+  const waiterContext = await browser.newContext({ baseURL: pos.origin, storageState: anonymous })
   try {
     await page.goto('/dashboard')
     const guest = await guestContext.newPage()
@@ -111,9 +112,13 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     await expect(guest.getByRole('status')).toContainText('Tu pedido está listo')
 
     await waiter.goto('/login')
-    await waiter.getByLabel('Usuario o correo', { exact: true }).fill(data.waiter.login)
-    await waiter.getByLabel('Contraseña', { exact: true }).fill(data.waiter.password)
-    await waiter.getByRole('button', { name: 'Entrar', exact: true }).click()
+    const signIn = waiter.getByRole('button', { name: 'Entrar', exact: true })
+    await expect(async () => {
+      await waiter.getByLabel('Usuario o correo', { exact: true }).fill(data.waiter.login, { timeout: 2_000 })
+      await waiter.getByLabel('Contraseña', { exact: true }).fill(data.waiter.password, { timeout: 2_000 })
+      await expect(signIn).toBeEnabled({ timeout: 1_000 })
+    }).toPass({ timeout: 15_000 })
+    await signIn.click()
     await expect(waiter).toHaveURL(/\/salon$/, { timeout: 30_000 })
     const panel = waiter.locator('#salon-service')
     await panel.getByRole('combobox').selectOption('all')

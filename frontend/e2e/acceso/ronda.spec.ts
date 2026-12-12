@@ -70,7 +70,7 @@ test('WT-003-C01 · cierra sesión desde caja cerrada tras cancelar una vez', {
 }, async ({ page }) => {
   const actor = cashFixture<ClosedCashActor>('seed')
   const base = new URL(process.env.POS_URL ?? 'http://127.0.0.1:3117')
-  const origin = base.protocol + '//' + actor.org + '.localhost:' + base.port
+  const origin = base.origin
   const readMe = () => page.request.get(origin + '/experience/api/pos/v1/auth/me', {
     headers: { 'X-Waiter-Org': actor.org },
   })
