@@ -144,7 +144,7 @@ it('actualiza las reservas y comunica los errores de la sede vigente', async () 
   await expect(store().create(7)).resolves.toBe(created)
   expect(store()).toMatchObject({ configId: 7, date, open: false, busy: false })
 
-  jest.mocked(setReservationState).mockResolvedValueOnce(undefined)
+  jest.mocked(setReservationState).mockResolvedValueOnce(true)
   await store().changeState(created.id, 'seated', 7)
   expect(m).toHaveBeenCalledTimes(3)
   expect(m).toHaveBeenLastCalledWith(7, date, 1)
