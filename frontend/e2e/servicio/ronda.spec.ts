@@ -90,7 +90,7 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     const { pedido: uid } = await body<{ pedido: string }>(await guest.request.post(session + '/confirmar/', {
       headers, data: { para_llevar: false },
     }))
-    expect(uid).toBeTruthy()
+    expect(uid).toMatch(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i)
     await body(await guest.request.post(session + '/pago/simulado/', { headers, data: { metodo: 'tarjeta' } }))
     const { orders } = await qaApi<{ orders: Order[] }>(page, 'orders?state=paid&restaurant_id=' + data.site.id)
     expect(orders).toHaveLength(1)

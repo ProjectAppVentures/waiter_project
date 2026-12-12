@@ -259,13 +259,19 @@ test('deduplicates concurrent session requests so the account cookie is not repl
 })
 
 // Falla si en la vista previa se puede agregar, confirmar un pedido o simular un pago contra la API.
-test('preview cannot send a command, register an account or simulate a payment', async () => {
-  useDinerStore.setState({ keys, preview: DEFAULT_TEMPLATE })
-  await useDinerStore.getState().add(3, 1, '')
-  await useDinerStore.getState().confirm()
-  await useDinerStore.getState().simulatePay('tarjeta')
+test('preview preserves the cart and blocks ordering and payment', async () => {
+  const cart = { lineas: [1] } as never
+  useDinerStore.setState({ keys, preview: DEFAULT_TEMPLATE, session: { id: 's1' } as never, cart })
+  const { add, confirm, simulatePay } = useDinerStore.getState()
+
+  await add(3, 1, '')
+  const orderId = await confirm()
+  const payment = await simulatePay('tarjeta')
+
+  expect({ orderId, payment }).toEqual({ orderId: null, payment: null })
+  expect(useDinerStore.getState()).toMatchObject({ cart, order: null, payState: 'idle', payResult: null })
+  expect(useDinerStore.getState().error).toMatch(/vista previa/)
   expect(api.addLine).not.toHaveBeenCalled()
   expect(api.confirmOrder).not.toHaveBeenCalled()
   expect(api.simulatePayment).not.toHaveBeenCalled()
-  expect(useDinerStore.getState().error).toMatch(/vista previa/)
 })

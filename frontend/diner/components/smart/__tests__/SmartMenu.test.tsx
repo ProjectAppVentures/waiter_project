@@ -192,7 +192,7 @@ it('shows price first, the struck previous price with its percentage and the pre
   const card = screen.getByRole('link', { name: /Hamburguesa Angus/ })
   const price = within(card).getByText('$ 30.000')
   const name = within(card).getByRole('heading', { name: 'Hamburguesa Angus' })
-  expect(price.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(price.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   expect(within(card).getByText('-25%')).toBeInTheDocument()
   expect(within(card).getByLabelText('Antes $ 40.000')).toBeInTheDocument()
   expect(within(card).getByText('15 min')).toBeInTheDocument()

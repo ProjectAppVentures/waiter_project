@@ -84,6 +84,7 @@ test('WT-114 · la carta suspendida muestra el aviso y la mesa inexistente permi
   const entrada = MENU + '/api/v1/' + QA_ORG + '/' + SEDE.slug + '/t/' + token + '/'
   const aviso = 'Este restaurante no está disponible'
   const comensal = await telefono(browser, 'block')
+  const alerta = comensal.getByRole('main').getByRole('alert')
   let estado: 'activa' | 'suspendida' | 'sin-mesa' = 'activa'
   try {
     await comensal.route(entrada, async (route) => {
@@ -108,7 +109,7 @@ test('WT-114 · la carta suspendida muestra el aviso y la mesa inexistente permi
     const response = await suspension
     expect(response.status()).toBe(404)
     expect(await response.json()).toEqual({ error: 'restaurant_unavailable', message: aviso })
-    await expect(comensal.getByRole('alert')).toHaveText(aviso)
+    await expect(alerta).toHaveText(aviso)
 
     estado = 'sin-mesa'
     const mesa = comensal.waitForResponse(entrada)
@@ -116,7 +117,7 @@ test('WT-114 · la carta suspendida muestra el aviso y la mesa inexistente permi
     const unknownTable = await mesa
     expect(unknownTable.status()).toBe(404)
     expect(await unknownTable.json()).toHaveProperty('detail')
-    await expect(comensal.getByRole('alert')).toHaveText('No pudimos cargar el menú del restaurante.')
+    await expect(alerta).toHaveText('No pudimos cargar el menú del restaurante.')
     estado = 'activa'
     await comensal.getByRole('button', { name: 'Volver a intentar' }).click()
     await expect(comensal.getByText(CABECERA, { exact: true })).toBeVisible()
