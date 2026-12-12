@@ -13,13 +13,17 @@ import { useEmergencyOrders } from '@/lib/offline/emergency'
 import { useOutboxStore } from '@/lib/offline/outbox'
 import { CoreError } from '@/lib/services/core/http'
 
-// Pedidos abiertos de la sesión con sus líneas y cursos: tres llamadas por sondeo (pedidos, líneas, cursos).
-export async function listKitOrders(sessionId: number, tableNumberOf: (id: number) => number | null): Promise<KitOrder[]> {
+export type OrderListMode = 'open' | 'service'
+
+// La consulta de Mesas incluye además los prepagados que tienen platos listos por entregar.
+export async function listKitOrders(
+  sessionId: number, tableNumberOf: (id: number) => number | null,
+  mode: OrderListMode = 'open', restaurantId = currentRestaurantId(),
+): Promise<KitOrder[]> {
   void sessionId
   void tableNumberOf
-  const r = currentRestaurantId()
-  if (r === null) throw new Error('Elige un restaurante.')
-  return (await sales.listOrders(r, 'open')).map(toKitOrder)
+  if (restaurantId === null) throw new Error('Elige un restaurante.')
+  return (await sales.listOrders(restaurantId, mode)).map(toKitOrder)
 }
 
 // Historial: pedidos pagados (todas las sesiones, los últimos primero). Las líneas se leen al seleccionar la cuenta.

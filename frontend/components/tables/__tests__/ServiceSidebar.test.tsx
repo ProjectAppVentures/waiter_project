@@ -38,7 +38,7 @@ it('groups all ready dishes, pending rounds and a call into a single table card'
   expect(card).toHaveTextContent('Solicita un mesero')
   expect(screen.queryByRole('button', { name: 'Marcar entregado' })).not.toBeInTheDocument()
   await userEvent.click(within(card).getByRole('button'))
-  expect(onOpenTable).toHaveBeenCalledWith(1)
+  expect(onOpenTable).toHaveBeenCalledWith(1, 1)
 })
 
 // Falla si mesas con el mismo número en pisos distintos se mezclan o si el filtro por tipo de pendiente no filtra.

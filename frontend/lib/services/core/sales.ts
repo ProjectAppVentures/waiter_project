@@ -82,7 +82,7 @@ export const assignShiftZones = (shiftId: number, floorId: number, assignments: 
   coreFetch<unknown>(`shifts/${shiftId}/zones`, { method: 'PUT', body: { floor_id: floorId, assignments } })
 
 // Pedidos
-export const listOrders = (restaurantId: number, state: 'open' | 'paid', extra: { from?: string; to?: string; limit?: number } = {}) =>
+export const listOrders = (restaurantId: number, state: 'open' | 'paid' | 'service', extra: { from?: string; to?: string; limit?: number } = {}) =>
   coreFetch<{ orders: CoreOrder[] }>(`orders?${q({ restaurant_id: restaurantId, state, ...extra })}`).then((r) => r.orders)
 export const getOrder = (id: number, options: { offlineFallback?: boolean } = {}) => coreFetch<{ order: CoreOrder }>(`orders/${id}`, options).then((r) => r.order)
 export const createOrder = (input: OrderInput) => coreFetch<{ order: CoreOrder }>('orders', { method: 'POST', body: input }).then((r) => r.order)

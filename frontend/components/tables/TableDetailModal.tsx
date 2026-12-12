@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
 
 interface Props {
   open: boolean; onClose: () => void; tableName: string; orderId: number | null; imageFor: (productId: number) => string | null
-  onChangeTable: (detail: OrderDetail) => void; onNewOrder: () => void; load?: (orderId: number) => Promise<OrderDetail>
+  onChangeTable?: (detail: OrderDetail) => void; onNewOrder: () => void; load?: (orderId: number) => Promise<OrderDetail>
   call?: TableCall; onAttendCall?: () => Promise<void>
   onSendPending?: (orderId: number) => Promise<void>
   onServe?: (lines: OrderDetailLine[]) => Promise<void> | void; busy?: boolean; mayCreate?: boolean
@@ -163,11 +163,11 @@ export function TableDetailModal({ open, onClose, tableName, orderId, imageFor, 
           <div className="flex items-center gap-3">
             <span className="w-10 h-10 shrink-0 rounded-sm bg-primary text-primary-ink grid place-items-center text-[15px] font-semibold">{tableName}</span>
             <div className="flex-1 min-w-0 flex flex-col"><span className="text-[13px] text-dim">{t('customer')}</span><span className="text-[15px] font-semibold text-ink truncate">{detail.customerName || t('noCustomer')}</span></div>
-            {pending ? (
+            {pending && onChangeTable ? (
               <Button size="compact" className="border-primary text-primary" onClick={() => onChangeTable(detail)}><Icon name="exchange" size={18} />{t('changeTable')}</Button>
             ) : allServed ? (
               <span className="flex-1 h-11 px-3 rounded-sm bg-success-soft text-success-ink flex items-center gap-2 text-[14px] font-semibold"><Icon name="check" size={16} />{ts('served')}<span className="ml-auto">{t('items', { count: detail.lines.length })}</span><Icon name="arrowRight" size={16} /></span>
-            ) : <span className="text-sm text-soft">{ts('pendingSend')}</span>}
+            ) : !pending ? <span className="text-sm text-soft">{ts('pendingSend')}</span> : null}
           </div>
           {pending && (
             <div className={cn('min-h-11 px-3 py-2 rounded-md flex flex-wrap items-center gap-2 text-[14px] font-semibold', anyReady ? 'bg-success-soft text-success-ink' : 'bg-progress-soft text-progress-ink')}>

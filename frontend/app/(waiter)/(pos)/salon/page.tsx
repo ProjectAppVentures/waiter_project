@@ -30,9 +30,11 @@ import { operatesInEmergency, useEmergency } from '@/lib/offline/emergency'
 import { roleCan } from '@/lib/domain/permissions'
 import { can } from '@/lib/domain/roles'
 import { deriveTableViews } from '@/lib/domain/tableState'
+import { lineGroup } from '@/lib/domain/orderState'
 import { orderCode, orderPrefix } from '@/lib/domain/tablesKit'
 import { useIdentity } from '@/lib/hooks/useIdentity'
 import { fireUnsentLines } from '@/lib/services/kitchen'
+import { serviceOrderFromKit, type OpenOrder } from '@/lib/services/orders'
 import { serveLines } from '@/lib/services/ordersKit'
 import { listAllFloors, moveOrder, reservedAtByTable, setFloorActive, type FloorSetting, type OrderDetail, type OrderDetailLine, type TableReservation } from '@/lib/services/tables'
 import { useAuthStore } from '@/lib/stores/authStore'
@@ -49,9 +51,14 @@ const today = (): string => new Date().toLocaleDateString('en-CA')
 const EMPTY_RESERVED: Record<number, TableReservation | null> = {}
 
 // useSearchParams obliga a un límite de Suspense: se aísla aquí para no envolver la pantalla entera.
-function AskedForTable({ onAsk }: { onAsk: () => void }) {
-  const asked = useSearchParams().get(PICK_TABLE) === 'mesa'
-  useEffect(() => { if (asked) onAsk() }, [asked, onAsk])
+function SalonLink({ onAsk, onOrder }: { onAsk: () => void; onOrder: (orderId: number) => void }) {
+  const query = useSearchParams()
+  const asked = query.get(PICK_TABLE) === 'mesa'
+  const orderId = Number(query.get('pedido'))
+  useEffect(() => {
+    if (Number.isSafeInteger(orderId) && orderId > 0) onOrder(orderId)
+    else if (asked) onAsk()
+  }, [asked, orderId, onAsk, onOrder])
   return null
 }
 
@@ -68,7 +75,14 @@ export default function SalonPage() {
   const { catalog, load } = useCatalogStore()
   const { activeFloorId, secondFloorId, split, selectedTableId, setFloor, setSecondFloor, setSplit, selectTable } = useFloorStore()
   const { openOrders, calls, flags, attendCall, refreshShift, busy } = useOrderStore()
-  const { orders, loaded: ordersLoaded, refresh: refreshOrders } = useKitOrders()
+  const { orders, loaded: ordersLoaded, refresh: refreshOrders } = useKitOrders('service')
+  const readyOrders = useMemo(() => orders.filter((order) => order.tableId !== null
+    && order.lines.some((line) => lineGroup(order, line) === 'ready')), [orders])
+  const tableOrders = useMemo(() => [
+    ...readyOrders.filter((order) => order.state === 'paid').map(serviceOrderFromKit)
+      .filter((order): order is OpenOrder => order !== null),
+    ...openOrders,
+  ], [readyOrders, openOrders])
   const [zoneTables, setZoneTables] = useState<Record<number, number[] | null>>({})
   const onVisibleTables = useCallback((id: number, ids: number[] | null) => {
     setZoneTables((previous) => previous[id] === ids ? previous : { ...previous, [id]: ids })
@@ -76,6 +90,7 @@ export default function SalonPage() {
   const locationSources = useMemo(() => [...orders, ...calls.map((call) => ({ tableId: call.tableId }))], [orders, calls])
   const locations = useOrderLocations(locationSources)
   const [sheet, setSheet] = useState<Sheet>(null)
+  const [serviceDetail, setServiceDetail] = useState<{ tableId: number; orderId: number; paid: boolean } | null>(null)
   const [settings, setSettings] = useState(false)
   const [allFloors, setAllFloors] = useState<FloorSetting[]>([])
   const [editing, setEditing] = useState<FloorDocument | null>(null)
@@ -110,7 +125,7 @@ export default function SalonPage() {
   const splitOn = split && canSplit
   const secondId = !splitOn || !catalog ? null : catalog.floors.some((f) => f.id === secondFloorId && f.id !== floorId) ? secondFloorId : catalog.floors.find((f) => f.id !== floorId)?.id ?? null
   // Vistas de todas las mesas: la elegida puede estar en cualquiera de los dos paneles.
-  const views = useMemo(() => (catalog ? deriveTableViews(catalog.tables, session ? openOrders : [], session ? flags : {}, session ? calls : []) : []), [catalog, openOrders, flags, calls, session])
+  const views = useMemo(() => (catalog ? deriveTableViews(catalog.tables, session ? tableOrders : [], session ? flags : {}, session ? calls : []) : []), [catalog, tableOrders, flags, calls, session])
   // Reservas del día por mesa: pintan la mesa en tinta con su hora, como en el kit.
   const tableIds = useMemo(() => views.filter((v) => v.table.floorId === floorId || v.table.floorId === secondId).map((v) => v.table.id).join(','), [views, floorId, secondId])
   useEffect(() => {
@@ -125,22 +140,36 @@ export default function SalonPage() {
     const id = view.table.floorId
     return (id === floorId || id === secondId) && (zoneTables[id] == null || zoneTables[id]!.includes(view.table.id))
   }).map((view) => view.table.id), [views, floorId, secondId, zoneTables])
-  function openServiceTable(tableId: number) {
+  const openServiceTable = useCallback((tableId: number, orderId?: number) => {
     const table = catalog?.tables.find((entry) => entry.id === tableId)
     if (!table) return
+    const order = orderId === undefined
+      ? readyOrders.find((entry) => entry.tableId === tableId)
+      : orders.find((entry) => entry.id === orderId && entry.tableId === tableId)
+    if (orderId !== undefined && !order) return
     if (table.floorId !== floorId && table.floorId !== secondId) setFloor(table.floorId)
     selectTable(tableId)
+    setServiceDetail(order ? { tableId, orderId: order.id, paid: order.state === 'paid' } : null)
     setSheet('detail')
-  }
+  }, [catalog, floorId, orders, readyOrders, secondId, selectTable, setFloor])
+  const askForOrder = useCallback((orderId: number) => {
+    if (!session || moving) return
+    const order = readyOrders.find((entry) => entry.id === orderId)
+    if (order?.tableId == null) return
+    openServiceTable(order.tableId, order.id)
+    router.replace('/salon')
+  }, [moving, openServiceTable, readyOrders, router, session])
   const reserved = loadedReserved?.key === tableIds ? loadedReserved.map : EMPTY_RESERVED
   const selected = views.find((v) => v.table.id === selectedTableId) ?? null
+  const detailService = serviceDetail?.tableId === selected?.table.id ? serviceDetail : null
   const floor = catalog?.floors.find((f) => f.id === floorId) ?? null
   const secondFloor = catalog?.floors.find((f) => f.id === secondId) ?? null
   const imageFor = useCallback((productId: number) => { const p = catalog?.products.find((x) => x.id === productId); return p?.hasImage ? imageUrl(p.templateId) : null }, [catalog])
-  const codeFor = useCallback((v: (typeof views)[number]) => { const o = openOrders.find((x) => x.id === v.orderId); return o ? orderCode('DI', o.tracking, o.id) : null }, [openOrders])
+  const codeFor = useCallback((v: (typeof views)[number]) => { const o = tableOrders.find((x) => x.id === v.orderId); return o ? orderCode('DI', o.tracking, o.id) : null }, [tableOrders])
 
   function onSelect(id: number) {
     if (moving) { setTarget(id); return }
+    setServiceDetail(null)
     selectTable(id === selectedTableId ? null : id)
   }
   async function confirmMove() {
@@ -205,7 +234,8 @@ export default function SalonPage() {
   // Plan V: en emergencia solo la caja toma pedidos.
   const mayCreate = emergency ? operatesInEmergency(role) : roleCan(role, 'create_orders', catalog.settings.rolePermissions)
   const mayServe = roleCan(role, 'serve_orders', catalog.settings.rolePermissions)
-  const newOrderHref = selected ? selected.orderId ? `/salon/${selected.orderId}/agregar` : `/salon/nuevo?mesa=${selected.table.id}` : null
+  const draftOrderId = openOrders.find((order) => order.tableId === selected?.table.id)?.id
+  const newOrderHref = selected ? draftOrderId ? `/salon/${draftOrderId}/agregar` : `/salon/nuevo?mesa=${selected.table.id}` : null
   return (
     <>
       <header className="shrink-0 min-h-[88px] px-5 py-4 flex flex-wrap items-center gap-x-5 gap-y-3">
@@ -243,7 +273,7 @@ export default function SalonPage() {
           </div>
         ) : selected && session && (
           <SelectedTableBar mayCreate={mayCreate} name={String(selected.table.number)} hasReservation={Boolean(reserved[selected.table.id])}
-            onClear={() => selectTable(null)} onReservations={() => setSheet('reservations')} onDetail={() => setSheet('detail')}
+            onClear={() => selectTable(null)} onReservations={() => setSheet('reservations')} onDetail={() => openServiceTable(selected.table.id)}
             onNewOrder={() => newOrderHref && router.push(newOrderHref)} />
         )}
         <FloorSettingsPopover open={settings && mayManageFloors} onClose={() => setSettings(false)} floors={allFloors} currentFloor={floor ? { id: floor.id, name: floor.name, active: true, tableCount: floor.tableIds.length } : null} onAdd={addFloor} onEdit={openEdit} onToggle={toggleFloor} onDelete={(f) => void removeFloor(f)} />
@@ -257,9 +287,9 @@ export default function SalonPage() {
       )}
       {booking && <ReservationDetailModal open onClose={() => setBooking(null)} reservationId={booking.id} />}
       {selected && (
-        <TableDetailModal key={selected.table.id} open={sheet === 'detail'} onClose={() => setSheet(null)} tableName={String(selected.table.number)} orderId={selected.orderId} imageFor={imageFor}
-          onChangeTable={(detail) => { setSheet(null); setMoving({ detail, fromTableId: selected.table.id }) }} onNewOrder={() => newOrderHref && router.push(newOrderHref)}
-          onSendPending={mayCreate ? async (orderId) => { await fireUnsentLines(orderId); await refreshOrders() } : undefined}
+        <TableDetailModal key={selected.table.id} open={sheet === 'detail'} onClose={() => { setSheet(null); setServiceDetail(null) }} tableName={String(selected.table.number)} orderId={detailService?.orderId ?? selected.orderId} imageFor={imageFor}
+          onChangeTable={detailService?.paid ? undefined : (detail) => { setSheet(null); setMoving({ detail, fromTableId: selected.table.id }) }} onNewOrder={() => newOrderHref && router.push(newOrderHref)}
+          onSendPending={mayCreate && !detailService?.paid ? async (orderId) => { await fireUnsentLines(orderId); await refreshOrders() } : undefined}
           call={calls.find((call) => call.tableId === selected.table.id)}
           onAttendCall={mayServe ? async () => { await attendCall(selected.table.id); await refreshOrders() } : undefined}
           onServe={mayServe ? serveLine : undefined} busy={busy} mayCreate={mayCreate} />
@@ -268,7 +298,7 @@ export default function SalonPage() {
         <ChangeTableModal open onClose={() => setTarget(null)} detail={moving.detail} busy={movingBusy} onConfirm={confirmMove}
           current={String(catalog.tables.find((x) => x.id === moving.fromTableId)?.number ?? '')} target={String(catalog.tables.find((x) => x.id === target)?.number ?? '')} />
       )}
-      <Suspense><AskedForTable onAsk={askForTable} /></Suspense>
+      <Suspense><SalonLink onAsk={askForTable} onOrder={askForOrder} /></Suspense>
       <PickTablePrompt open={pickTable} onClose={() => setPickTable(false)} />
     </>
   )

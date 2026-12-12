@@ -195,18 +195,21 @@ export function SmartStatus({ id }: { id: string | null }) {
         onAction={() => go('historial')}
       />
     )
-  const current = order.estado === 'pagado' ? 4 : steps.indexOf(order.estado)
+  const delivered = order.estado === 'pagado' && order.entregado === true
+  const celebration = order.estado === 'pagado' && !delivered
+  const stage = delivered ? 'servido' : order.estado
+  const current = celebration ? steps.length : steps.indexOf(stage)
   return (
     <>
-      {order.estado==='pagado'?<PaidCelebration order={order}/>:<Title title="Sigue tu pedido" back="historial" />}
-      <section className="sm-status sm-exporty-status" hidden={order.estado==='pagado'}>
+      {celebration ? <PaidCelebration order={order}/> : <Title title="Sigue tu pedido" back="historial" />}
+      <section className="sm-status sm-exporty-status" hidden={celebration}>
         <StatusCard order={order} current={current} />
-        <details className="sm-status-details">
+        <details className="sm-status-details" open={delivered || undefined}>
           <summary>Tu pedido y sus precios<span>⌄</span></summary>
           <p>{hints[order.estado]}</p>
           <p className="sm-eyebrow">Pedido #{order.id.slice(0,8)}</p>
           {!!order.lineas?.length && <div className="sm-receipt-lines">{order.lineas.map((line,i)=><div key={i}><FoodPhoto dish={entry?.carta.categorias.flatMap(c=>c.productos).find(d=>d.id===line.producto_id)||{id:line.producto_id,nombre:line.nombre,precio:line.precio,agotado:false,categorias:[]}}/><span><strong>{line.nombre}</strong><small>{line.cantidad} unidades</small></span><strong>{money(line.precio*line.cantidad)}</strong></div>)}</div>}
-          {!['fallido','pendiente_pago'].includes(order.estado) && <ol className="sm-timeline">{steps.map((s,i) => <li key={s} aria-current={order.estado === s ? 'step' : undefined} data-done={i <= current}><span>{i < current ? <Icon name="check"/> : i + 1}</span><p>{['Recibido','En preparación','Listo','Entregado'][i]}</p></li>)}</ol>}
+          {!['fallido','pendiente_pago'].includes(order.estado) && <ol className="sm-timeline">{steps.map((s,i) => <li key={s} aria-current={stage === s ? 'step' : undefined} data-done={i <= current}><span>{i < current ? <Icon name="check"/> : i + 1}</span><p>{['Recibido','En preparación','Listo','Entregado'][i]}</p></li>)}</ol>}
           <div className="sm-receipt-total"><span>Impuestos incluidos</span><strong>{money(order.impuestos)}</strong></div>
           <div className="sm-receipt-total"><span>Total del pedido</span><strong>{money(order.total)}</strong></div>
         </details>
@@ -222,7 +225,7 @@ export function SmartStatus({ id }: { id: string | null }) {
             Pedir la cuenta
           </button>
         )}
-        {entry?.contexto.mesa && (
+        {entry?.contexto.mesa && order.estado !== 'pagado' && (
           <button
             className="sm-text-button"
             disabled={busy || called}

@@ -13,6 +13,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
     'test/wt-004-c01-cobertura-qa-dev': [
+        'frontend/e2e/servicio/ronda.spec.ts',
+        'frontend/lib/hooks/__tests__/useKitOrders.test.tsx',
+        'frontend/app/(waiter)/(pos)/salon/__tests__/page.test.tsx',
+        'frontend/components/tables/__tests__/ServiceSidebar.test.tsx',
+        'frontend/components/tables/__tests__/TableDetailModal.test.tsx',
+        'frontend/diner/components/smart/__tests__/SmartOrder.flujos.test.tsx',
         'frontend/diner/lib/stores/__tests__/dinerStore.test.ts',
         'frontend/e2e/hosts/ronda.spec.ts',
         'frontend/app/(waiter)/(pos)/__tests__/reservas.test.tsx',
@@ -175,6 +181,8 @@ NEW_TESTS = {
     ],
 }
 BACKEND = [
+    'sales/tests/test_operations.py::test_service_lists_the_prepaid_menu_order_until_its_lines_are_served',
+    'experience_app/tests/views/test_orders.py::test_prepaid_order_reports_delivery_for_the_same_uid',
     'sales/tests/views/test_cash_moves_idempotency.py',
     'sales/tests/test_operations.py::test_seed_and_unique_shift',
     'sales/tests/test_operations.py::test_payment_change_tip_and_cash',

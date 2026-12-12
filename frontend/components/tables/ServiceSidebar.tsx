@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
 interface Props {
   orders: KitOrder[]; calls: TableCall[]; tables: Table[]; visibleTableIds: number[]
   locations: Map<number, OrderLocation>; loaded: boolean
-  onOpenTable: (tableId: number) => void
+  onOpenTable: (tableId: number, orderId?: number) => void
 }
 
 // Una tarjeta por id de mesa, aunque tenga varias rondas, llamadas y platos listos a la vez.
@@ -28,8 +28,8 @@ export function ServiceSidebar({ orders, calls, tables, visibleTableIds, locatio
   const included = useMemo(() => new Set(scope === 'all' ? tables.map((table) => table.id) : visibleTableIds), [scope, tables, visibleTableIds])
   const tasks = tables.filter((table) => included.has(table.id)).map((table) => {
     const tableOrders = orders.filter((order) => order.tableId === table.id)
-    const ready = tableOrders.flatMap((order) => order.lines.filter((line) => lineGroup(order, line) === 'ready').map((line) => ({ ...line, since: line.readyAt ?? order.courses.find((course) => course.id === line.courseId)?.readyAt ?? order.startedAt })))
-    const pending = tableOrders.flatMap((order) => order.lines.filter((line) => !order.courses.some((course) => course.id === line.courseId && course.fired)).map((line) => ({ ...line, since: order.startedAt })))
+    const ready = tableOrders.flatMap((order) => order.lines.filter((line) => lineGroup(order, line) === 'ready').map((line) => ({ ...line, orderId: order.id, since: line.readyAt ?? order.courses.find((course) => course.id === line.courseId)?.readyAt ?? order.startedAt })))
+    const pending = tableOrders.filter((order) => order.state === 'draft').flatMap((order) => order.lines.filter((line) => !order.courses.some((course) => course.id === line.courseId && course.fired)).map((line) => ({ ...line, orderId: order.id, since: order.startedAt })))
     const call = calls.find((entry) => entry.tableId === table.id)
     const since = (ready.length ? ready.map((line) => line.since) : call?.since ? [call.since] : pending.map((line) => line.since)).sort()[0] ?? ''
     return { table, ready, pending, call, since }
@@ -59,8 +59,9 @@ export function ServiceSidebar({ orders, calls, tables, visibleTableIds, locatio
           <ul className="space-y-2">{visible.map(({ table, ready, pending, call, since }) => {
             const location = locations.get(table.id)
             const items = [...ready, ...pending]
+            const selectedOrder = filter === 'pending' ? pending[0] : ready[0]
             return <li key={table.id}>
-              <button type="button" onClick={() => onOpenTable(table.id)} className="w-full cursor-pointer text-left rounded-lg border border-border bg-surface/80 p-3 hover:border-primary/40 hover:bg-surface focus-visible:outline-2 focus-visible:outline-primary">
+              <button type="button" onClick={() => selectedOrder ? onOpenTable(table.id, selectedOrder.orderId) : onOpenTable(table.id)} className="w-full cursor-pointer text-left rounded-lg border border-border bg-surface/80 p-3 hover:border-primary/40 hover:bg-surface focus-visible:outline-2 focus-visible:outline-primary">
                 <span className="flex items-center justify-between gap-2"><span className="text-sm font-semibold text-ink">{t('table', { number: table.number })}</span><span className="w-7 h-7 shrink-0 rounded-md bg-primary text-white inline-flex items-center justify-center"><Icon name="expand" size={16} /></span></span>
                 <span className="block mt-0.5 text-xs text-soft break-words">{[location?.floor, location?.zone].filter(Boolean).join(' · ') || t('locationLoading')}</span>
                 <span className="mt-2 flex flex-col gap-1 text-xs font-medium">
