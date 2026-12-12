@@ -10,7 +10,7 @@ const store = () => useReservationsStore.getState()
 
 beforeEach(() => {
   m.mockReset(); m.mockResolvedValue(timeline)
-  useReservationsStore.setState({ date: '2030-10-15', floorId: null, timeline: null, loadingKey: null, loadedKey: null })
+  useReservationsStore.setState({ ...useReservationsStore.getInitialState(), date: '2030-10-15' }, true)
 })
 
 // Falla si volver a pedir la grilla por el cambio de piso que hace la propia carga: al abrir Reservas se pedía sin piso,
@@ -76,4 +76,24 @@ it('asks again on the next visit even if the last request finished after leaving
   answer(timeline); await pending
   await store().load(7)                                    // se vuelve
   expect(m).toHaveBeenCalledTimes(2)
+})
+
+// Falla si una respuesta o una recarga tardía reinstala el piso de A1 después de abrir A2.
+it('conserva la fecha y la grilla de A2 aunque la consulta o recarga de A1 llegue tarde', async () => {
+  await store().load(7)
+  store().setFloor(2)
+  let answerA1: (result: typeof timeline) => void = () => undefined
+  m.mockReturnValueOnce(new Promise((resolve) => { answerA1 = resolve }))
+  const pendingA1 = store().load(7)
+
+  const timelineA2 = { ...timeline, floors: [{ id: 30, name: 'Salón A2' }], tables: [table(50, 30)] }
+  m.mockResolvedValueOnce(timelineA2)
+  await store().load(8)
+  await store().load(7, true)
+  answerA1({ ...timeline, tables: [table(20, 2)] })
+  await pendingA1
+
+  expect(m).toHaveBeenCalledTimes(3)
+  expect(m).toHaveBeenLastCalledWith(8, '2030-10-15', null)
+  expect(store()).toMatchObject({ configId: 8, date: '2030-10-15', floorId: 30, timeline: timelineA2 })
 })

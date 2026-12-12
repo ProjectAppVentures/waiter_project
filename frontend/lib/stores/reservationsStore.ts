@@ -19,6 +19,7 @@ export const todayIso = (): string => {
 }
 
 interface ReservationsState {
+  configId: number | null
   date: string; floorId: number | null
   timeline: Timeline | null; loading: boolean; error: string | null
   // Qué grilla se pidió o se tiene («config|fecha|piso»): evita pedir dos veces la misma.
@@ -57,6 +58,7 @@ interface ReservationsState {
 let generation = 0
 
 export const useReservationsStore = create<ReservationsState>((set, get) => ({
+  configId: null,
   date: todayIso(), floorId: null, timeline: null, loading: false, error: null, loadingKey: null, loadedKey: null,
   open: false, stepIndex: 0, draft: emptyDraft(), slots: [], tables: [], lines: [], extras: null, taxes: [], busy: false,
 
@@ -64,14 +66,18 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
   setFloor: (floorId) => set({ floorId }),
   forget: () => { generation++; set({ loadedKey: null, loadingKey: null, loading: false }) },
   load: async (configId, force = false) => {
-    const { date, floorId } = get()
+    const { configId: previousConfigId, date, floorId: previousFloor, timeline, loadingKey, loadedKey } = get()
+    const sameSite = configId === previousConfigId
+    // Una operación de la sede anterior puede terminar después del cambio y pedir una recarga.
+    if (force && previousConfigId !== null && !sameSite) return
+    const floorId = sameSite ? previousFloor : null
     const key = `${configId}|${date}|${floorId ?? ''}`
     // La misma grilla ya pedida o ya cargada no se vuelve a pedir: el efecto de la página se dispara también cuando
     // `load` fija el piso por defecto, y el modo desarrollo de React ejecuta cada efecto dos veces.
-    if (!force && (get().loadingKey === key || get().loadedKey === key)) return
+    if (!force && (loadingKey === key || loadedKey === key)) return
     const mine = ++generation
     // Lo cargado deja de valer en cuanto se pide otra cosa: si se vuelve a la selección anterior, se pide de nuevo.
-    set({ loading: true, error: null, loadingKey: key, loadedKey: null })
+    set({ configId, floorId, timeline: sameSite ? timeline : null, loading: true, error: null, loadingKey: key, loadedKey: null })
     try {
       const timeline = await getTimeline(configId, date, floorId)
       if (mine !== generation) return

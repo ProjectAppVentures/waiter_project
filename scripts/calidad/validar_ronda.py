@@ -12,6 +12,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
+    'test/wt-004-c01-cobertura-qa-dev': [
+        'frontend/app/(waiter)/(pos)/__tests__/reservas.test.tsx',
+        'frontend/lib/stores/__tests__/reservationsStore.test.ts',
+    ],
     'test/wt-027-c01-ci-reservas-cajero': ['frontend/lib/domain/__tests__/navigation.test.ts'],
     'test/wt-093-c04-ci-modulos-pedido': [
         'experience/experience_app/tests/views/test_entry_and_sessions.py',

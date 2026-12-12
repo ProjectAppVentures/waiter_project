@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from django.core import mail
 
-from reservations.models import Reservation
+from reservations.models import Reservation, ReservationSchedule
 from reservations.services import deposit_paid, public_deposit
 from sales.models import CashShift, Order, Payment
 from sales.tests.helpers import call, open_shift
@@ -103,6 +103,63 @@ def test_rules_apply_to_owner_and_slots(s):
     assert slots[0] == {"time": 10, "label": "10:00", "past": False, "closed": False, "soon": True}
     assert not slots[4]["soon"]
     assert call(s["client"], "get", f"reservations/slots?restaurant_id={s['r1'].pk}&date=2026-10-06") == []
+
+
+def test_owner_reservations_are_scoped_by_restaurant(s):
+    # Falla si editar la franja o el anticipo en A1 mezcla mesas, agenda o importes de A2.
+    day = "2026-10-02"
+    owner = s["client"]
+    a1, a2 = s["r1"], s["r2"]
+    a1_hours = f"reservations/schedule?restaurant_id={a1.pk}"
+    a2_hours = f"reservations/schedule?restaurant_id={a2.pk}"
+    a1_timeline = f"reservations/timeline?restaurant_id={a1.pk}&date={day}"
+    a2_timeline = f"reservations/timeline?restaurant_id={a2.pk}&date={day}"
+    a1_slots = f"reservations/slots?restaurant_id={a1.pk}&date={day}"
+
+    baseline_a1 = schedule(s, weekly={str(i): [[12, 22]] for i in range(7)})
+    a1_record = ReservationSchedule.objects.get(restaurant=a1)
+    call(owner, "put", a2_hours, {**baseline_a1, "weekly": {str(i): [[13, 21]] for i in range(7)}})
+    witness = create(
+        s,
+        date=day,
+        restaurant_id=a2.pk,
+        table_ids=[s["foreign_table"].pk],
+        deposit_amount=24000,
+        customer_email="",
+    )
+    witness_url = f"reservations/{witness['id']}"
+    a2_before = call(owner, "get", a2_hours)
+    a2_grid_before = call(owner, "get", a2_timeline)
+    witness_before = call(owner, "get", witness_url)
+    assert (witness_before["deposit_amount"], witness_before["deposit_state"]) == (24000, "pending")
+    assert 11 not in [slot["time"] for slot in call(owner, "get", a1_slots)]
+
+    new_a1 = {**baseline_a1, "weekly": {**baseline_a1["weekly"], "4": [[11, 22]]}}
+    call(owner, "put", a1_hours, new_a1)
+    assert call(owner, "get", a1_hours) == new_a1
+    a1_record.refresh_from_db()
+    assert (a1_record.restaurant_id, a1_record.weekly) == (a1.pk, new_a1["weekly"])
+    assert 11 in [slot["time"] for slot in call(owner, "get", a1_slots)]
+    created = create(s, date=day, time_start=11, deposit_amount=15000, customer_email="")
+    detail = call(owner, "get", f"reservations/{created['id']}")
+    assert (detail["id"], detail["config_id"], detail["table_id"]) == (created["id"], a1.pk, s["table"].pk)
+    assert (detail["date"], detail["time_start"], detail["deposit_amount"], detail["deposit_state"]) == (
+        day, 11, 15000, "pending",
+    )
+    grid_a1 = call(owner, "get", a1_timeline)
+    assert [(table["id"], row["id"]) for table in grid_a1["tables"] for row in table["reservations"]] == [
+        (s["table"].pk, created["id"]),
+    ]
+
+    assert call(owner, "get", a2_hours) == a2_before
+    grid_a2 = call(owner, "get", a2_timeline)
+    assert grid_a2 == a2_grid_before
+    assert [(table["id"], row["id"]) for table in grid_a2["tables"] for row in table["reservations"]] == [
+        (s["foreign_table"].pk, witness["id"]),
+    ]
+    assert call(owner, "get", witness_url) == witness_before
+    wrong_floor = call(owner, "get", f"{a2_timeline}&floor_id={s['table'].floor_id}", status=404)
+    assert (wrong_floor["error"], wrong_floor["message"]) == ("not_found", "No encontramos el piso.")
 
 
 @pytest.mark.parametrize(
