@@ -131,6 +131,39 @@ it('shows only configured nutrition, including portion weight and zero fat', () 
   expect(screen.queryByLabelText('Información por porción')).not.toBeInTheDocument()
 })
 
+// Falla si la fibra pierde su unidad visible o accesible, oculta el cero o aparece sin dato.
+it('muestra la fibra en gramos para 7 y 0 y omite la fila sin fibra', () => {
+  const page = (fibra?: number) => {
+    const configured: Entry = JSON.parse(JSON.stringify(entry))
+    configured.carta.categorias[0].productos[0].atributos = { nutricion: { proteina: 25, fibra } }
+    return <SmartDish entry={configured} rest="demo" venue="salon" token="mesa8" id="3"/>
+  }
+  const view = render(page(7))
+  for (const amount of [7, 0]) {
+    view.rerender(page(amount))
+    const row = screen.getByRole('group', { name: 'Fibra: ' + amount + ' g' })
+    expect(within(row).getByText('Fibra')).toBeVisible()
+    expect(within(row).getByText(amount + ' g')).toBeVisible()
+    expect(screen.getByRole('group', { name: 'Proteína: 25 g' })).toBeVisible()
+  }
+  view.rerender(page())
+  expect(screen.queryByRole('group', { name: /^Fibra/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('group', { name: 'Proteína: 25 g' })).toBeVisible()
+})
+
+// Falla si la misma ficha permite agregar en la sede agotada o bloquea otra que tiene el plato.
+it('muestra Agregar según la disponibilidad del mismo plato en cada sede', () => {
+  const soldOut: Entry = JSON.parse(JSON.stringify(entry))
+  soldOut.carta.categorias[0].productos[0].agotado = true
+  const available: Entry = JSON.parse(JSON.stringify(entry))
+  available.contexto.sede = { slug: 'terraza', nombre: 'Terraza' }
+  const view = render(<SmartDish entry={soldOut} rest="demo" venue="salon" token="mesa8" id="3"/>)
+  expect(screen.getByText('Agotado por ahora')).toBeVisible()
+  expect(screen.queryByRole('button', { name: /Agregar a mi pedido/ })).not.toBeInTheDocument()
+  view.rerender(<SmartDish entry={available} rest="demo" venue="terraza" token="mesa8" id="3"/>)
+  expect(screen.getByRole('button', { name: /Agregar a mi pedido/ })).toBeEnabled()
+})
+
 // Falla si la cabecera vuelve a ser un enlace con el nombre del restaurante, si ignora el saludo del administrador o la sede,
 // o si el filtro de precio/valoración regresa a la carta.
 it('greets the diner with the admin greeting and the venue in a non-clickable header, without the filter dialog', () => {

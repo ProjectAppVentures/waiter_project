@@ -15,6 +15,9 @@ NEW_TESTS = {
     'test/wt-004-c01-cobertura-qa-dev': [
         'frontend/app/(waiter)/(pos)/__tests__/reservas.test.tsx',
         'frontend/lib/stores/__tests__/reservationsStore.test.ts',
+        'frontend/diner/components/smart/__tests__/SmartMenu.test.tsx',
+        'frontend/diner/components/smart/__tests__/DishGallery.test.tsx',
+        'frontend/components/catalog/__tests__/ProductForm.test.tsx',
     ],
     'test/wt-027-c01-ci-reservas-cajero': ['frontend/lib/domain/__tests__/navigation.test.ts'],
     'test/wt-093-c04-ci-modulos-pedido': [
@@ -192,6 +195,7 @@ BACKEND = [
     # (viven fuera de las carpetas de área y su deuda previa no es de esta ronda).
     'catalog/tests/test_images.py',
     'catalog/tests/test_contract.py::test_precios_agotados_y_permisos',
+    'experience_app/tests/test_core.py::test_public_menu_keeps_fiber_and_availability_by_venue',
     'loyalty/tests/test_banners_notifications.py::test_low_stock_episode_recovery_and_request_supplier',
     'tenancy/tests/test_subscriptions.py',
     'tenancy/tests/test_metrics.py',

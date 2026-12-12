@@ -83,6 +83,24 @@ def test_core_menu_resolution_and_isolation(core):
     assert denied.json()['error'] == 'restaurant_unavailable'
 
 
+# Falla si la carta pierde la fibra del plato o aplica el agotamiento de una sede a otra.
+def test_public_menu_keeps_fiber_and_availability_by_venue(core):
+    org, venue, _, _, product = core
+    other = Restaurant.objects.create(organization=org, slug='norte', name='Norte')
+    product.diner_attributes = {'nutricion': {'fibra': 7}}
+    product.save(update_fields=['diner_attributes'])
+    RestaurantUnavailable.objects.create(restaurant=venue, product=product)
+
+    client = APIClient()
+    for restaurant, sold_out in ((venue, True), (other, False)):
+        response = client.get(f'/api/v1/{org.slug}/{restaurant.slug}/')
+        assert response.status_code == 200
+        categories = response.json()['carta']['categorias']
+        dish = next(p for category in categories for p in category['productos'] if p['id'] == product.pk)
+        assert dish['atributos']['nutricion']['fibra'] == 7
+        assert dish['agotado'] is sold_out
+
+
 # Falla si una escritura deja carta o marca antiguas en caché o pierde la galería.
 def test_core_cache_gallery_and_brand(core):
     org, venue, owner, table, product = core

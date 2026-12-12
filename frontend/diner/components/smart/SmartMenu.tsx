@@ -552,7 +552,17 @@ export function SmartDish({ entry, id, onClose, actionTarget }: SmartProps & {on
     }
   }
   const attrs = dish.atributos
-  const nutrition = ([['calorias','Calorías','kcal'],['peso','Porción','g'],['proteina','Proteína','g'],['carbohidratos','Carbos','g'],['grasa','Grasa','g']] as const).filter(([key]) => typeof attrs?.nutricion?.[key] === 'number')
+  const nutrition = ([
+    ['calorias', 'Calorías', 'kcal'],
+    ['peso', 'Porción', 'g'],
+    ['proteina', 'Proteína', 'g'],
+    ['carbohidratos', 'Carbos', 'g'],
+    ['grasa', 'Grasa', 'g'],
+    ['fibra', 'Fibra', 'g'],
+  ] as const).flatMap(([key, label, unit]) => {
+    const value = attrs?.nutricion?.[key]
+    return typeof value === 'number' ? [{ key, label, unit, value }] : []
+  })
   const catalog = [...new Map(entry.carta.categorias.flatMap(c=>c.productos).map(d=>[d.id,d])).values()]
   const toppings = catalog.filter(d=>d.id!==dish.id && attrs?.extras?.includes(d.id))
   const sides = attrs?.acompanamientos
@@ -592,7 +602,15 @@ export function SmartDish({ entry, id, onClose, actionTarget }: SmartProps & {on
           {dish.descripcion && (
             <p className="sm-description">{dish.descripcion}</p>
           )}
-          {!!nutrition.length && <dl className="sm-nutrition" aria-label="Información por porción">{nutrition.map(([key,label,unit])=><div key={key} aria-label={`${label}: ${attrs?.nutricion?.[key]} ${unit}`}><dt>{key==='calorias'?'kcal':key==='peso'?'gramos':label}</dt><dd>{attrs?.nutricion?.[key]}</dd></div>)}</dl>}
+          {!!nutrition.length && <dl className="sm-nutrition" aria-label="Información por porción">
+            {nutrition.map(({ key, label, unit, value }) => {
+              const amount = `${value} ${unit}`
+              return <div key={key} role="group" aria-label={`${label}: ${amount}`}>
+                <dt>{key === 'calorias' ? 'kcal' : key === 'peso' ? 'gramos' : label}</dt>
+                <dd>{key === 'fibra' ? amount : value}</dd>
+              </div>
+            })}
+          </dl>}
           {!!attrs?.combo?.length&&<section className="sm-ingredients"><h2>Este combo incluye</h2><ul>{attrs.combo.map(item=><li key={item.producto}>{item.cantidad} × {item.nombre}</li>)}</ul><p className="sm-note">El precio corresponde al combo completo.</p></section>}
           {!!attrs?.ingredientes?.length && <section className="sm-ingredients"><h2>Ingredientes</h2><ul className="sm-ingredient-list">{attrs.ingredientes.map(ingredient=><li key={ingredient}>{ingredient}</li>)}</ul></section>}
           {!!attrs?.etiquetas?.length && (
