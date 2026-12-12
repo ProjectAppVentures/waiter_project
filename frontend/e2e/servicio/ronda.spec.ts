@@ -101,10 +101,12 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     expect(prepaid.payments).toHaveLength(1)
     const lineIds = prepaid.lines.map((line) => line.id)
     expect(lineIds).toHaveLength(3)
-    const draft = await orderAt(page, data.site, data.products[0].id, false, 'Borrador testigo')
+    const draft = await orderAt(page, data.site, data.products[0].id, true, 'Borrador testigo')
     const neighbor = await orderAt(page, data.neighbor, data.products[0].id, true, 'Otra mesa')
     const other = await orderAt(page, data.other, data.products[0].id, true, 'Otra sede')
+    await ready(page, draft)
     await ready(page, prepaid)
+    expect((await orderById(page, draft.id)).state).toBe('draft')
     await ready(page, neighbor)
     await ready(page, other)
 
@@ -122,7 +124,9 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     await expect(waiter).toHaveURL(/\/salon$/, { timeout: 30_000 })
     const panel = waiter.locator('#salon-service')
     await panel.getByRole('combobox').selectOption('all')
-    await panel.getByRole('button', { name: /Mesa 1\b/ }).click()
+    const choice = panel.getByRole('group', { name: 'Mesa 1', exact: true })
+    await expect(choice.getByRole('button', { name: 'Pedido ' + draft.number, exact: true })).toBeVisible()
+    await choice.getByRole('button', { name: 'Pedido ' + prepaid.number + ' · Prepagado', exact: true }).click()
     const dialog = waiter.getByRole('dialog').filter({ hasText: data.products[2].name })
     await expect(dialog).toBeVisible()
     for (const product of data.products) await expect(dialog.getByText(product.name, { exact: true })).toBeVisible()
@@ -144,7 +148,9 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     expect(fixture('receipt', uid)).toEqual({
       uid, posId: prepaid.id, orders: 1, courses: 1, payments: 1, served: [...lineIds].sort((a, b) => a - b),
     })
-    expect((await orderById(page, draft.id)).state).toBe('draft')
+    const unchangedDraft = await orderById(page, draft.id)
+    expect(unchangedDraft.state).toBe('draft')
+    expect(unchangedDraft.lines.map((line) => line.served_at)).toEqual([null])
     for (const witness of [neighbor, other]) {
       expect((await orderById(page, witness.id)).lines.map((line) => line.served_at)).toEqual([null])
     }
