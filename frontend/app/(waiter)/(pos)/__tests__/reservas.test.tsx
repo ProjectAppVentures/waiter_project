@@ -1,13 +1,18 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 import ReservasPage from '../reservas/page'
 import { messages } from '@/lib/i18n/messages'
 import { useIdentity } from '@/lib/hooks/useIdentity'
+import { createReservation, type ReservationDetail } from '@/lib/services/reservations'
 import { getOpenSession } from '@/lib/services/session'
 import { useAuthStore } from '@/lib/stores/authStore'
 import { useReservationsStore } from '@/lib/stores/reservationsStore'
 
 jest.mock('@/lib/hooks/useIdentity', () => ({ useIdentity: jest.fn() }))
+jest.mock('@/lib/services/reservations', () => ({
+  ...jest.requireActual('@/lib/services/reservations'),
+  createReservation: jest.fn(),
+}))
 jest.mock('@/lib/services/session', () => ({ getOpenSession: jest.fn(), logout: jest.fn() }))
 jest.mock('@/lib/stores/catalogStore', () => ({ useCatalogStore: (select: (s: unknown) => unknown) => select({ catalog: { floors: [], settings: { configId: 1 } } }) }))
 jest.mock('@/components/reservations/ReservationDetailModal', () => ({ ReservationDetailModal: () => null }))
@@ -137,4 +142,50 @@ it('consulta A2 en la misma fecha al cambiar de sede con un piso de A1 elegido',
   expect(await screen.findByRole('button', { name: /Testigo A1/ })).toBeVisible()
   expect(screen.queryByRole('button', { name: /Testigo A2/ })).not.toBeInTheDocument()
   expect(screen.getByLabelText(messages.reservations.day)).toHaveValue(selectedDate)
+})
+
+
+// Falla si el guardado de A1 reescribe la fecha mientras el POS está en A2 con Reservas todavía desmontada.
+it('conserva la primera consulta de A2 si el guardado de A1 termina entre las dos visitas', async () => {
+  const selectedDate = '2026-10-04'
+  const draftDate = '2026-10-08'
+  jest.mocked(useIdentity).mockReturnValue({ name: 'Laura', firstName: 'Laura', role: 'admin', owner: true })
+  jest.mocked(getOpenSession).mockResolvedValue({ id: 202, configId: a2.id, state: 'opened' })
+  const requests: URLSearchParams[] = []
+  fetchMock.mockImplementation(async (url: string) => {
+    const request = new URL(url, 'https://waiter.ejemplo.co')
+    if (request.pathname !== timelinePath) throw new Error('Solicitud inesperada: ' + url)
+    const args = request.searchParams
+    requests.push(args)
+    const floor = args.get('floor_id')
+    return reply(200, timelineFor(Number(args.get('restaurant_id')), args.get('date')!, floor === null ? null : Number(floor)))
+  })
+  const visitA1 = page()
+  await screen.findByRole('button', { name: /Testigo A1/ })
+  fireEvent.change(screen.getByLabelText(messages.reservations.day), { target: { value: selectedDate } })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Cambiar de piso' }), { target: { value: String(previousFloor) } })
+  await waitFor(() => expect(useReservationsStore.getState().loadedKey).toBe('1|' + selectedDate + '|' + previousFloor))
+
+  let finish!: (value: ReservationDetail) => void
+  jest.mocked(createReservation).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  let pending!: Promise<ReservationDetail | null>
+  act(() => {
+    const store = useReservationsStore.getState()
+    store.openWizard()
+    store.setDraft({ date: draftDate, timeStart: 16, tableIds: [previousFloor * 10] })
+    pending = store.create(a1.id)
+  })
+  expect(createReservation).toHaveBeenCalledWith(expect.objectContaining({ configId: a1.id, date: draftDate }), [])
+  visitA1.unmount()
+  await useAuthStore.getState().chooseRestaurant(null)
+  await useAuthStore.getState().chooseRestaurant(a2)
+  finish({ id: 401 } as ReservationDetail)
+  await expect(pending).resolves.toBeNull()
+
+  page()
+  expect(await screen.findByRole('button', { name: /Testigo A2/ })).toBeVisible()
+  const firstA2 = requests.find((params) => params.get('restaurant_id') === String(a2.id))
+  expect(firstA2?.toString()).toBe('restaurant_id=2&date=' + selectedDate)
+  expect(screen.getByLabelText(messages.reservations.day)).toHaveValue(selectedDate)
+  expect(useReservationsStore.getState().floorId).toBe(a2Floor)
 })

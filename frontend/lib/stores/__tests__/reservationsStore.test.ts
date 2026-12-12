@@ -1,4 +1,5 @@
 import { createReservation, getTimeline, setReservationState, type ReservationDetail } from '@/lib/services/reservations'
+import { useAuthStore } from '@/lib/stores/authStore'
 import { useReservationsStore } from '@/lib/stores/reservationsStore'
 
 jest.mock('@/lib/services/reservations', () => ({ ...jest.requireActual('@/lib/services/reservations'), getTimeline: jest.fn(), createReservation: jest.fn(), setReservationState: jest.fn() }))
@@ -135,6 +136,7 @@ it('ignora los resultados tardíos de guardar y cambiar estado en A1', async () 
 // Falla si guardar o cambiar estado en la sede vigente deja de actualizar su fecha y su grilla.
 it('actualiza las reservas y comunica los errores de la sede vigente', async () => {
   m.mockImplementation(async (_configId, date) => ({ ...timeline, date }))
+  useAuthStore.setState({ restaurant: { id: 7, name: 'A1' }, session: { id: 71, configId: 7, state: 'opened' } })
   await store().load(7)
   const date = '2030-10-17'
   const created = { id: 51 } as ReservationDetail
@@ -153,4 +155,5 @@ it('actualiza las reservas y comunica los errores de la sede vigente', async () 
   jest.mocked(setReservationState).mockRejectedValueOnce(new Error('No se pudo actualizar'))
   await store().changeState(created.id, 'cancelled', 7)
   expect(store().error).toBe('No se pudo actualizar')
+  useAuthStore.setState({ restaurant: null, session: null })
 })

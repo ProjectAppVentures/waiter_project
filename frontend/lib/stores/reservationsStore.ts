@@ -10,6 +10,7 @@ import {
   createReservation, getAvailableTables, getSlots, getTimeline, setReservationState,
   type AvailableTable, type ReservationDetail, type Timeline,
 } from '@/lib/services/reservations'
+import { useAuthStore } from '@/lib/stores/authStore'
 import type { Catalog } from '@/lib/types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -58,6 +59,8 @@ interface ReservationsState {
 let generation = 0
 let siteRevision = 0
 
+const activeConfigId = (state: ReturnType<typeof useAuthStore.getState>) => state.session?.configId ?? state.restaurant?.id ?? null
+
 function isCurrentSite(active: number | null, configId: number, revision: number): boolean {
   return revision === siteRevision && (active === null || active === configId)
 }
@@ -71,6 +74,8 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
   setFloor: (floorId) => set({ floorId }),
   forget: () => { generation++; set({ loadedKey: null, loadingKey: null, loading: false }) },
   load: async (configId, force = false) => {
+    const currentConfigId = activeConfigId(useAuthStore.getState())
+    if (currentConfigId !== null && configId !== currentConfigId) return
     const { configId: previousConfigId, date, floorId: previousFloor, timeline, loadingKey, loadedKey } = get()
     const sameSite = configId === previousConfigId
     // Una operación de la sede anterior puede terminar después del cambio y pedir una recarga.
@@ -166,3 +171,17 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
     }
   },
 }))
+
+// La sede del POS cambia aunque Reservas esté desmontada. Se conserva la fecha elegida y se invalidan las respuestas de la visita anterior.
+useAuthStore.subscribe((state, previous) => {
+  const configId = activeConfigId(state)
+  if (configId === activeConfigId(previous) && state.user?.uid === previous.user?.uid
+      && state.user?.companyId === previous.user?.companyId) return
+
+  siteRevision++
+  generation++
+  useReservationsStore.setState({
+    configId, floorId: null, timeline: null, loading: false, loadingKey: null, loadedKey: null,
+    open: false, busy: false, error: null,
+  })
+})
