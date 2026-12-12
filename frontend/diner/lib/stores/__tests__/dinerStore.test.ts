@@ -78,6 +78,40 @@ test('the template comes from the context and falls back to the embedded B1', as
   expect(useDinerStore.getState().template).toBe(DEFAULT_TEMPLATE)
 })
 
+// Falla si el motivo de suspensión se pierde o se conserva al volver a cargar una carta activa.
+test('distingue la suspensión de un 404 ordinario y limpia el aviso al reintentar', async () => {
+  const store = useDinerStore.getState
+  api.getEntry.mockRejectedValueOnce(new ApiError('Este restaurante no está disponible', 404, 'restaurant_unavailable'))
+  await store().load(keys)
+  expect(store()).toMatchObject({ entry: null, entryUnavailable: true })
+
+  api.getEntry.mockRejectedValueOnce(new ApiError('Mesa no encontrada', 404))
+  await store().load(keys)
+  expect(store()).toMatchObject({ entry: null, entryUnavailable: false, error: 'Mesa no encontrada' })
+
+  api.getEntry.mockResolvedValueOnce(entryOf())
+  await store().load(keys)
+  expect(store()).toMatchObject({ entry: entryOf(), entryUnavailable: false, error: null })
+})
+
+// Falla si la respuesta tardía de una sede suspendida tapa la carta activa del comensal.
+test('descarta la suspensión de la entrada anterior al cambiar de sede', async () => {
+  let rejectPrevious: (reason: Error) => void = () => undefined
+  api.getEntry.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectPrevious = reject }))
+  const pending = useDinerStore.getState().load(keys)
+
+  const secondKeys = { ...keys, venue: 'norte' }
+  const activeEntry = entryOf()
+  activeEntry.contexto.sede = { slug: 'norte', nombre: 'Norte' }
+  api.getEntry.mockResolvedValueOnce(activeEntry)
+  await useDinerStore.getState().load(secondKeys)
+  rejectPrevious(new ApiError('Este restaurante no está disponible', 404, 'restaurant_unavailable'))
+  await pending
+  expect(useDinerStore.getState()).toMatchObject({
+    keys: secondKeys, entry: activeEntry, entryUnavailable: false, error: null,
+  })
+})
+
 // Falla si la vista previa no parte de los tokens del catálogo (previsualizaría la paleta de la sede), si no manda sobre el contexto,
 // si sin catálogo no cae a la plantilla actual, o si quitar el parámetro no vuelve a lo guardado.
 test('the preview param overrides the template from the catalog and clears when removed', async () => {

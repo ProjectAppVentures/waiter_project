@@ -13,6 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
     'test/wt-004-c01-cobertura-qa-dev': [
+        'frontend/diner/lib/stores/__tests__/dinerStore.test.ts',
+        'frontend/e2e/hosts/ronda.spec.ts',
         'frontend/app/(waiter)/(pos)/__tests__/reservas.test.tsx',
         'frontend/lib/stores/__tests__/reservationsStore.test.ts',
         'frontend/diner/components/smart/__tests__/SmartMenu.test.tsx',
@@ -196,6 +198,7 @@ BACKEND = [
     'catalog/tests/test_images.py',
     'catalog/tests/test_contract.py::test_precios_agotados_y_permisos',
     'experience_app/tests/test_core.py::test_public_menu_keeps_fiber_and_availability_by_venue',
+    'experience_app/tests/test_core.py::test_suspended_menu_keeps_cart_when_confirmation_is_denied',
     'loyalty/tests/test_banners_notifications.py::test_low_stock_episode_recovery_and_request_supplier',
     'tenancy/tests/test_subscriptions.py',
     'tenancy/tests/test_metrics.py',

@@ -44,9 +44,9 @@ async function tokenDeLaMesa(page: Page): Promise<string> {
 }
 
 // El teléfono del comensal: un contexto propio, sin la sesión del POS.
-async function telefono(browser: Browser): Promise<Page> {
+async function telefono(browser: Browser, serviceWorkers: 'allow' | 'block' = 'allow'): Promise<Page> {
   return (await browser.newContext({
-    ...devices['Pixel 7'], locale: 'es-CO', timezoneId: 'America/Bogota', storageState: { cookies: [], origins: [] },
+    ...devices['Pixel 7'], locale: 'es-CO', timezoneId: 'America/Bogota', storageState: { cookies: [], origins: [] }, serviceWorkers,
   })).newPage()
 }
 
@@ -74,6 +74,56 @@ for (const barra of ['', '/']) {
     await comensal.context().close()
   })
 }
+
+// Falla si la carta suspendida muestra el error genérico o se pierde el reintento de una mesa inexistente.
+test('WT-114 · la carta suspendida muestra el aviso y la mesa inexistente permite reintentar', {
+  tag: ['@flow:diner-table-entry', '@outcome:success'],
+}, async ({ page, browser }) => {
+  const token = await tokenDeLaMesa(page)
+  const enlace = MENU + '/' + QA_ORG + '/' + SEDE.slug + '/t/' + token
+  const entrada = MENU + '/api/v1/' + QA_ORG + '/' + SEDE.slug + '/t/' + token + '/'
+  const aviso = 'Este restaurante no está disponible'
+  const comensal = await telefono(browser, 'block')
+  let estado: 'activa' | 'suspendida' | 'sin-mesa' = 'activa'
+  try {
+    await comensal.route(entrada, async (route) => {
+      if (estado === 'activa') {
+        await route.continue()
+        return
+      }
+      await route.fulfill({
+        status: 404,
+        json: estado === 'suspendida'
+          ? { error: 'restaurant_unavailable', message: aviso }
+          : { detail: 'Mesa no encontrada' },
+      })
+    })
+    await comensal.goto(enlace)
+    await comensal.getByRole('button', { name: 'Omitir introducción', exact: true }).click()
+    await expect(comensal.getByText(CABECERA, { exact: true })).toBeVisible()
+
+    estado = 'suspendida'
+    const suspension = comensal.waitForResponse(entrada)
+    await comensal.reload()
+    const response = await suspension
+    expect(response.status()).toBe(404)
+    expect(await response.json()).toEqual({ error: 'restaurant_unavailable', message: aviso })
+    await expect(comensal.getByRole('alert')).toHaveText(aviso)
+
+    estado = 'sin-mesa'
+    const mesa = comensal.waitForResponse(entrada)
+    await comensal.reload()
+    const unknownTable = await mesa
+    expect(unknownTable.status()).toBe(404)
+    expect(await unknownTable.json()).toHaveProperty('detail')
+    await expect(comensal.getByRole('alert')).toHaveText('No pudimos cargar el menú del restaurante.')
+    estado = 'activa'
+    await comensal.getByRole('button', { name: 'Volver a intentar' }).click()
+    await expect(comensal.getByText(CABECERA, { exact: true })).toBeVisible()
+  } finally {
+    await comensal.context().close()
+  }
+})
 
 // Falla si el /sw.js del host del menú cambia de ruta, de scope o de contenido: el service worker que ya está instalado en
 // los teléfonos (registrado en /sw.js con scope /) quedaría huérfano, o el menú registraría otro junto a él.

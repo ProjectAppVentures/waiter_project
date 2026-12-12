@@ -31,6 +31,7 @@ interface DinerState {
   order: OrderStatus | null
   bill: Bill | null
   error: string | null
+  entryUnavailable: boolean
   busy: boolean
   // Plantilla que pinta el motor: borrador validado > contexto de la sede > S1 embebida.
   template: Template
@@ -83,7 +84,7 @@ export const useDinerStore = create<DinerState>((set, get) => {
   return {
     favorites: [], favoritesBusy: false,
     deliveryDraft: null, venueMove: null, reopenDelivery: false, keys: null, entry: null, session: null, cart: null, order: null, bill: null, error: null, busy: false,
-    template: DEFAULT_TEMPLATE, preview: null, draftToken: null, draftExpires: null,
+    template: DEFAULT_TEMPLATE, preview: null, draftToken: null, draftExpires: null, entryUnavailable: false,
     account: null, accountOrders: [], pendingAccount: null,
     payState: 'idle', payResult: null, demoSession: null,
     // Entrada: contexto + carta (+ plantilla resuelta). La sesión (cookie del comensal) se abre al primer gesto que la necesite.
@@ -97,7 +98,7 @@ export const useDinerStore = create<DinerState>((set, get) => {
       if (!same || changedDraft) set({ favorites: [], account: null, accountOrders: [], pendingAccount: null, keys, entry: null,
         session: null, cart: null, order: null, bill: null, draftExpires: null, payState: 'idle', payResult: null,
         preview: sameVenue && !changedDraft ? get().preview : null })
-      set({ draftToken: draft, busy: true, error: null })
+      set({ draftToken: draft, busy: true, error: null, entryUnavailable: false })
       try {
         const [entry, resolved] = await Promise.all([getEntry(keys.rest, keys.venue, keys.token),
           draft !== null ? getThemeDraft(keys.rest, keys.venue, draft) : Promise.resolve(null)])
@@ -105,7 +106,10 @@ export const useDinerStore = create<DinerState>((set, get) => {
         set({ entry, preview: resolved?.plantilla ?? get().preview, draftExpires: resolved?.caduca ?? null,
           template: resolved?.plantilla ?? resolveTemplate(get().preview, entry) })
       } catch (e) {
-        if (sequence === loadSequence) set({ entry: null, preview: null, draftExpires: null, template: DEFAULT_TEMPLATE, error: message(e) })
+        if (sequence === loadSequence) set({
+          entry: null, preview: null, draftExpires: null, template: DEFAULT_TEMPLATE, error: message(e),
+          entryUnavailable: draft === null && e instanceof ApiError && e.status === 404 && e.code === 'restaurant_unavailable',
+        })
       } finally { if (sequence === loadSequence) set({ busy: false }) }
     },
     // Vista previa sin guardar (la usa el POS por iframe): parte del catálogo del código pedido resuelto con la marca de la sede.

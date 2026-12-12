@@ -16,11 +16,11 @@ from catalog.models import Category, Product, ProductPhoto, RestaurantPrice, Res
 from inventory.models import Stock, StockMove
 from loyalty.models import Coupon, LoyaltyCard, LoyaltyProgram
 from loyalty.services import seed_organization as seed_loyalty
-from sales.models import CashShift, Order, Payment
+from sales.models import CashMove, CashShift, Order, Payment
 from sales.services import seed_organization, seed_restaurant
 from tables.models import Table
 from tenancy.models import Organization, Restaurant
-from experience_app.models import Diner, DinerAccount
+from experience_app.models import Diner, DinerAccount, TableSession
 
 pytestmark = pytest.mark.django_db
 
@@ -99,6 +99,29 @@ def test_public_menu_keeps_fiber_and_availability_by_venue(core):
         dish = next(p for category in categories for p in category['productos'] if p['id'] == product.pk)
         assert dish['atributos']['nutricion']['fibra'] == 7
         assert dish['agotado'] is sold_out
+
+
+# Falla si suspender la organización permite confirmar el carrito o modifica sus líneas.
+def test_suspended_menu_keeps_cart_when_confirmation_is_denied(core):
+    org, venue, _, table, _ = core
+    client, session_id = opened(core)
+    session = TableSession.objects.get(pk=session_id)
+    before = list(session.lines.order_by('pk').values())
+    assert len(before) == 1
+
+    org.status = 'suspended'
+    org.save(update_fields=['status'])
+    entry = client.get(f'/api/v1/{org.slug}/{venue.slug}/t/{table.token}/')
+    assert entry.status_code == 404
+    assert entry.data['error'] == 'restaurant_unavailable'
+    assert entry.data['message'] == 'Este restaurante no está disponible'
+
+    denied = client.post(f'/api/v1/sesiones/{session_id}/confirmar/', {}, format='json')
+    assert denied.status_code == 404
+    assert denied.data['error'] == 'restaurant_unavailable'
+    assert list(session.lines.order_by('pk').values()) == before
+    assert not Order.objects.exists() and not Payment.objects.exists()
+    assert not StockMove.objects.exists() and not CashMove.objects.exists()
 
 
 # Falla si una escritura deja carta o marca antiguas en caché o pierde la galería.
