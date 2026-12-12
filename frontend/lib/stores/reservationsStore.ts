@@ -58,6 +58,7 @@ interface ReservationsState {
 // llegaba dejaba la grilla de la otra fecha, y una respuesta tardía deshacía el `forget` de la salida.
 let generation = 0
 let siteRevision = 0
+let tableRequest = 0
 
 const activeConfigId = (state: ReturnType<typeof useAuthStore.getState>) => state.session?.configId ?? state.restaurant?.id ?? null
 
@@ -123,11 +124,18 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
     try { set({ slots: await getSlots(configId, date) }) } catch (e) { set({ error: message(e) }) }
   },
   loadTables: async (configId) => {
-    const { draft } = get()
-    if (!draft.date || draft.timeStart === null) return
+    const { configId: active, draft } = get()
+    const revision = siteRevision
+    if (!isCurrentSite(active, configId, revision) || !draft.date || draft.timeStart === null) return
+    const request = ++tableRequest
+    const current = () => request === tableRequest && isCurrentSite(get().configId, configId, revision)
     set({ busy: true })
-    try { set({ tables: await getAvailableTables(configId, draft.date, draft.timeStart, draft.people, draft.prepMinutes), busy: false }) }
-    catch (e) { set({ busy: false, error: message(e) }) }
+    try {
+      const tables = await getAvailableTables(configId, draft.date, draft.timeStart, draft.people, draft.prepMinutes)
+      if (current()) set({ tables, busy: false })
+    } catch (e) {
+      if (current()) set({ busy: false, error: message(e) })
+    }
   },
 
   add: (line) => { play('tap'); set((s) => ({ lines: addLine(s.lines, line) })) },

@@ -1,8 +1,8 @@
-import { createReservation, getTimeline, setReservationState, type ReservationDetail } from '@/lib/services/reservations'
+import { createReservation, getAvailableTables, getTimeline, setReservationState, type AvailableTable, type ReservationDetail } from '@/lib/services/reservations'
 import { useAuthStore } from '@/lib/stores/authStore'
 import { useReservationsStore } from '@/lib/stores/reservationsStore'
 
-jest.mock('@/lib/services/reservations', () => ({ ...jest.requireActual('@/lib/services/reservations'), getTimeline: jest.fn(), createReservation: jest.fn(), setReservationState: jest.fn() }))
+jest.mock('@/lib/services/reservations', () => ({ ...jest.requireActual('@/lib/services/reservations'), getTimeline: jest.fn(), createReservation: jest.fn(), getAvailableTables: jest.fn(), setReservationState: jest.fn() }))
 const m = getTimeline as jest.Mock
 
 const table = (id: number, floorId: number) => ({ id, tableNumber: id, name: `Mesa ${id}`, seats: 4, floorId, reservations: [] })
@@ -12,6 +12,7 @@ const store = () => useReservationsStore.getState()
 beforeEach(() => {
   m.mockReset(); m.mockResolvedValue(timeline)
   jest.mocked(createReservation).mockReset()
+  jest.mocked(getAvailableTables).mockReset()
   jest.mocked(setReservationState).mockReset()
   useReservationsStore.setState({ ...useReservationsStore.getInitialState(), date: '2030-10-15' }, true)
 })
@@ -156,4 +157,26 @@ it('actualiza las reservas y comunica los errores de la sede vigente', async () 
   await store().changeState(created.id, 'cancelled', 7)
   expect(store().error).toBe('No se pudo actualizar')
   useAuthStore.setState({ restaurant: null, session: null })
+})
+
+// Falla si la consulta anterior quita el estado de carga de A2 o muestra el error de otra sede.
+it('WT-112 conserva la carga de disponibilidad y comunica el error de la sede activa', async () => {
+  await store().load(7)
+  store().setDraft({ date: '2030-10-15', timeStart: 16 })
+  let failA1!: (error: Error) => void
+  let failA2!: (error: Error) => void
+  jest.mocked(getAvailableTables)
+    .mockReturnValueOnce(new Promise<AvailableTable[]>((_resolve, reject) => { failA1 = reject }))
+    .mockReturnValueOnce(new Promise<AvailableTable[]>((_resolve, reject) => { failA2 = reject }))
+  const pendingA1 = store().loadTables(7)
+  await store().load(8)
+  const pendingA2 = store().loadTables(8)
+
+  failA1(new Error('Consulta anterior de A1'))
+  await pendingA1
+  expect(store()).toMatchObject({ configId: 8, busy: true, error: null })
+
+  failA2(new Error('No se pudo consultar A2'))
+  await pendingA2
+  expect(store()).toMatchObject({ configId: 8, busy: false, error: 'No se pudo consultar A2' })
 })
