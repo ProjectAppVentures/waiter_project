@@ -30,6 +30,7 @@ from tables.models import Floor, Table
 from tenancy.models import Organization, PlatformUser, Restaurant
 
 from plataforma_qa import ACTOR_PLATAFORMA, plataforma_qa_defaults
+from qr_portada_ronda import sembrar as sembrar_qr_portada
 
 USERNAME = 'operador.qa'
 PASSWORD = 'Waiter-X0-QA-2026!'
@@ -43,6 +44,8 @@ def main():
             or not test_name.startswith('test_waiter_qa_')):
         raise SystemExit('La fixture exige desarrollo, MySQL local y nombres explícitos de pruebas.')
     setup_databases(verbosity=0, interactive=False, keepdb=True)
+    # La migración ficticia del QR usa sus propias sedes, mesas y carta en la base de la ronda.
+    qr_migrado = sembrar_qr_portada() if test_name == 'test_waiter_qa_ui' else None
     org, _ = Organization.objects.get_or_create(slug='qa-x0', defaults={'name': 'Waiter QA x0', 'status': 'active'})
     seed_organization(org)
     restaurant, _ = Restaurant.objects.get_or_create(
@@ -102,13 +105,17 @@ def main():
     call('post', f"orders/{paid['id']}/payments", {'method_id': method.pk,
          'amount': paid['total'], 'request_key': str(uuid4())})
     call('post', f"orders/{paid['id']}/pay")
+    if os.environ.get('WAITER_ANTICIPO_RONDA_DIR'):
+        from anticipo_ronda import sembrar
+        sembrar()
+
     print(json.dumps({'organization': org.slug, 'restaurant_id': restaurant.pk,
          'shift_id': shift['id'], 'pending_id': pending['id'], 'paid_id': paid['id'],
          'product_id': dish.pk, 'total': pending['total'],
          'taxed_product_id': taxed_dish.pk, 'taxed_total': 11900,
          'round_category_id': round_category.pk,
          'round_table_id': table.pk, 'round_table_number': table.number,
-         'diner_table_number': diner_table.number}, ensure_ascii=False))
+         'diner_table_number': diner_table.number, 'qr_portada': qr_migrado}, ensure_ascii=False))
 
 
 if __name__ == '__main__':

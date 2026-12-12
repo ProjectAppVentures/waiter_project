@@ -2,7 +2,9 @@
   "service": {
   "short": {"ready": "Entregar", "pending": "Sin enviar", "calls": "Llamadas"},
   "taskFilters": "Filtrar tareas de mesas",
-  "openHint": "Toca una mesa para ver el detalle.",
+  "openHint": "Toca una mesa o un pedido para ver el detalle.",
+  "order": "Pedido {number}",
+  "prepaidOrder": "Pedido {number} · Prepagado",
   "toDeliver": "Por entregar: {count}",
   "moreItems": "+{count} ítems más",
   "emptyFilter": "Sin mesas con este pendiente",

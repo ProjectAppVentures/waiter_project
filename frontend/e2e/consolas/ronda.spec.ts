@@ -1,6 +1,9 @@
+import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
+
 import { expect, test as base, type BrowserContext, type Page } from '@playwright/test'
 
-import { expectNoHorizontalDocumentOverflow, expectReachable } from '../helpers/ronda'
+import { expectNoHorizontalDocumentOverflow, expectReachable, qaApi } from '../helpers/ronda'
 import { test as ownerTest } from '../helpers/rondaFixture'
 import { RONDA_VIEWPORTS, type RondaViewport } from '../helpers/viewports'
 
@@ -145,3 +148,100 @@ for (const viewport of RONDA_VIEWPORTS) {
     })
   })
 }
+
+
+type ShiftActor = { id: number; login: string; password: string }
+type EqualShiftFixture = { org: string; ownerId: number; venueId: number; mateo: ShiftActor; admin: ShiftActor }
+type EqualShiftState = {
+  shift: [number, number]; restaurants: number[]; sessions: number[]
+  attendance: { id: number; check_out: string | null }[]; recipients: number[]
+}
+
+const shiftFixturePath = resolve(__dirname, '../../../scripts/calidad/turno_igual_ronda.py')
+
+function shiftFixture<T>(...args: string[]): T {
+  return JSON.parse(execFileSync(process.env.PYTHON ?? 'python', [shiftFixturePath, ...args], { encoding: 'utf8' })) as T
+}
+
+async function submitLogin(page: Page, actor: ShiftActor) {
+  const submit = page.getByRole('button', { name: 'Entrar', exact: true })
+  await expect(async () => {
+    await page.getByLabel('Usuario o correo', { exact: true }).fill(actor.login, { timeout: 2_000 })
+    await page.getByLabel('Contraseña', { exact: true }).fill(actor.password, { timeout: 2_000 })
+    await expect(submit).toBeEnabled({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  await submit.click()
+}
+
+// Falla si Guardar rechaza dos horas iguales o si, a la misma hora de la negativa inicial, Mateo sigue fuera de turno.
+ownerTest('WT-118 · guarda las dos horas iguales en Equipo y Mateo entra desde Laureles', {
+  tag: ['@flow:team-equal-shift-access', '@outcome:success'],
+}, async ({ page, browser }) => {
+  ownerTest.setTimeout(110_000)
+  const data = shiftFixture<EqualShiftFixture>('seed')
+  const baseURL = process.env.POS_URL ?? 'http://127.0.0.1:3117'
+  const empty = { cookies: [], origins: [] }
+  const mateoContext = await browser.newContext({ baseURL, storageState: empty })
+  const adminContext = await browser.newContext({ baseURL, storageState: empty })
+  const readState = () => shiftFixture<EqualShiftState>('state', String(data.mateo.id))
+  const recipients = [data.ownerId, data.admin.id].sort((a, b) => a - b)
+  const denied = 'Estás fuera de tu horario de acceso. Tu turno es 06:00–08:00.'
+  const notice = 'Mateo WT-118 intentó entrar a las 13:19, fuera de su turno (06:00–08:00)'
+  const name = 'Mateo WT-118'
+  try {
+    const mateo = await mateoContext.newPage()
+    await mateo.goto('/login')
+    await submitLogin(mateo, data.mateo)
+    await expect(mateo.getByText(denied, { exact: true })).toBeVisible()
+    await expect(mateo).toHaveURL(/\/login$/)
+    expect(readState()).toEqual({
+      shift: [6, 8], restaurants: [data.venueId], sessions: [], attendance: [], recipients,
+    })
+
+    await page.goto('/dashboard')
+    await page.getByRole('button', { name: /Notificaciones/ }).click()
+    await expect(page.getByRole('dialog', { name: 'Notificaciones' }).getByText(notice, { exact: true })).toBeVisible()
+
+    const admin = await adminContext.newPage()
+    await admin.goto('/login')
+    await submitLogin(admin, data.admin)
+    await expect(admin).toHaveURL(/\/dashboard$/)
+    await expect(admin.getByRole('region', { name: 'Para atender ahora' }).getByText(notice, { exact: true })).toBeVisible()
+
+    await page.goto('/organizacion')
+    await page.getByRole('navigation', { name: 'Consola de la organización' }).getByRole('link', { name: 'Equipo' }).click()
+    await expect(page).toHaveURL(/\/organizacion\/equipo$/)
+    const row = page.getByRole('row', { name: new RegExp('^' + name) })
+    const editor = page.getByRole('dialog', { name: 'Editar a ' + name })
+    await row.getByRole('button', { name: 'Editar', exact: true }).click()
+    await expect(editor.getByLabel('Entra')).toHaveValue('06:00')
+    await expect(editor.getByLabel('Sale')).toHaveValue('08:00')
+    await editor.getByLabel('Sale').fill('06:00')
+    const saving = page.waitForResponse((response) => response.request().method() === 'PATCH'
+      && new URL(response.url()).pathname.endsWith('/team/' + data.mateo.id))
+    await editor.getByRole('button', { name: 'Guardar', exact: true }).click()
+    const saved = await saving
+    expect(saved.status()).toBe(200)
+    expect(await saved.json()).toMatchObject({ person: { id: data.mateo.id, shift: { from: 6, to: 6 } } })
+    await expect(page.getByText('Guardamos los cambios de ' + name + '.', { exact: true })).toBeVisible()
+    await page.reload()
+    await row.getByRole('button', { name: 'Editar', exact: true }).click()
+    await expect(editor.getByLabel('Entra')).toHaveValue('06:00')
+    await expect(editor.getByLabel('Sale')).toHaveValue('06:00')
+    await expect(editor.getByRole('radio', { name: 'Laureles WT-118' })).toBeChecked()
+    expect(readState()).toMatchObject({ shift: [6, 6], restaurants: [data.venueId], sessions: [], attendance: [] })
+
+    await submitLogin(mateo, data.mateo)
+    await expect(mateo).toHaveURL(/\/caja$/)
+    await expect(mateo.getByText('Laureles WT-118', { exact: true })).toBeVisible()
+    const me = await qaApi<{ attendance_id: number }>(mateo, 'auth/me')
+    const final = readState()
+    expect(final).toEqual({
+      shift: [6, 6], restaurants: [data.venueId], sessions: [data.venueId],
+      attendance: [{ id: me.attendance_id, check_out: null }], recipients,
+    })
+  } finally {
+    await adminContext.close()
+    await mateoContext.close()
+  }
+})

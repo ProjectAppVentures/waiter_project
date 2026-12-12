@@ -170,12 +170,13 @@ function PersonModal({ person, onClose, onSaved }: { person: Person | null; onCl
   const onName = (value: string) => { setName(value); if (!usernameTouched) setUsername(suggestUsername(value)) }
   const onRole = (value: AccountRole) => { setRole(value); if (restaurantRule(value) === 'one') setIds((v) => v.slice(0, 1)) }
   const toggle = (id: number) => setIds((v) => (rule === 'one' ? [id] : v.includes(id) ? v.filter((x) => x !== id) : [...v, id]))
-  // Turno a medias no vale: o las dos horas o ninguna (sin turno = sin restricción horaria).
-  const shiftOk = !shifted || (start === '' && end === '') || (start !== '' && end !== '' && start !== end)
+  // Las dos horas iguales y el turno vacío permiten el acceso a cualquier hora.
+  const shiftOk = !shifted || (start === '' && end === '') || (start !== '' && end !== '')
   const valid = name.trim() && validUsername(username) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && validAssignment(role, rule === 'all' ? [] : ids) && shiftOk && (rate.trim() === '' || Number(rate) >= 0)
 
   async function save(e: React.FormEvent) {
     e.preventDefault()
+    if (!valid || busy) return
     setBusy(true); setError('')
     const values: PersonValues = {
       name: name.trim(), username, email: email.trim().toLowerCase(), role, configIds: rule === 'all' ? [] : ids,
@@ -223,7 +224,7 @@ function PersonModal({ person, onClose, onSaved }: { person: Person | null; onCl
               <TextInput label="Entra" type="time" value={start} onChange={(e) => setStart(e.target.value)} />
               <TextInput label="Sale" type="time" value={end} onChange={(e) => setEnd(e.target.value)} />
             </div>
-            <p className="text-[13px] text-soft">Solo podrá entrar durante su turno, con el margen del restaurante. Si sale después de medianoche, pon la hora del día siguiente. Sin turno, entra a cualquier hora.</p>
+            <p className="text-[13px] text-soft">Solo podrá entrar durante su turno, con el margen del restaurante. Si sale después de medianoche, pon la hora del día siguiente. Con dos horas iguales o sin turno, entra a cualquier hora.</p>
           </fieldset>
         )}
         {/* Plan Y5: base para la nómina; solo se usa para el pago estimado de Horas y propinas. */}

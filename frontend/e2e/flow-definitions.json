@@ -109,6 +109,18 @@
         "display"
       ]
     },
+    "pos-tables-service-layout": {
+      "name": "Cambiar de piso y abrir una mesa con Servicio visible",
+      "module": "pos-mesas",
+      "roles": [
+        "waiter"
+      ],
+      "priority": "P1",
+      "description": "Desde Mesas con caja abierta, Sofía cambia entre dos pisos y abre el detalle de su pedido en el plano. Servicio conserva los listos, los pendientes de envío y las llamadas sin superponerse a los controles a 390, 768 y 1280 px CSS.",
+      "outcomes": [
+        "success"
+      ]
+    },
     "pos-orders-review": {
       "name": "Buscar y filtrar pedidos",
       "module": "pos-pedidos",
@@ -133,6 +145,20 @@
       "outcomes": [
         "success",
         "display"
+      ]
+    },
+    "team-equal-shift-access": {
+      "name": "Guardar el turno con horas iguales y entrar a Laureles",
+      "module": "consola-organizacion",
+      "roles": [
+        "owner",
+        "admin",
+        "waiter"
+      ],
+      "priority": "P1",
+      "description": "El dueño guarda Entra y Sale en 06:00 y relee a Mateo de Laureles. A la hora del rechazo anterior, el mesero entra y se registra su asistencia. El dueño y la encargada de Laureles conservan el aviso del rechazo inicial.",
+      "outcomes": [
+        "success"
       ]
     },
     "organization-console-navigation": {

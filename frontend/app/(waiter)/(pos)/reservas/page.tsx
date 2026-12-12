@@ -22,8 +22,9 @@ import { toast } from '@/lib/stores/toastStore'
 export default function ReservasPage() {
   const t = useTranslations('reservations')
   const session = useAuthStore((s) => s.session)
+  const restaurant = useAuthStore((s) => s.restaurant)
   const catalog = useCatalogStore((s) => s.catalog)
-  const configId = session?.configId ?? catalog?.settings.configId ?? null
+  const configId = session?.configId ?? restaurant?.id ?? catalog?.settings.configId ?? null
   const r = useReservationsStore()
   const [detail, setDetail] = useState<number | null>(null)
   // El horario de reservas se configura aquí, en su módulo (antes estaba en Configuración); solo lo edita un administrador.
@@ -35,9 +36,12 @@ export default function ReservasPage() {
   // dentro de una visita, no volver a pedirla en la siguiente).
   useEffect(() => () => r.forget(), []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const floors = r.timeline?.floors ?? catalog?.floors ?? []
-  const floorSelector = <FloorSwitcher compact floors={floors} activeId={r.floorId} onChange={r.setFloor} />
-  const timelineCurrent = r.loadedKey === `${configId}|${r.date}|${r.floorId ?? ''}`
+  const sameSite = configId !== null && configId === r.configId
+  const timeline = sameSite ? r.timeline : null
+  const error = sameSite ? r.error : null
+  const floors = timeline?.floors ?? (catalog?.settings.configId === configId ? catalog.floors : [])
+  const floorSelector = <FloorSwitcher compact floors={floors} activeId={sameSite ? r.floorId : null} onChange={r.setFloor} />
+  const timelineCurrent = sameSite && r.loadedKey === `${configId}|${r.date}|${r.floorId ?? ''}`
   return (
     <>
       <header className="shrink-0 min-h-[88px] px-5 py-4 flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -51,9 +55,9 @@ export default function ReservasPage() {
         <Button variant="primary" size="compact" disabled={!configId} onClick={r.openWizard}><Icon name="plus" size={18} />{t('add')}</Button>
       </header>
 
-      {!r.error && (!timelineCurrent || r.loading)
+      {!error && (!timelineCurrent || r.loading)
         ? <TimelineSkeleton floorSelector={floorSelector} />
-        : <ReservationTimeline floorSelector={floorSelector} error={r.error} slots={r.timeline?.slots ?? []} tables={r.timeline?.tables ?? []} onOpen={(card) => setDetail(card.id)} />}
+        : <ReservationTimeline floorSelector={floorSelector} error={error} slots={timeline?.slots ?? []} tables={timeline?.tables ?? []} onOpen={(card) => setDetail(card.id)} />}
 
       <ReservationDetailModal reservationId={detail} open={detail !== null} onClose={() => setDetail(null)} configId={configId} onChanged={() => { if (configId) void r.load(configId, true) }}
         onAction={(id, state) => { if (configId) { void r.changeState(id, state, configId); setDetail(null) } }} />

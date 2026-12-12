@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
+
 import { expect, type Page } from '@playwright/test'
 
 import { createPendingCheckout, expectNoHorizontalDocumentOverflow, expectReachable, orderById, qaApi } from '../helpers/ronda'
@@ -235,4 +238,108 @@ test('cobro con propina sugerida registra la propina del pedido', {
   await expect(page.getByRole('dialog', { name: '¡Pago exitoso!', exact: true })).toBeVisible()
   const after = await qaApi<PaidOrder>(page, `orders/${order.id}`)
   expect(after.order).toMatchObject({ state: 'paid', tip: 3_890, total: 42_790, paid: 42_790 })
+})
+
+function leerAnticipo(accion: 'entrada' | 'evidencia') {
+  const script = resolve(__dirname, '../../../scripts/calidad/anticipo_ronda.py')
+  return JSON.parse(execFileSync('python', [script, accion], { encoding: 'utf-8', timeout: 10_000 }))
+}
+
+// La traza del navegador incluiría el enlace privado de la reserva.
+const testAnticipo = test.extend({ trace: 'off' })
+
+testAnticipo.describe('anticipo público', () => {
+  const test = testAnticipo
+  test.skip(!process.env.WAITER_ANTICIPO_RONDA_DIR && !process.env.CI, 'El checkout usa el proveedor local de la ronda.')
+
+  // Falla si se pierde la sede, cambia el importe, se duplica el intento o el pago de prueba marca pagada la reserva.
+  test('WT-092-C01 · el visitante recupera y finaliza el mismo anticipo de prueba', {
+    tag: ['@case:WT-092-C01', '@outcome:success'],
+  }, async ({ browser }, testInfo) => {
+    const { enlace, comprador, baseline } = leerAnticipo('entrada')
+    expect(baseline.reserva).toMatchObject({
+      codigo: 'RV001', sede: 'Sede QA A1', deposit_state: 'pending', state: 'confirmed', amount_in_cents: 1_500_000,
+      deposit_paid: false,
+    })
+    expect(baseline.intentos).toEqual([])
+    expect(baseline.proveedor).toEqual([])
+
+    const destino = new URL(enlace)
+    const checkout = new URL('/api/v1' + destino.pathname.replace('/reserva/', '/reservas/') + '/pagos/', destino.origin)
+    const visitante = await browser.newContext({
+      locale: 'es-CO', timezoneId: 'America/Bogota', storageState: { cookies: [], origins: [] },
+    })
+    try {
+      expect((await visitante.cookies()).length).toBe(0)
+      const page = await visitante.newPage()
+      const respuestaDe = (url: URL, metodo: string) =>
+        page.waitForResponse((respuesta) => respuesta.url() === url.href && respuesta.request().method() === metodo)
+      const abrir = async () => {
+        const lectura = respuestaDe(checkout, 'GET')
+        const documento = await page.goto(destino.href).catch(() => null)
+        expect(documento?.status(), 'apertura del enlace privado').toBe(200)
+        const respuesta = await lectura
+        expect(respuesta.status()).toBe(200)
+        return respuesta.json()
+      }
+
+      const inicial = await abrir()
+      expect(inicial).toMatchObject({
+        available: true, environment: 'test', amount_in_cents: 1_500_000, attempt: null,
+        reservation: { code: 'RV001', deposit_state: 'pending' },
+      })
+      await expect(page.getByText('Sede QA A1', { exact: true })).toBeVisible()
+      await expect(page.getByText('Reserva RV001', { exact: true })).toBeVisible()
+      await expect(page.getByText('$ 15.000', { exact: true })).toBeVisible()
+      await expect(page.getByText(/Modo de prueba/)).toBeVisible()
+      await page.getByLabel('Correo para el pago').fill(comprador)
+      await page.getByRole('checkbox', { name: /Acepto los/ }).check()
+      await page.getByRole('checkbox', { name: /Autorizo el tratamiento/ }).check()
+      const creacion = respuestaDe(checkout, 'POST')
+      await page.getByRole('button', { name: /^Generar QR/ }).click()
+      const respuesta = await creacion
+      expect(respuesta.status()).toBe(200)
+      const aprobado = await respuesta.json()
+      expect(aprobado).toMatchObject({
+        status: 'APPROVED', environment: 'test', method: 'BANCOLOMBIA_QR', amount_in_cents: 1_500_000, reconciled: false,
+      })
+      expect(aprobado.id).toMatch(/^[0-9a-f-]{36}$/)
+      await expect(page.getByRole('heading', { name: 'Prueba aprobada', exact: true })).toBeVisible()
+      await expect(page.getByText(`Referencia: ${aprobado.reference}`, { exact: true })).toBeVisible()
+
+      const reapertura = await abrir()
+      expect(reapertura.attempt).toMatchObject({
+        id: aprobado.id, reference: aprobado.reference, amount_in_cents: 1_500_000, status: 'APPROVED',
+      })
+      await expect(page.getByRole('heading', { name: 'Prueba aprobada', exact: true })).toBeVisible()
+      await expect(page.getByText(`Referencia: ${aprobado.reference}`, { exact: true })).toBeVisible()
+
+      const detalle = new URL(`${aprobado.id}/`, checkout)
+      const finalizacion = respuestaDe(detalle, 'DELETE')
+      await page.getByRole('button', { name: 'Finalizar prueba y volver a probar', exact: true }).click()
+      expect((await finalizacion).status()).toBe(200)
+      const lecturaFinal = await visitante.request.get(detalle.href)
+      expect(lecturaFinal.status()).toBe(200)
+      expect(await lecturaFinal.json()).toMatchObject({
+        id: aprobado.id, reference: aprobado.reference, amount_in_cents: 1_500_000, status: 'TEST_COMPLETED',
+      })
+
+      const final = leerAnticipo('evidencia')
+      expect(final.reserva).toEqual(baseline.reserva)
+      expect(final.intentos).toHaveLength(1)
+      expect(final.intentos[0]).toMatchObject({
+        id: aprobado.id, reference: aprobado.reference, status: 'TEST_COMPLETED', amount_in_cents: 1_500_000,
+        method: 'BANCOLOMBIA_QR', reconciled: false, environment: 'test',
+      })
+      expect(final.proveedor).toEqual([{
+        reference: aprobado.reference, provider_id: final.intentos[0].provider_id, submissions: 1,
+      }])
+      await testInfo.attach('wt-092-c01-anticipo.json', {
+        body: JSON.stringify({ baseline, intentoReabierto: reapertura.attempt.id, final }, null, 2),
+        contentType: 'application/json',
+      })
+    } finally {
+      await visitante.close()
+    }
+  })
 })

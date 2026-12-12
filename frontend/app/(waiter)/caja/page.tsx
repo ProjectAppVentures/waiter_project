@@ -4,11 +4,12 @@ import Link from 'next/link'
 import { effectiveRole } from '@/lib/domain/roles'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { AmountInput, popDigit, pushDigit } from '@/components/cash/AmountInput'
 import { AuroraBackground } from '@/components/kit/Aurora'
 import { Icon } from '@/components/kit/Icon'
+import { LogoutConfirmation } from '@/components/kit/LogoutConfirmation'
 import { NumericKeypad } from '@/components/kit/NumericKeypad'
 import { Button } from '@/components/ui/Button'
 import { Select, TextInput } from '@/components/ui/Field'
@@ -20,18 +21,23 @@ import { useAuthStore } from '@/lib/stores/authStore'
 export default function CajaPage() {
   const t = useTranslations('cash.open')
   const tr = useTranslations('account.restaurant')
+  const settings = useTranslations('account.settings')
   const router = useRouter()
-  const { user, employee, session, restaurant, restaurants, hydrated, hydrate, openRegister, chooseRestaurant } = useAuthStore()
+  const { user, employee, session, restaurant, restaurants, hydrated, hydrate, openRegister, chooseRestaurant, logout } = useAuthStore()
   const [configs, setConfigs] = useState<RegisterConfig[]>([])
   const [configId, setConfigId] = useState<number | null>(null)
   const [cash, setCash] = useState('')
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [logoutStep, setLogoutStep] = useState<'closed' | 'confirming' | 'pending'>('closed')
+  const logoutButton = useRef<HTMLButtonElement>(null)
+  const logoutStarted = useRef(false)
 
   useEffect(() => { void hydrate() }, [hydrate])
   useEffect(() => {
-    if (!hydrated) return
+    // El cierre limpia la identidad local antes de que el servidor responda.
+    if (!hydrated || logoutStarted.current) return
     if (!user) { router.replace('/login'); return }
     if (!employee) { router.replace('/login'); return }
     if (session) { router.replace('/salon'); return }
@@ -51,8 +57,19 @@ export default function CajaPage() {
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     finally { setBusy(false) }
   }
-  if (!hydrated || !user || !employee || session) return null
-  return (
+  function cancelLogout() {
+    setLogoutStep('closed')
+    logoutButton.current?.focus()
+  }
+  async function confirmLogout() {
+    if (logoutStarted.current) return
+    logoutStarted.current = true
+    setLogoutStep('pending')
+    await logout()
+    router.replace('/login')
+  }
+
+  const registerScreen = hydrated && user && employee && !session && (
     <main className="pos-ambient min-h-screen grid place-items-center text-ink p-6">
       <AuroraBackground />
       <form onSubmit={(e) => { e.preventDefault(); void open() }} className="w-[900px] max-w-full rounded-xl bg-surface border border-border shadow-xl overflow-hidden flex flex-col">
@@ -60,6 +77,10 @@ export default function CajaPage() {
           <span className="w-9 h-9 rounded-md bg-primary text-primary-ink grid place-items-center font-semibold">W</span>
           <span className="text-[20px] font-semibold">{t('title')}</span>
           <span className="ml-auto text-[14px] text-soft">{t('user', { name: user.name })}</span>
+          <button ref={logoutButton} type="button" onClick={() => setLogoutStep('confirming')}
+            className="inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm font-semibold text-danger-ink hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-brand-500">
+            <Icon name="logout" size={18} />{settings('logout')}
+          </button>
         </header>
         <div className="flex">
           <section className="w-[400px] shrink-0 p-6 border-r border-border flex flex-col gap-4">
@@ -83,4 +104,10 @@ export default function CajaPage() {
       </form>
     </main>
   )
+
+  return <>
+    {registerScreen}
+    <LogoutConfirmation open={logoutStep !== 'closed'} pending={logoutStep === 'pending'}
+      onCancel={cancelLogout} onConfirm={() => { void confirmLogout() }} />
+  </>
 }

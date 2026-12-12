@@ -7,6 +7,7 @@ import { ChangePasswordModal } from '@/components/account/ChangePasswordModal'
 import { EmployeeInfoPanel } from '@/components/account/EmployeeInfoPanel'
 import { ShiftClock } from '@/components/account/ShiftClock'
 import { Icon, type KitIcon } from '@/components/kit/Icon'
+import { LogoutConfirmation } from '@/components/kit/LogoutConfirmation'
 import { Modal } from '@/components/kit/Modal'
 import { Toggle } from '@/components/kit/Toggle'
 import { Button } from '@/components/ui/Button'
@@ -121,14 +122,8 @@ export function SettingsModal({ open, onClose, onLogout }: { open: boolean; onCl
         </div>
       </Modal>
       <ChangePasswordModal open={changingPassword} onClose={() => setChangingPassword(false)} />
-      <Modal open={confirming} onClose={() => setConfirming(false)} footer={
-        <div className="flex gap-3"><Button className="flex-1 h-12" onClick={() => setConfirming(false)}>{t('logoutNo')}</Button><Button variant="primary" className="flex-1 h-12" onClick={() => { setConfirming(false); void onLogout() }}>{t('logoutYes')}</Button></div>
-      }>
-        <div className="p-8 text-center flex flex-col items-center gap-3">
-          <span className="w-20 h-20 rounded-full bg-primary text-primary-ink grid place-items-center"><Icon name="check" size={40} /></span>
-          <p className="mt-2 text-[20px] font-semibold text-ink">{t('logoutTitle')}</p><p className="text-[14px] text-soft">{t('logoutBody')}</p>
-        </div>
-      </Modal>
+      <LogoutConfirmation open={confirming} onCancel={() => setConfirming(false)}
+        onConfirm={() => { setConfirming(false); void onLogout() }} />
     </>
   )
 }

@@ -10,6 +10,7 @@ import {
   createReservation, getAvailableTables, getSlots, getTimeline, setReservationState,
   type AvailableTable, type ReservationDetail, type Timeline,
 } from '@/lib/services/reservations'
+import { useAuthStore } from '@/lib/stores/authStore'
 import type { Catalog } from '@/lib/types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -19,6 +20,7 @@ export const todayIso = (): string => {
 }
 
 interface ReservationsState {
+  configId: number | null
   date: string; floorId: number | null
   timeline: Timeline | null; loading: boolean; error: string | null
   // Qué grilla se pidió o se tiene («config|fecha|piso»): evita pedir dos veces la misma.
@@ -55,8 +57,17 @@ interface ReservationsState {
 // cambió de fecha o se salió de la página) se descarta. Sin esto, volver a una fecha ya cargada mientras la otra aún
 // llegaba dejaba la grilla de la otra fecha, y una respuesta tardía deshacía el `forget` de la salida.
 let generation = 0
+let siteRevision = 0
+let tableRequest = 0
+
+const activeConfigId = (state: ReturnType<typeof useAuthStore.getState>) => state.session?.configId ?? state.restaurant?.id ?? null
+
+function isCurrentSite(active: number | null, configId: number, revision: number): boolean {
+  return revision === siteRevision && (active === null || active === configId)
+}
 
 export const useReservationsStore = create<ReservationsState>((set, get) => ({
+  configId: null,
   date: todayIso(), floorId: null, timeline: null, loading: false, error: null, loadingKey: null, loadedKey: null,
   open: false, stepIndex: 0, draft: emptyDraft(), slots: [], tables: [], lines: [], extras: null, taxes: [], busy: false,
 
@@ -64,14 +75,25 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
   setFloor: (floorId) => set({ floorId }),
   forget: () => { generation++; set({ loadedKey: null, loadingKey: null, loading: false }) },
   load: async (configId, force = false) => {
-    const { date, floorId } = get()
+    const currentConfigId = activeConfigId(useAuthStore.getState())
+    if (currentConfigId !== null && configId !== currentConfigId) return
+    const { configId: previousConfigId, date, floorId: previousFloor, timeline, loadingKey, loadedKey } = get()
+    const sameSite = configId === previousConfigId
+    // Una operación de la sede anterior puede terminar después del cambio y pedir una recarga.
+    if (force && previousConfigId !== null && !sameSite) return
+    const floorId = sameSite ? previousFloor : null
     const key = `${configId}|${date}|${floorId ?? ''}`
     // La misma grilla ya pedida o ya cargada no se vuelve a pedir: el efecto de la página se dispara también cuando
     // `load` fija el piso por defecto, y el modo desarrollo de React ejecuta cada efecto dos veces.
-    if (!force && (get().loadingKey === key || get().loadedKey === key)) return
+    if (!force && (loadingKey === key || loadedKey === key)) return
     const mine = ++generation
+    const siteChanged = previousConfigId !== null && !sameSite
+    if (siteChanged) siteRevision++
     // Lo cargado deja de valer en cuanto se pide otra cosa: si se vuelve a la selección anterior, se pide de nuevo.
-    set({ loading: true, error: null, loadingKey: key, loadedKey: null })
+    set({
+      configId, floorId, timeline: sameSite ? timeline : null, loading: true, error: null, loadingKey: key, loadedKey: null,
+      ...(siteChanged ? { open: false, busy: false } : {}),
+    })
     try {
       const timeline = await getTimeline(configId, date, floorId)
       if (mine !== generation) return
@@ -102,11 +124,18 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
     try { set({ slots: await getSlots(configId, date) }) } catch (e) { set({ error: message(e) }) }
   },
   loadTables: async (configId) => {
-    const { draft } = get()
-    if (!draft.date || draft.timeStart === null) return
+    const { configId: active, draft } = get()
+    const revision = siteRevision
+    if (!isCurrentSite(active, configId, revision) || !draft.date || draft.timeStart === null) return
+    const request = ++tableRequest
+    const current = () => request === tableRequest && isCurrentSite(get().configId, configId, revision)
     set({ busy: true })
-    try { set({ tables: await getAvailableTables(configId, draft.date, draft.timeStart, draft.people, draft.prepMinutes), busy: false }) }
-    catch (e) { set({ busy: false, error: message(e) }) }
+    try {
+      const tables = await getAvailableTables(configId, draft.date, draft.timeStart, draft.people, draft.prepMinutes)
+      if (current()) set({ tables, busy: false })
+    } catch (e) {
+      if (current()) set({ busy: false, error: message(e) })
+    }
   },
 
   add: (line) => { play('tap'); set((s) => ({ lines: addLine(s.lines, line) })) },
@@ -115,7 +144,10 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
   clear: () => set({ lines: [] }),
 
   create: async (configId) => {
+    const revision = siteRevision
     const { draft, lines } = get()
+    const current = () => isCurrentSite(get().configId, configId, revision)
+    if (!current()) return null
     if (!draft.date || draft.timeStart === null || draft.tableIds.length === 0) return null
     set({ busy: true, error: null })
     try {
@@ -124,17 +156,40 @@ export const useReservationsStore = create<ReservationsState>((set, get) => ({
         people: draft.people, babyChair: draft.babyChair, notes: draft.notes.trim(),
         date: draft.date, timeStart: draft.timeStart, tableIds: draft.tableIds, configId, prepMinutes: draft.prepMinutes, depositAmount: depositOf(draft),
       }, lines.map((l) => ({ productId: l.productId, qty: l.qty, note: l.note })))
+      if (!current()) return null
       set({ busy: false, open: false, date: draft.date })
       await get().load(configId, true)
-      return created
+      return current() ? created : null
     } catch (e) {
+      if (!current()) return null
       play('error')
       set({ busy: false, error: message(e) })
       return null
     }
   },
   changeState: async (id, state, configId) => {
-    try { await setReservationState(id, state); await get().load(configId, true) }
-    catch (e) { set({ error: message(e) }) }
+    const revision = siteRevision
+    const current = () => isCurrentSite(get().configId, configId, revision)
+    if (!current()) return
+    try {
+      await setReservationState(id, state)
+      if (current()) await get().load(configId, true)
+    } catch (e) {
+      if (current()) set({ error: message(e) })
+    }
   },
 }))
+
+// La sede del POS cambia aunque Reservas esté desmontada. Se conserva la fecha elegida y se invalidan las respuestas de la visita anterior.
+useAuthStore.subscribe((state, previous) => {
+  const configId = activeConfigId(state)
+  if (configId === activeConfigId(previous) && state.user?.uid === previous.user?.uid
+      && state.user?.companyId === previous.user?.companyId) return
+
+  siteRevision++
+  generation++
+  useReservationsStore.setState({
+    configId, floorId: null, timeline: null, loading: false, loadingKey: null, loadedKey: null,
+    open: false, busy: false, error: null,
+  })
+})

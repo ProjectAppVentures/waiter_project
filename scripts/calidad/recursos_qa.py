@@ -14,8 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from seed_perfil_qa import ProfileError, require
-
+from seed_perfil_qa import ProfileError, capture, require
 
 PROC = Path("/proc")
 IDENTITY_PATH = "/__waiter_qa/identity"
@@ -98,6 +97,30 @@ def service_listener(service):
             if target == f"socket:[{inode}]" and member["cwd"] == service["cwd"] and process(member["pid"]) == member:
                 return member, inode
     raise ProfileError(f"El listener de {component} pertenece a otro proceso.")
+
+
+def native_storage(paths, system):
+    kernel = os.uname()
+    require(kernel.sysname == "Linux" and (("wsl2" in kernel.release.lower()) == (system == "wsl2")),
+            "El runtime no coincide con el sistema declarado para la cualificación.")
+    filesystems = {}
+    for name, path in paths.items():
+        try:
+            effective = path.resolve(strict=True)
+        except OSError:
+            raise ProfileError(f"Falta el almacenamiento de {name} de la copia.") from None
+        kind = capture(["findmnt", "-nro", "FSTYPE", "--target", str(effective)]).strip()
+        require(kind in {"ext4", "xfs", "btrfs", "zfs"},
+                f"El almacenamiento de {name} no es nativo de Linux ({kind or 'sin montaje'}).")
+        filesystems[name] = kind
+    return filesystems
+
+
+def native_mysql_storage(docker, container):
+    kind = capture([*docker, "exec", container, "stat", "-f", "-c", "%T", "/var/lib/mysql"]).strip()
+    require(kind in {"ext2/ext3", "ext4", "xfs", "btrfs", "zfs"},
+            f"El volumen efectivo de MySQL no está en almacenamiento nativo ({kind or 'sin montaje'}).")
+    return kind
 
 
 def launch(config, component, port, command, cwd, log, env):
