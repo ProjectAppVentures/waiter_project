@@ -1,0 +1,246 @@
+"""Contratos del arranque y de la entrega privada desde un solo reparto."""
+import json
+import sys
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_lanzador_qa import ROOT, write_private
+
+sys.path.insert(0, str(ROOT / "scripts/calidad"))
+import lanzador_qa
+import receta_admision_qa as recipe
+import seed_perfil_qa
+from admision_qa import load_resources
+from seed_perfil_qa import ProfileError
+
+
+@pytest.fixture
+def recipe_data(tmp_path, monkeypatch):
+    root = tmp_path / ".qa-wt124-f01"
+    root.mkdir(mode=0o700)
+    (root / "owner").write_text("estabilidad", encoding="utf-8")
+    ports = {"FE": 14424, "API": 18424, "MySQL": 13424}
+    socket = "unix:///run/waiter-wt124-f01/docker.sock"
+    base = "qa-f01.waiter.localhost:14424"
+    packet = {
+        "reparto": "wt124-f01", "intento": "wt124-f01-a01", "copia": "wt124-f01", "sha": "a" * 40,
+        "estabilidad": "estabilidad", "qa": "qa-titular", "R": "2026-12-13T22:00:10Z",
+        "operational_deadline_utc": "2099-12-13T23:00:00Z",
+        "reserva": {"raiz_ext4_propuesta": str(root), "socket_privado": socket, "mysql_privado": 13424,
+                    "puertos_propuestos": ports},
+        "origenes": {"pos": f"http://wt124-f01-a.{base}", "menu": f"http://menu.{base}", "api": "http://127.0.0.1:18424"},
+        "contextos": {"mesero": {"organizacion": "wt124-f01-a"}},
+        "semilla": {"perfil": "wt124-admision", "modo": "frio", "directorio": str(root / "semilla")},
+    }
+    resources = {
+        "version": 1, "sha": packet["sha"], "motor": {"system": "wsl2", "socket": socket, "engine_id": "motor-qa"},
+        "dependencias": {"python": sys.executable}, "imagen_mysql": "mysql@sha256:" + "b" * 64,
+        "preparacion_previa": {"inicio_utc": "2026-12-13T22:00:00Z", "fin_utc": "2026-12-13T22:00:19Z",
+                               "fuente": "recibo-bundle"},
+    }
+    monkeypatch.setattr(recipe, "native_storage", lambda *args: None)
+    return root, packet, resources
+
+
+def test_preparar_solo_lee_recursos_nominados(recipe_data):
+    # Falla si basta compartir el SHA del código para sustituir el paquete autorizado.
+    root, packet, resources = recipe_data
+    path = root / "recursos.json"
+    write_private(path, resources)
+    digest = recipe.sha_file(path)
+    packet["recursos"] = {"ruta": str(path), "sha": packet["sha"], "sha256": digest}
+    assert load_resources(packet, None) == (resources, digest)
+    assert load_resources(packet, path) == (resources, digest)
+    alternate = root / "recursos-distintos.json"
+    write_private(alternate, resources)
+    with pytest.raises(ProfileError, match="ruta de recursos"):
+        load_resources(packet, alternate)
+    write_private(path, {**resources, "dependencias": {}})
+    with pytest.raises(ProfileError, match="huella del manifiesto"):
+        load_resources(packet, path)
+
+
+def test_genera_configuracion_repetible_desde_un_reparto_y_recursos(recipe_data, monkeypatch):
+    # Falla si reabrir el mismo reparto vuelve a emitir las credenciales o cambia el motor, la sede o el puerto.
+    root, packet, resources = recipe_data
+    stamps = iter(f"2026-12-13T22:01:{second:02}Z" for second in range(5))
+    monkeypatch.setattr(recipe, "now", lambda: next(stamps))
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: config)
+    monkeypatch.setattr(recipe, "qualified_dependencies", lambda *args: None)
+    monkeypatch.setattr(recipe, "docker_command", lambda config: ["docker"])
+    monkeypatch.setattr(recipe, "capture", lambda *args, **kwargs: json.dumps([resources["imagen_mysql"]]))
+    path, receipt = recipe.prepare_copy(packet, resources, "e" * 64)
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    credentials = Path(cfg["credentials_ref"])
+    protected = credentials.read_bytes()
+    _, second = recipe.prepare_copy(packet, resources, "e" * 64)
+    assert credentials.read_bytes() == protected
+    assert cfg["qualification"]["socket"] == packet["reserva"]["socket_privado"]
+    assert cfg["db"]["port"] == 13424
+    assert cfg["origins"]["organizations"]["wt124-f01-a"] == packet["origenes"]["pos"]
+    assert cfg["admission"]["intento"] == packet["intento"]
+    assert receipt == second and receipt["paquete_previo"] == resources["preparacion_previa"]
+    assert receipt["paquete_antes_de_R_ns"] == 10 * 10 ** 9
+    assert receipt["paquete_desde_R_ns"] == 9 * 10 ** 9
+    assert json.loads(protected)["db_password"] not in json.dumps(receipt)
+    with pytest.raises(ProfileError, match="otros recursos"):
+        recipe.prepare_copy(packet, resources, "f" * 64)
+    assert credentials.read_bytes() == protected
+    assert path == root / "montaje-config.json"
+
+
+@pytest.mark.parametrize(("present", "disk_version", "installed_lock_version", "accepted"), [
+    (False, "16.0.0", "16.0.0", False),
+    (True, "16.0.0", "16.0.0", False),
+    (True, "16.0.0", "16.1.3", False),
+    (False, "16.0.0", "16.1.3", False),
+    (False, "16.1.3", "16.1.3", True),
+    (True, "16.1.3", "16.1.3", True),
+], ids=("cache-antigua", "local-antigua", "lock-local-enganoso", "lock-cache-enganoso", "cache-vigente", "local-vigente"))
+def test_next_instalado_coincide_con_lock(tmp_path, monkeypatch, present, disk_version, installed_lock_version, accepted):
+    # Falla si un lock interno atestado permite arrancar con un paquete Next anterior.
+    checkout = tmp_path / "checkout"
+    frontend = checkout / "frontend"
+    frontend.mkdir(parents=True)
+    lock = frontend / "package-lock.json"
+    installed = frontend / "node_modules"
+    source = installed if present else tmp_path / "cache"
+    package = source / "next"
+    binary = package / "dist/bin/next"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\\n", encoding="utf-8")
+    binary.chmod(0o700)
+    (package / "package.json").write_text(json.dumps({"name": "next", "version": disk_version}), encoding="utf-8")
+    (source / ".bin").mkdir()
+    (source / ".bin/next").symlink_to("../next/dist/bin/next")
+    requirements = checkout / "experience/requirements.txt"
+    requirements.parent.mkdir()
+    requirements.write_text("Django==6.0", encoding="utf-8")
+    lock.write_text(json.dumps({"packages": {"node_modules/next": {
+        "version": "16.1.3", "bin": {"next": "dist/bin/next"},
+    }}}), encoding="utf-8")
+    installed_lock = source / ".package-lock.json"
+    installed_lock.write_text(json.dumps({"packages": {"node_modules/next": {"version": installed_lock_version}}}),
+                              encoding="utf-8")
+    python = Path(sys.executable)
+    controls = {"python": str(python), "qualification": {"system": "wsl2"}}
+    inputs = {"lock_node": recipe.sha_file(lock), "lock_python": recipe.sha_file(requirements),
+              "python_sha256": recipe.sha_file(python), "abi_python": sys.implementation.cache_tag,
+              "node": "v24.22.2", "node_modules": str(source), "lock_instalado": recipe.sha_file(installed_lock)}
+    capture = recipe.capture
+
+    def dependency_command(command, **kwargs):
+        if command[0] == str(python):
+            return sys.implementation.cache_tag
+        if command[0] == "node":
+            return inputs["node"]
+        return capture(command, **kwargs)
+
+    monkeypatch.setattr(recipe, "ROOT", checkout)
+    monkeypatch.setattr(recipe, "capture", dependency_command)
+    monkeypatch.setattr(recipe, "remaining", lambda _config, timeout: timeout)
+    monkeypatch.setattr(recipe, "native_storage", lambda *args: None)
+    if accepted:
+        recipe.qualified_dependencies(controls, inputs)
+        assert json.loads((installed / "next/package.json").read_text())["version"] == "16.1.3"
+        assert (installed / ".bin/next").resolve() == installed / "next/dist/bin/next"
+    else:
+        with pytest.raises(ProfileError, match="versión de Next"):
+            recipe.qualified_dependencies(controls, inputs)
+        assert installed.exists() is present
+        assert installed_lock.is_file()
+
+
+@pytest.mark.parametrize(("prepare", "with_admission", "expected"), [
+    (True, True, 240),
+    (False, True, 120),
+    (True, False, 120),
+], ids=("frio-admision", "verificacion-admision", "perfil-vigente"))
+def test_tope_de_preparacion_del_perfil(recipe_data, monkeypatch, prepare, with_admission, expected):
+    # Falla si el plazo propio de WT-124 se corta a 120 s antes de agotarse.
+    root, packet, resources = recipe_data
+    current = datetime(2026, 12, 13, 22, 0, tzinfo=timezone.utc)
+    packet["operational_deadline_utc"] = "2026-12-13T22:04:00Z"
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return current
+
+    monkeypatch.setattr(seed_perfil_qa, "datetime", Clock)
+    config = recipe.generated_config(packet, resources)
+    if not with_admission:
+        del config["admission"]
+    mount = SimpleNamespace(config=config, admission=config.get("admission"),
+                            source=root / "config.json", docker=["docker", resources["motor"]["socket"]])
+    receipt = {"config": {key: value for key, value in config.items() if key != "python"}}
+    operation = "creado" if prepare else "verificado"
+
+    def profile_command(command, *, timeout, **kwargs):
+        assert timeout == expected
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"result": operation, "manifest": receipt}))
+
+    monkeypatch.setattr(lanzador_qa.subprocess, "run", profile_command)
+    assert lanzador_qa.Mount.profile(mount, config, prepare=prepare, external=True) == receipt
+    if with_admission:
+        current = datetime(2026, 12, 13, 22, 4, tzinfo=timezone.utc)
+        with pytest.raises(ProfileError, match="ventana operativa"):
+            lanzador_qa.Mount.profile(mount, config, prepare=prepare, external=True)
+
+
+def test_rechaza_una_reserva_con_puerto_ajeno(recipe_data):
+    # Falla si el lanzador toma un puerto distinto del que autorizó el reparto.
+    _, packet, resources = recipe_data
+    packet["reserva"]["puertos_propuestos"]["API"] = 18425
+    with pytest.raises(ProfileError, match="puertos, orígenes o motor"):
+        recipe.generated_config(packet, resources)
+
+
+def test_entrega_accesos_privados_y_recibo_saneado_en_la_misma_copia(recipe_data, monkeypatch):
+    # Falla si QA recibe credenciales ajenas a su actor o falta la carta normal del QR exacto.
+    root, packet, resources = recipe_data
+    cfg = recipe.generated_config(packet, resources)
+    config_path = root / "montaje-config.json"
+    write_private(config_path, cfg)
+    write_private(Path(cfg["credentials_ref"]), {"db_password": "mysql-privado", "accounts": {"mesero": "qa-mesero"}})
+    fake = root / "retoma-accesos.json"
+    identity = {"frontend": {"boot_id": "fe"}, "api": {"boot_id": "api"}}
+    roles = ("principal", "otra_mesa", "otra_sede", "otra_organizacion")
+    entries = {key: {"qr": f"qr-{key}", "visit": f"visit-{key}", "cookie": "cookie-privada"} for key in roles}
+    write_private(fake, {"identity": identity, "expires_at": 4_000_000_000, "entries": entries})
+    technical = {"admision": {"copia": packet["copia"], "sha": packet["sha"], "intento": packet["intento"]},
+                 "entorno": {"identity": identity},
+                 "contextos": {"mesero": {"origen": packet["origenes"]["pos"]}},
+                 "escenario": {"actor": "mesero", "order": "pedido-pendiente",
+                               "tables": {key: {"organization": "wt124-f01-a", "site": "sede-uno", "table_id": i}
+                                          for i, key in enumerate(roles, start=1)}}}
+
+    @contextmanager
+    def fake_lock(*args, **kwargs):
+        yield None
+
+    class FakeMount:
+        def __init__(self, *args):
+            pass
+
+        def precondition(self):
+            return technical
+
+    monkeypatch.setattr(recipe, "load_mount_config", lambda _path: cfg)
+    monkeypatch.setattr(recipe, "locked", fake_lock)
+    monkeypatch.setattr(recipe, "Mount", FakeMount)
+    monkeypatch.setattr(recipe, "capture", lambda *args, **kwargs: json.dumps({"archivo": str(fake)}))
+    output = recipe.access_handoff(packet, config_path)
+    content = Path(output["paquete_privado"]).read_text(encoding="utf-8")
+    handoff = json.loads(content)
+    assert handoff["titular"] == packet["qa"]
+    assert handoff["mesero"]["login"] == cfg["origins"]["central"] + "/login"
+    assert handoff["comensal"]["entrada"].endswith("/t/qr-principal/carta")
+    assert handoff["comensal"]["estado"].endswith("/estado/pedido-pendiente")
+    assert set(handoff["testigos"]) == set(roles) - {"principal"}
+    assert json.loads(Path(handoff["mesero"]["referencia_privada"]).read_text(encoding="utf-8"))["password"] == "qa-mesero"
+    assert all(value not in content for value in ("mysql-privado", "qa-mesero", "cookie-privada"))
+    assert output["sha256_recibo_tecnico"] == recipe.sha_file(Path(output["recibo_tecnico"]))

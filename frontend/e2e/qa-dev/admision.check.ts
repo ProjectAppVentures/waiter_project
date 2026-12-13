@@ -56,15 +56,19 @@ async function identidad(page: Page, origin: string, health: string, expected: R
 
 // Falla si Salón y el QR divergen en SHA, actor, turno, mesa o visita, o si un contexto ajeno ve el pedido.
 test('WT-124 acredita las dos cargas de la admisión técnica y sus testigos', async ({ page, browser }, testInfo) => {
-  const { recibo, accesos, mesero } = JSON.parse(process.env.WAITER_QA_SESION_CI ?? '{}') as {
-    recibo: Recibo; accesos: string; mesero: SolicitudSesionQa
+  const { recibo, accesos, mesero, handoff } = JSON.parse(process.env.WAITER_QA_SESION_CI ?? '{}') as {
+    recibo: Recibo; accesos: string; mesero: SolicitudSesionQa; handoff: string
   }
   const acceso = leerAccesos(accesos, recibo)
+  const accesoTitular = JSON.parse(readFileSync(handoff, 'utf8')) as {
+    mesero: { salon: string }; comensal: { entrada: string; estado: string; visita: string }
+  }
   const { entorno, escenario, contextos } = recibo
 
   await prepararSesionQa(page, testInfo, mesero)
   const waiter = contextos.mesero
-  await expect(page).toHaveURL(waiter.origen + '/salon')
+  expect(accesoTitular.mesero.salon).toBe(waiter.origen + '/salon')
+  await expect(page).toHaveURL(accesoTitular.mesero.salon)
   await identidad(page, waiter.origen, '/experience/api/health/', entorno.identity)
   const prefix = '/experience/api/pos/v1/'
   const central = new URL(entorno.origins.central)
@@ -111,8 +115,10 @@ test('WT-124 acredita las dos cargas de la admisión técnica y sus testigos', a
     try {
       expect(await context.cookies()).toHaveLength(0)
       const { visit, qr, cookie } = acceso[role]
-      await context.addCookies([{ name: 'waiter_diner', value: cookie, domain: menu.hostname,
-        path: '/api/v1/', httpOnly: true, sameSite: 'Lax' }])
+      if (role !== 'principal') {
+        await context.addCookies([{ name: 'waiter_diner', value: cookie, domain: menu.hostname,
+          path: '/api/v1/', httpOnly: true, sameSite: 'Lax' }])
+      }
       const tab = await context.newPage()
       const table = escenario.tables[role]
       const route = '/' + [table.organization, table.site, 't', qr].map(encodeURIComponent).join('/')
@@ -121,6 +127,15 @@ test('WT-124 acredita las dos cargas de la admisión técnica y sus testigos', a
       expect((await metadata?.json()).contexto).toMatchObject({
         restaurante: { slug: table.organization }, sede: { slug: table.site }, mesa: { numero: table.number },
       })
+      if (role === 'principal') {
+        const opened = tab.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/sesiones/'
+          && response.request().method() === 'POST')
+        expect(accesoTitular.comensal.entrada === menu.origin + route + '/carta', 'Carta del QR asignado').toBe(true)
+        await tab.goto(accesoTitular.comensal.entrada)
+        const session = await opened
+        expect(session.status()).toBe(201)
+        expect(await session.json()).toMatchObject({ sesion: { id: visit, mesa: table.number } })
+      }
       expect((await leer(tab, '/api/v1/sesiones/' + visit + '/carrito/')).status).toBe(200)
       const result = await leer(tab, '/api/v1/pedidos/' + escenario.order + '/')
       if (role !== 'principal') {
@@ -134,7 +149,9 @@ test('WT-124 acredita las dos cargas de la admisión técnica y sus testigos', a
       expect(result).toMatchObject({
         status: 200, data: { id: posOrder.data.order.uuid, sesion: visit, estado: 'pendiente_pago' },
       })
-      await tab.goto(menu.origin + route + '/estado/' + escenario.order)
+      expect(accesoTitular.comensal.visita).toBe(visit)
+      expect(accesoTitular.comensal.estado === menu.origin + route + '/estado/' + escenario.order, 'Estado del pedido de la visita').toBe(true)
+      await tab.goto(accesoTitular.comensal.estado)
       await expect(tab.getByRole('heading', { name: 'Sigue tu pedido', exact: true })).toBeVisible()
       await expect(tab.getByText('Pendiente de pago', { exact: true })).toBeVisible()
       await identidad(tab, menu.origin, '/api/health/', entorno.identity)

@@ -40,6 +40,7 @@ from seed_perfil_qa import (
     capture,
     docker_command,
     inspect_mysql,
+    mysql_client_environment,
     mysql_container,
     private_json,
     publish,
@@ -304,9 +305,10 @@ class Mount:
     def profile(self, config, *, prepare=False, register=False, external=False):
         path = self.source if external else self.data_config(config, register=register)
         command = "prepare" if prepare else "verify"
+        limit = None if prepare and self.admission else 120
         execution = subprocess.run(
             [config["python"], str(ROOT / "scripts/calidad/seed_perfil_qa.py"), command, "--config", str(path)],
-            cwd=ROOT, capture_output=True, text=True, timeout=remaining(self.config, 120),
+            cwd=ROOT, capture_output=True, text=True, timeout=remaining(self.config, limit),
             env={**os.environ, "DOCKER_HOST": self.docker[-1]},
         )
         if execution.returncode:
@@ -324,7 +326,7 @@ class Mount:
         db = config["db"]
         system = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TZ") if key in os.environ}
         api_env = {
-            **system, "DJANGO_SETTINGS_MODULE": "experience_project.settings", "DJANGO_ENV": "development",
+            **system, **mysql_client_environment(config), "DJANGO_SETTINGS_MODULE": "experience_project.settings", "DJANGO_ENV": "development",
             "DJANGO_DEBUG": "false", "PYTHON_DOTENV_DISABLED": "1", "WAITER_QA_STATE_DIR": str(self.directory),
             "WAITER_QA_MOUNT_CONFIG": str(self.source), "DOCKER_HOST": self.docker[-1],
             "DJANGO_DB_ENGINE": "django.db.backends.mysql", "DJANGO_DB_NAME": db["name"],
@@ -524,6 +526,7 @@ class Mount:
             "admision": {"reparto": self.admission["reparto"], "intento": self.admission["intento"],
                          "copia": self.config["mount_id"], "sha": self.config["sha"]},
             "emisor": self.config["owner"], "entorno": qualification, "puertos": self.ports,
+            "cliente_mysql": data.get("mysql_client"),
             "semilla": {"huella": data["seed_sha256"], "modo": self.admission["seed"]["mode"],
                         "origen": data["seed"]["copy"], "esquema": data["schema_version"]},
             "I": self.receipt["admission_started_utc"], "F": verified["finished_at"], "entrega_utc": now(),

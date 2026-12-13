@@ -73,6 +73,29 @@ def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=Fa
     return (data, digest) if with_digest else data
 
 
+def mysql_client_environment(config):
+    client = config.get("mysql_client")
+    if client is None:
+        return {}
+    require(isinstance(client, dict) and set(client) == {"plugin", "sha256"}
+            and isinstance(client["plugin"], str) and matches(client["sha256"], r"[a-f0-9]{64}", 64),
+            "Falta la acreditación del complemento MySQL de la copia.")
+    path = private_path(client["plugin"])
+    require(path.name == "caching_sha2_password.so" and Path(config["state_dir"]) in path.parents,
+            "El complemento de autenticación debe pertenecer al estado privado de la copia.")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise ProfileError("El complemento MySQL acreditado está ausente.") from None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022,
+                "El complemento MySQL debe ser un archivo regular protegido.")
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == client["sha256"],
+                "La huella del complemento MySQL cambió.")
+    return {"MARIADB_PLUGIN_DIR": str(path.parent)}
+
+
 def capture(command, *, env=None, timeout=15):
     try:
         return subprocess.run(command, check=True, capture_output=True, text=True, env=env, timeout=timeout).stdout
@@ -200,6 +223,11 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
                     "El reúso requiere la huella de una semilla privada de otra copia.")
         deadline_utc(admission["operational_deadline_utc"])
         keys += ("admission",)
+    if "mysql_client" in raw:
+        require(raw["profile"] == ADMISSION_PROFILE and raw["mysql_client"] is not None,
+                "El cliente MySQL cualificado se admite en la copia sintética de WT-124.")
+        mysql_client_environment(raw)
+        keys += ("mysql_client",)
     return {key: raw[key] for key in keys}
 
 
@@ -219,7 +247,7 @@ def remaining(config, maximum):
         return maximum
     left = (deadline_utc(admission["operational_deadline_utc"]) - datetime.now(timezone.utc)).total_seconds()
     require(left > 0, "Se agotó la ventana operativa del intento; revisa la devolución propia.")
-    return min(left, maximum)
+    return left if maximum is None else min(left, maximum)
 
 
 @contextmanager
@@ -299,9 +327,11 @@ def inspect_mysql(config):
 
 def configure_django(config, db_password, *, database=SOURCE_DB):
     db = config["db"]
+    client = mysql_client_environment(config)
     # El comando sólo importa Django después de fijar un entorno propio. No hereda proveedores ni archivos .env.
     os.environ.clear()
     os.environ.update({
+        **client,
         "DJANGO_SETTINGS_MODULE": "experience_project.settings",
         "DJANGO_ENV": "development",
         "DJANGO_DEBUG": "false",
@@ -435,6 +465,8 @@ def main():
     except (Exception, SystemExit) as exc:
         # Las excepciones del driver o del entorno pueden incluir material de acceso.
         error = exc.__class__.__name__
+        if error in {"OperationalError", "InterfaceError"} and exc.args and type(exc.args[0]) is int:
+            error += f" MySQL {exc.args[0]}"
         print(f"Perfil QA: falló {args.command} ({error}). Revisa la base y el estado privado del montaje.",
               file=sys.stderr)
         return 1

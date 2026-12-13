@@ -319,3 +319,22 @@ def test_l_toma_la_hora_final_si_el_cotejo_cruza_los_300_segundos(tmp_path, admi
 
     clock["now"] = "2026-12-13T20:06:00Z"
     assert admision_qa.certify(path, packet, technical, browser, refs, technical) == first
+
+
+def test_cliente_mysql_usa_solo_el_complemento_verificado_de_la_copia(tmp_path):
+    # Falla si se acepta un complemento ajeno o si el complemento cambia después de la cualificación.
+    from seed_perfil_qa import mysql_client_environment
+
+    state = tmp_path / "copia"
+    state.mkdir(mode=0o700)
+    plugin = state / "caching_sha2_password.so"
+    plugin.write_bytes(b"complemento ficticio")
+    config = {"state_dir": str(state),
+              "mysql_client": {"plugin": str(plugin), "sha256": hashlib.sha256(plugin.read_bytes()).hexdigest()}}
+    assert mysql_client_environment(config) == {"MARIADB_PLUGIN_DIR": str(state)}
+    with pytest.raises(ProfileError, match="estado privado"):
+        mysql_client_environment({**config, "state_dir": str(tmp_path / "otra")})
+    plugin.write_bytes(b"complemento modificado")
+    with pytest.raises(ProfileError, match="huella"):
+        mysql_client_environment(config)
+    assert mysql_client_environment({"state_dir": str(state)}) == {}

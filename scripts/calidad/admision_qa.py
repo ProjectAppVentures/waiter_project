@@ -241,14 +241,30 @@ def load_packet(path):
     return packet
 
 
+def load_resources(packet, requested):
+    reference = packet.get("recursos")
+    require(isinstance(reference, dict) and reference.get("ruta") and reference.get("sha") == packet["sha"]
+            and matches(reference.get("sha256"), r"[a-f0-9]{64}", 64),
+            "El reparto debe nominar la ruta, huella y SHA de los recursos.")
+    nominated = private_path(reference["ruta"])
+    if requested is not None:
+        require(private_path(requested.absolute()) == nominated, "La ruta de recursos difiere de la nominada.")
+    return private_json(nominated, expected_sha256=reference["sha256"], with_digest=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("anotar", "certificar"):
+    for action in ("anotar", "certificar", "preparar-copia", "entregar-accesos"):
         sub = commands.add_parser(action)
         sub.add_argument("--reparto", required=True, type=Path)
-        sub.add_argument("--registro", required=True, type=Path)
-        if action == "anotar":
+        if action != "entregar-accesos":
+            sub.add_argument("--registro", required=True, type=Path)
+        if action == "preparar-copia":
+            sub.add_argument("--recursos", type=Path)
+        elif action == "entregar-accesos":
+            sub.add_argument("--config", required=True, type=Path)
+        elif action == "anotar":
             sub.add_argument("--evento", choices=EVENTOS, required=True)
             sub.add_argument("--utc", required=True)
             sub.add_argument("--fuente", required=True)
@@ -259,8 +275,23 @@ def main():
     args = parser.parse_args()
     try:
         packet = load_packet(args.reparto.absolute())
-        log = private_path(args.registro.absolute())
-        if args.action == "anotar":
+        log = private_path(args.registro.absolute()) if args.action != "entregar-accesos" else None
+        if args.action == "preparar-copia":
+            from receta_admision_qa import prepare_copy
+
+            record_event(log, packet, "I", now(), "preparar-copia: comprobación de los recursos reservados")
+            resources, digest = load_resources(packet, args.recursos)
+            config_path, preparation = prepare_copy(packet, resources, digest)
+            config = load_mount_config(config_path)
+            with locked(Path(config["state_dir"]), write=True) as fd:
+                mount = Mount(config, fd, config_path)
+                result = {"preparacion": preparation, "config": str(config_path),
+                          "resultado": mount.execute("up", True), "fases": mount.timings}
+        elif args.action == "entregar-accesos":
+            from receta_admision_qa import access_handoff
+
+            result = access_handoff(packet, private_path(args.config.absolute()))
+        elif args.action == "anotar":
             result = record_event(log, packet, args.evento, args.utc, args.fuente)
         else:
             require(packet.get("reloj_comparable") is True,

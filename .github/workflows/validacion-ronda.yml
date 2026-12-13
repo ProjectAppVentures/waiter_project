@@ -149,7 +149,7 @@ jobs:
       - name: WT-124 · Semilla MySQL, admisión y primera carga técnica
         id: admision
         run: |
-          python -m pytest -q -p no:django scripts/calidad/tests/test_admision_qa.py scripts/calidad/tests/test_semilla_admision_qa.py --junitxml=test-results/wt-124.xml
+          python -m pytest -q -p no:django scripts/calidad/tests/test_admision_qa.py scripts/calidad/tests/test_receta_admision_qa.py scripts/calidad/tests/test_semilla_admision_qa.py --junitxml=test-results/wt-124.xml
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && (steps.admision.outcome == 'success' || steps.admision.outcome == 'failure') }}
         with:
@@ -157,6 +157,7 @@ jobs:
           path: |
             test-results/wt-124.xml
             test-results/wt-124-admision.json
+            test-results/wt-124-migraciones.log
           if-no-files-found: error
 
   pos:

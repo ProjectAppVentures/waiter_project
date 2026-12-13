@@ -353,3 +353,68 @@ un intento con destino propio y modo frío. Ante importación parcial, usa
 
 Las pruebas de `montaje-qa` conservan `wt-124.xml` y el recibo técnico de
 frío, reuso y recuperación en `wt-124-admision.json`.
+
+### Arranque desde el reparto y acceso titular
+
+Estabilidad cualifica una vez por versión el motor privado, la imagen
+`mysql:8.4` por digest, Node y las dependencias de frontend por sus locks.
+Para Python reúne el intérprete por huella y ABI, el lock de requisitos, la
+biblioteca cliente y, cuando se usa MariaDB Connector/C extraído, el
+complemento de autenticación por huella. Comprueba importaciones y registra
+el inicio, fin y fuente de la preparación. El recibo cuantifica lo invertido
+antes de R y el tramo de preparación que transcurra a partir de R. Si la
+primera acción del intento antecede al comando de arranque, registra su
+I real con `admision anotar`.
+
+En el espacio privado del motor, guarda el recibo `RECURSOS` en un archivo
+0600. Sus campos son:
+
+| CAMPO | DATOS |
+| --- | --- |
+| `version`, `sha` | Versión de recibo 1 y SHA completo del reparto. |
+| `motor`, `imagen_mysql` | Sistema, socket e ID del motor. Digest `mysql@sha256:…` de la imagen ya cargada. |
+| `dependencias` | `python`, `python_sha256`, `abi_python`, `lock_python`, `node`, `lock_node`, `node_modules` y `lock_instalado` del paquete npm. Las huellas de Python y Node corresponden a `requirements.txt` y `package-lock.json`. `lock_instalado` corresponde a `node_modules/.package-lock.json`. Si aplica, incluir `mysql_plugin` con `ruta` y `sha256`. |
+| `preparacion_previa` | `inicio_utc`, `fin_utc` y `fuente` del paquete cualificado. |
+
+El reparto aporta la raíz ext4 propuesta, el propietario, socket y puertos
+reservados, orígenes, plazo y semilla. `recursos.ruta` indica la ruta absoluta
+en WSL y `recursos.sha256` y `recursos.sha` fijan su huella y el candidato.
+Estabilidad reserva el directorio privado con `owner` y ubica el checkout
+limpio en ext4. Al iniciar la copia,
+ejecuta un solo comando para registrar I, validar los recursos, publicar
+configuración y accesos propios y correr el arranque normal:
+
+```sh
+scripts/dev.sh qa admision preparar-copia --reparto REPARTO --registro REGISTRO
+```
+
+El comando coteja los datos del reparto y la imagen del motor efectivo.
+En la caché de origen y en la instalación local coteja la versión que
+declara el paquete Next en disco, el ejecutable y el lock con el
+`package-lock.json` del checkout. Si hace falta materializar dependencias,
+verifica también la copia antes de instalarla. Copia y verifica el
+complemento del cliente en la copia. El perfil de
+datos conserva esa ruta explícita al fijar su entorno. La conexión de
+Django acredita MySQL, esquema y permisos antes de F. Se guardan los
+tiempos del preparado y de las fases del lanzador. En frío se crean
+volumen, esquema, semilla, actores, turno, QR y pedido de la copia. El
+archivo privado `migraciones-qa.log` conserva el avance y la duración de
+cada migración. La preparación del perfil de WT-124 usa el plazo operativo
+del reparto. El objetivo de 300 s se clasifica con el R y la L efectivos.
+En reutilización se restaura la semilla cualificada a su propio destino.
+
+Para preparar el acceso del navegador titular desde la copia viva:
+
+```sh
+scripts/dev.sh qa admision entregar-accesos --reparto REPARTO --config CONFIG
+```
+
+Estabilidad comparte sólo por referencia privada `qa-navegador.json`. QA
+usa el login del Salón con la referencia de acceso del mesero de su copia.
+En otra pestaña abre primero `comensal.entrada` en Carta. La aplicación abre
+la visita del QR por su flujo normal y la mesa principal ya tiene un
+pedido. A continuación carga `comensal.estado` en la misma pestaña y coteja
+el UID con POS. Los QR de testigo se contrastan por lectura con sus visitas
+preparadas. Estabilidad recibe `qa-recibo-tecnico.json` con su huella y el
+recibo del propio QA antes de certificar L. Ambos comandos conservan el
+reparto efectivo y sus hitos.

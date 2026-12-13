@@ -3,9 +3,11 @@ import hashlib
 import os
 import shutil
 import subprocess
+from io import StringIO
 from pathlib import Path
 
 from perfil_caja_cerrada import create, validate_passwords
+from recursos_qa import now
 from restaurar_qa import compatible_schema, import_dump, inventory, mysql_version, verified_dump, verify_writer
 from seed_perfil_qa import (
     ADMISSION_PROFILE, MANIFEST, ROOT, configure_django, docker_command, inspect_mysql,
@@ -144,6 +146,17 @@ def create_scenario(config, passwords):
                 "tables": {role: table.pk for role, table in tables.items()}}
 
 
+def migrate_cold(config):
+    from django.core.management import call_command
+
+    trace = Path(config["state_dir"]) / "migraciones-qa.log"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with os.fdopen(os.open(trace, flags, 0o600), "w", buffering=1, encoding="utf-8") as output:
+        output.write(f"{now()} inicio de migraciones\n")
+        call_command("migrate", interactive=False, verbosity=2, no_color=True, stdout=output, stderr=StringIO())
+        output.write(f"{now()} fin de migraciones\n")
+
+
 def run_profile(config, command, saved, fd):
     path = Path(config["state_dir"]) / MANIFEST
     if saved is not None:
@@ -166,6 +179,7 @@ def run_profile(config, command, saved, fd):
         remaining(config, 90)
     configure_django(config, password, database=name)
     from django.db import connection
+    from MySQLdb import get_client_info
 
     identity["server_uuid"] = mysql_identity(connection, name)
     engine = server_profile(connection)
@@ -187,12 +201,9 @@ def run_profile(config, command, saved, fd):
             clean_template()
         else:
             require(not seed_root(config).exists(), "Ya existe una preparación de semilla en el estado de esta copia.")
-            from django.core.management import call_command
-            from io import StringIO
-
             publish(path, {"state": "preparando", "config": config}, fd)
             remaining(config, 90)
-            call_command("migrate", interactive=False, verbosity=0, stdout=StringIO(), stderr=StringIO())
+            migrate_cold(config)
             clean_template()
             manifest, manifest_sha = write_seed(config, docker, password, schema_identity(connection), engine)
         remaining(config, 90)
@@ -210,6 +221,8 @@ def run_profile(config, command, saved, fd):
     receipt = {"version": 1, "state": "listo", "config": config, "scenario": scenario, "seed": manifest,
                "seed_sha256": manifest_sha, "schema_version": schema, "database": identity,
                "inventory": data, "engine": engine}
+    if config.get("mysql_client"):
+        receipt["mysql_client"] = {"version": get_client_info(), "plugin_sha256": config["mysql_client"]["sha256"]}
     if saved is not None:
         require(receipt == saved, "Cambió la base, el estado inicial o el aislamiento de la admisión.")
         return ("reutilizado" if command == "prepare" else "verificado"), saved
