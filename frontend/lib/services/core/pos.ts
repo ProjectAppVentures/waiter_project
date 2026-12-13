@@ -16,7 +16,7 @@ export interface LoginResult { account: CoreAccount; attendance_id: string | nul
   // Plan Y4: presente solo en una sesión de soporte de ProjectApp.
   support?: { until: string; agent: string } | null }
 export interface CorePerson extends CoreAccount { status: 'active' | 'pending' }
-export interface CoreNotification { id: string; kind: 'kitchen' | 'inventory' | 'system' | 'access' | 'cash'; title: string; body: string; restaurant_id: string | null; read: boolean; action: string | null; action_done: boolean; created_at: string }
+export interface CoreNotification { id: string; kind: 'kitchen' | 'inventory' | 'system' | 'access' | 'cash'; title: string; body: string; restaurant_id: string | null; order_id?: number | null; read: boolean; action: string | null; action_done: boolean; created_at: string }
 
 export const getOrg = () => coreFetch<{ organization: PublicOrganization }>('org').then((r) => r.organization)
 export const login = (login: string, password: string, restaurantId?: string) => coreFetch<LoginResult>('auth/login', { method: 'POST', body: { login, password, restaurant_id: restaurantId } })

@@ -12,7 +12,7 @@ export function stepsFor(type: OrderType): WizardStep[] {
   return type === 'dineIn' ? ['customer', 'table', 'menu', 'summary'] : ['customer', 'menu', 'summary', 'payment']
 }
 
-export interface CustomerInfo { type: OrderType; people: number; babyChair: boolean; name: string; address: string; phone: string }
+export interface CustomerInfo { type: OrderType; people: number; babyChair: boolean; name: string; address: string; phone: string; customerId?: number }
 export const DEFAULT_INFO: CustomerInfo = { type: 'dineIn', people: 2, babyChair: false, name: '', address: '', phone: '' }
 
 export function customerInfoValid(info: CustomerInfo): boolean {
@@ -87,13 +87,15 @@ export function orderNote(info: CustomerInfo, labels: { babyChair: string; deliv
 }
 
 export interface KitOrderPayload {
-  uuid: string; type: OrderType; tableId: number | null; name: string; people: number; note: string
+  uuid: string; type: OrderType; tableId: number | null; name: string; people: number; note: string; customerId?: number
 }
 
 
 export function toKitPayload(args: { uuid: string; tableId: number | null; info: CustomerInfo; note: string }): KitOrderPayload {
   return { uuid: args.uuid, type: args.info.type, tableId: args.info.type === 'dineIn' ? args.tableId : null,
-    name: args.info.name.trim(), people: args.info.people, note: args.note }
+    name: args.info.name.trim(), people: args.info.people, note: args.note,
+    ...(args.info.customerId === undefined ? {} : { customerId: args.info.customerId }),
+  }
 }
 
 export function displayReference(type: OrderType, trackingNumber: string | number): string {

@@ -263,6 +263,47 @@ def test_kitchen_line_and_course_workflow(setup):
     assert call(s["client"], "get", f"kitchen/tickets?restaurant_id={s['r1'].pk}")["tickets"] == []
 
 
+def test_service_lists_the_prepaid_menu_order_until_its_lines_are_served(setup):
+    # Falla si Mesas pierde el prepago listo, duplica la orden o cambia su pago al servir.
+    s = setup
+    open_shift(s)
+    open_shift(s, restaurant=s["r2"])
+    restaurant = s["r1"]
+    table = Table.objects.create(floor=restaurant.floors.get(), number=45, seats=4)
+    waiter = pos_client(account(s["org"], "waiter", "mesero-servicio", restaurants=[restaurant]))
+    prepaid = order(s, service="dine_in", table_id=table.pk, fire=True,
+                    lines=[line(s, note=f"Plato {number}") for number in range(3)])
+    pay(s, payment(s, prepaid))
+    Order.objects.filter(pk=prepaid["id"]).update(origin="diner", channel="menu")
+    draft = order(s, service="dine_in", table_id=table.pk)
+    service_url = f"orders?restaurant_id={restaurant.pk}&state=service"
+    other_site = f"orders?restaurant_id={s['r2'].pk}&state=service"
+    assert call(waiter, "get", other_site, status=404)
+    assert [item["id"] for item in call(waiter, "get", service_url)["orders"]] == [draft["id"]]
+
+    course = prepaid["courses"][0]["id"]
+    ids = [item["id"] for item in prepaid["lines"]]
+    call(s["client"], "post", f"courses/{course}/start")
+    call(s["client"], "post", "lines/ready", {"line_ids": ids})
+    serving = call(waiter, "get", service_url)["orders"]
+    assert sorted(item["id"] for item in serving) == sorted([prepaid["id"], draft["id"]])
+    open_url = f"orders?restaurant_id={restaurant.pk}&state=open"
+    assert [item["id"] for item in call(waiter, "get", open_url)["orders"]] == [draft["id"]]
+
+    call(waiter, "post", "lines/serve", {"line_ids": ids[:1]})
+    assert prepaid["id"] in [item["id"] for item in call(waiter, "get", service_url)["orders"]]
+    call(waiter, "post", "lines/serve", {"line_ids": ids[1:]})
+    assert [item["id"] for item in call(waiter, "get", service_url)["orders"]] == [draft["id"]]
+    row = Order.objects.get(pk=prepaid["id"])
+    served = dict(row.lines.values_list("pk", "served_at"))
+    assert set(served) == set(ids) and all(served.values())
+    call(waiter, "post", "lines/serve", {"line_ids": ids})
+    assert served == dict(row.lines.values_list("pk", "served_at"))
+    assert row.state == "paid" and row.courses.count() == 1
+    assert Payment.objects.filter(order=row, amount=row.total).count() == 1
+    assert Payment.objects.filter(order=row).count() == 1
+
+
 def test_ready_course_and_cancel_empty(setup):
     # Falla si «listo todo» no arranca el curso o cancelar la última línea deja un borrador vacío.
     s = setup

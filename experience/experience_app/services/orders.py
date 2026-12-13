@@ -197,5 +197,7 @@ def status_view(order: Order, *, remote_status=None) -> dict:
             return {**base, 'estado': STATUS_BY_KITCHEN[status.kitchen]}
     if status.state in PAID_STATES:
         close_paid(session)  # la siguiente sesión de la mesa empieza limpia
+        if order.requires_payment and session.table_token and status.kitchen == 'served':
+            base['entregado'] = True
         return {**base, 'estado': 'pagado'}
     return {**base, 'estado': STATUS_BY_KITCHEN[status.kitchen]}

@@ -1,11 +1,11 @@
 'use client'
 
 import { emergencyKitOrder, useEmergencyOrders } from '@/lib/offline/emergency'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { orderStatus, progressPercent, type KitOrder, type KitStatus } from '@/lib/domain/orderState'
 import { openOrderFromKit, type OpenOrder } from '@/lib/services/orders'
-import { listKitOrders } from '@/lib/services/ordersKit'
+import { listKitOrders, type OrderListMode } from '@/lib/services/ordersKit'
 import { listTableCalls, type TableCall } from '@/lib/services/tables'
 import { useAuthStore } from '@/lib/stores/authStore'
 import { useCatalogStore } from '@/lib/stores/catalogStore'
@@ -18,36 +18,52 @@ import { useOrderStore } from '@/lib/stores/orderStore'
 const POLL_MS = 10_000
 const POLL_WITH_BUS_MS = 60_000
 
-let last: { sessionId: number; orders: KitOrder[] } | null = null
+type Snapshot = { scope: string; orders: KitOrder[] }
+const lastByMode: Partial<Record<OrderListMode, Snapshot>> = {}
+const EMPTY_ORDERS: KitOrder[] = []
 
-export function useKitOrders() {
+export function useKitOrders(mode: OrderListMode = 'open') {
   const session = useAuthStore((s) => s.session)
   const catalog = useCatalogStore((s) => s.catalog)
   const flags = useOrderStore((s) => s.flags)
   const calls = useOrderStore((s) => s.calls)
   const adoptOpenOrders = useOrderStore((s) => s.adoptOpenOrders)
-  const cached = session && last?.sessionId === session.id ? last.orders : null
-  const [orders, setOrders] = useState<KitOrder[]>(cached ?? [])
-  const [loaded, setLoaded] = useState(cached !== null)
+  const scope = session ? [session.configId, session.id, mode].join('|') : null
+  const cached = lastByMode[mode]?.scope === scope ? lastByMode[mode] : undefined
+  const [snapshot, setSnapshot] = useState<Snapshot | undefined>(cached)
+  const [loadedScope, setLoadedScope] = useState(cached?.scope ?? null)
+  const activeScope = useRef(scope)
+  const sequence = useRef(0)
+  useEffect(() => {
+    activeScope.current = scope
+    return () => { activeScope.current = null; sequence.current++ }
+  }, [scope])
+  const orders = (snapshot?.scope === scope ? snapshot : cached)?.orders ?? EMPTY_ORDERS
+  const loaded = scope !== null && (loadedScope === scope || cached !== undefined)
   const tableNumberOf = useCallback((id: number) => catalog?.tables.find((t) => t.id === id)?.number ?? null, [catalog])
 
   // Sin la carta cargada no se sabe el número de las mesas: pedir ahora dejaría las tarjetas sin su chip azul
   // hasta el siguiente sondeo. Al llegar la carta, `refresh` cambia y el efecto vuelve a pedir enseguida.
   const refresh = useCallback(async () => {
-    if (!session || !catalog) return
+    if (!session || !catalog || scope === null || activeScope.current !== scope) return
+    const request = ++sequence.current
+    const current = () => activeScope.current === scope && request === sequence.current
     try {
-      // Una sola lectura de los pedidos abiertos: la lista del salón se deriva de aquí. Antes se leían dos veces por
-      // caminos distintos (listKitOrders y refreshOpenOrders): pedidos y cursos repetidos en cada sondeo.
-      const [list, calls] = await Promise.all([listKitOrders(session.id, tableNumberOf), listTableCalls().catch(() => [] as TableCall[])])
-      last = { sessionId: session.id, orders: list }
-      setOrders(list)
+      const [list, calls] = await Promise.all([
+        listKitOrders(session.id, tableNumberOf, mode, session.configId),
+        listTableCalls().catch(() => [] as TableCall[]),
+      ])
+      if (!current()) return
+      const result = { scope, orders: list }
+      lastByMode[mode] = result
+      setSnapshot(result)
       adoptOpenOrders(list.map(openOrderFromKit).filter((o): o is OpenOrder => o !== null), calls)
     } catch (e) {
-      console.warn('No se pudieron refrescar los pedidos; se muestra lo último conocido.', e)
+      if (current()) console.warn('No se pudieron refrescar los pedidos; se muestra lo último conocido.', e)
     } finally {
-      setLoaded(true)
+      if (current()) setLoadedScope(scope)
     }
-  }, [session, catalog, tableNumberOf, adoptOpenOrders])
+  }, [session, catalog, scope, mode, tableNumberOf, adoptOpenOrders])
 
   const busUp = useBusStore((s) => s.up)
   useEffect(() => {

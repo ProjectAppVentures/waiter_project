@@ -16,6 +16,7 @@ export async function kitOrderInput(payload: KitOrderPayload, lines: CartLine[])
   return {
     restaurant_id: currentRestaurantId() ?? 0, uuid: payload.uuid, service, table_id: payload.tableId || null, guests: payload.people,
     customer_name: payload.name, note: payload.note, fire: false,
+    ...(payload.customerId === undefined ? {} : { customer_id: payload.customerId }),
     lines: await withComboChildren(lines.map((l) => ({
       uuid: l.uuid, product_id: l.productId, qty: l.qty, note: l.note,
       options: l.options.filter((o) => o.kind === 'attribute').map((o) => ({ group: 'attribute', name: o.name, price_extra: o.priceExtra })),

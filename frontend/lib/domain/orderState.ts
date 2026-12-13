@@ -30,6 +30,14 @@ export interface KitOrder {
   paid?: number
 }
 
+// La cuenta de Historial conserva los importes y pagos del pedido pagado.
+export interface HistoryOrder extends KitOrder {
+  subtotal: number
+  tip: number
+  change: number
+  payments: { id: number; method: string; amount: number; reference: string }[]
+}
+
 const PREFIX: Record<OrderType, string> = { dine_in: 'DI', takeout: 'TA', delivery: 'DE' }
 const PAID = new Set(['paid', 'done', 'invoiced'])
 const STATUS_ORDER: KitStatus[] = ['pending_send', 'in_progress', 'ready', 'served', 'waiting_payment', 'completed']

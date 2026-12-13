@@ -14,7 +14,14 @@ export async function peekNotification(uid: number | null = null): Promise<{ id:
 
 export async function listNotifications(uid: number | null = null): Promise<Notification[]> {
   void uid
-  return (await core.listNotifications(LIMIT)).map((n) => ({ id: Number(n.id), kind: n.kind, title: n.title, body: n.body, resModel: null, resId: null, action: n.action, actionDone: n.action_done, read: n.read, at: n.created_at }))
+  return (await core.listNotifications(LIMIT)).map((n) => {
+    const orderId = n.kind === 'kitchen' && n.action === 'serve' ? n.order_id ?? null : null
+    return {
+      id: Number(n.id), kind: n.kind, title: n.title, body: n.body,
+      resModel: orderId === null ? null : 'pos.order', resId: orderId,
+      action: n.action, actionDone: n.action_done, read: n.read, at: n.created_at,
+    }
+  })
 }
 
 export const markAllRead = (): Promise<number> => (core.readAllNotifications().then(() => 0))

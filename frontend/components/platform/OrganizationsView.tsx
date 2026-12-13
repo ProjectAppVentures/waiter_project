@@ -77,7 +77,10 @@ export function OrganizationsView() {
                   <Button size="compact" onClick={() => router.push(`/platform/clientes/${o.slug}`)}>Ver</Button>
                   <RowMenu label={`Más acciones de ${o.name}`} items={[
                     { label: 'Abrir su Waiter', onSelect: () => window.open(orgUrl(o.slug), '_blank') },
-                    { label: o.owner?.status === 'pending' ? 'Reenviar invitación al dueño' : 'Restablecer contraseña del dueño', onSelect: () => void act(() => resendOwnerInvite(o.slug), `Correo enviado a ${o.owner?.email ?? 'el dueño'}.`) },
+                    ...(o.owner ? [{
+                      label: o.owner.status === 'pending' ? 'Reenviar invitación al dueño' : 'Restablecer contraseña del dueño',
+                      onSelect: () => void act(() => resendOwnerInvite(o.slug), `Correo enviado a ${o.owner?.email ?? 'el dueño'}.`),
+                    }] : []),
                     ...(o.status === 'suspended' ? [{ label: 'Reactivar', onSelect: () => void act(() => reactivateOrganization(o.slug), `${o.name} vuelve a estar activa.`) }] : []),
                   ]} />
                 </div></td>

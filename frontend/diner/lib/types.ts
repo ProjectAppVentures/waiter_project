@@ -109,7 +109,7 @@ export interface DeliveryQuote {
 export interface SavedAddress { id: number; etiqueta: string; direccion: string; indicaciones: string; lat: number; lng: number }
 export type OrderState = 'pendiente_pago' | 'enviado' | 'en_cocina' | 'listo' | 'servido' | 'pagado' | 'fallido'
 export interface OrderStatus { recompensas?: DinerRewards; lineas?: AccountOrderLine[];
-  descuento?: Pick<Discount, 'porcentaje' | 'monto' | 'aplicado'>; id: string; sesion: string; estado: OrderState; total: number; impuestos: number; intentos: number; detalle?: string }
+  descuento?: Pick<Discount, 'porcentaje' | 'monto' | 'aplicado'>; id: string; sesion: string; estado: OrderState; total: number; impuestos: number; intentos: number; detalle?: string; entregado?: boolean }
 export interface Bill { ok: boolean; total: number; mio: number; porComensal: { comensal: string; total: number }[]; partes: number; porParte: number; descuento?: Discount }
 
 // ---- Cuenta del comensal (maquetada con datos reales; contrato 3) ---------------------------------------------

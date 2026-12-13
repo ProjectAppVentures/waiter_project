@@ -74,7 +74,7 @@ export function NotificationPopover({ open, onClose }: { open: boolean; onClose:
                 <p className="text-[16px] font-semibold text-ink">{t(`kind.${n.kind}`)} {n.title}</p>
                 <p className="text-[15px] text-soft leading-relaxed">{n.body}</p>
                 {n.action === 'serve' && (
-                  <Link href="/dashboard" onClick={onClose} className="mt-1 self-start h-9 px-3 rounded-md bg-primary text-primary-ink text-[14px] font-semibold inline-flex items-center gap-1.5">
+                  <Link href={n.resModel === 'pos.order' && n.resId ? '/salon?pedido=' + n.resId : '/salon'} onClick={onClose} className="mt-1 self-start h-9 px-3 rounded-md bg-primary text-primary-ink text-[14px] font-semibold inline-flex items-center gap-1.5">
                     <Icon name="check" size={16} />{t('kitchenReady.deliver')}
                   </Link>
                 )}

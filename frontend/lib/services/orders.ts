@@ -54,12 +54,16 @@ export async function listOpenOrders(sessionId: number): Promise<OpenOrder[]> {
 // `listOpenOrders`: solo pedidos en mesa, y la fase de cocina sale de los cursos ya enviados (los que no se han
 // disparado no cuentan, como en `listCourseSummaries`).
 export function openOrderFromKit(o: KitOrder): OpenOrder | null {
-  if (o.tableId === null || o.state !== 'draft') return null
+  return o.state === 'draft' ? serviceOrderFromKit(o) : null
+}
+
+export function serviceOrderFromKit(o: KitOrder): OpenOrder | null {
+  if (o.tableId === null || (o.state !== 'draft' && o.state !== 'paid')) return null
   const fired = o.courses.filter((c) => c.fired).map((c) => ({ orderId: o.id, firedAt: '', readyAt: c.readyAt, servedAt: c.servedAt }))
   return {
-    id: o.id, tableId: o.tableId, total: o.total, tax: o.tax, state: 'draft', lineCount: o.lines.length, startedAt: o.startedAt,
+    id: o.id, tableId: o.tableId, total: o.total, tax: o.tax, state: o.state, lineCount: o.lines.length, startedAt: o.startedAt,
     waiter: o.waiter ?? '', kitchen: o.lines.some((line) => lineGroup(o, line) === 'ready') ? 'ready' : kitchenPhase(fired), tracking: o.tracking ?? null,
-    unsent: o.lines.some((line) => !o.courses.some((course) => course.id === line.courseId && course.fired))
+    unsent: o.state === 'draft' && o.lines.some((line) => !o.courses.some((course) => course.id === line.courseId && course.fired))
   }
 }
 

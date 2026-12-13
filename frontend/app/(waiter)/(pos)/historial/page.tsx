@@ -12,7 +12,7 @@ import { PageTitle } from '@/components/ui/PageHeader'
 import { Icon } from '@/components/kit/Icon'
 import { KitEmptyState } from '@/components/kit/KitEmptyState'
 import { ListSkeleton } from '@/components/kit/Skeleton'
-import { filterHistory, matchesOrderSearch, type HistoryFilter, type KitLine, type KitOrder } from '@/lib/domain/orderState'
+import { filterHistory, matchesOrderSearch, type HistoryFilter, type HistoryOrder, type KitLine } from '@/lib/domain/orderState'
 import { getKitOrderLines, listHistoryOrders } from '@/lib/services/ordersKit'
 import { roleCan } from '@/lib/domain/permissions'
 import { effectiveRole } from '@/lib/domain/roles'
@@ -27,7 +27,7 @@ const FILTERS: HistoryFilter[] = ['all', 'dine_in', 'takeout', 'delivery']
 export default function HistorialPage() {
   const t = useTranslations('history')
   const catalog = useCatalogStore((s) => s.catalog)
-  const [orders, setOrders] = useState<KitOrder[]>([])
+  const [orders, setOrders] = useState<HistoryOrder[]>([])
   const [loaded, setLoaded] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<HistoryFilter>('all')
@@ -76,7 +76,7 @@ export default function HistorialPage() {
             </div>
           </div>
         </div>
-        <BillInfo order={selected} lines={lines?.orderId === selectedId ? lines.lines : []} company={catalog?.company.name ?? ''} onRefund={mayRefund ? () => setRefunding(true) : undefined} />
+        <BillInfo order={selected} lines={lines?.orderId === selectedId ? lines.lines : selected?.lines ?? []} company={catalog?.company.name ?? ''} onRefund={mayRefund ? () => setRefunding(true) : undefined} />
       </div>
       {refunding && selected && (
         <RefundModal orderId={selected.id} number={selected.number} onClose={() => setRefunding(false)}

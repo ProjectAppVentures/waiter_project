@@ -1,6 +1,6 @@
 'use client'
 
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties, MouseEventHandler, ReactNode } from 'react'
 
 import { Icon, type KitIcon } from '@/components/kit/Icon'
 import { chairsFor, templateFor, type KitTableState, type Rect } from '@/lib/domain/tablesKit'
@@ -12,7 +12,7 @@ export interface TablePill { text: string; icon: KitIcon; tone?: 'success' }
 interface Props {
   notices?: TablePill[]
   rect: Rect; name: string; state: KitTableState; code?: string | null; pill?: TablePill | null; selected?: boolean; dimmed?: boolean
-  label: string; onDoubleClick?: () => void; onClick?: () => void; onPointerDown?: (e: React.PointerEvent) => void; children?: ReactNode; className?: string; style?: CSSProperties
+  label: string; onDoubleClick?: MouseEventHandler<HTMLButtonElement>; onClick?: () => void; onPointerDown?: (e: React.PointerEvent) => void; children?: ReactNode; className?: string; style?: CSSProperties
   // inert: solo dibujo (miniatura de la paleta, fantasma al arrastrar), sin botón dentro de otro botón.
   inert?: boolean
 }
@@ -45,7 +45,8 @@ function chairs(rect: Rect, state: KitTableState) {
 export function TableShape({ rect, name, state, notices = [], code = null, pill = null, selected = false, dimmed = false, label, onClick, onDoubleClick, onPointerDown, children, className, style, inert = false }: Props) {
   const busy = state !== 'available'
   const interactive = Boolean(onClick || onPointerDown)
-  const boxClass = cn('relative block w-full h-full rounded-[18px] text-left transition-shadow', BOX[state], interactive && 'cursor-pointer', onPointerDown && 'touch-none')
+  const boxClass = cn('relative block w-full h-full rounded-[18px] text-left transition-shadow', BOX[state], interactive && 'cursor-pointer',
+    onPointerDown && 'touch-none', onDoubleClick && 'focus:outline-2 focus:outline-primary focus:outline-offset-2')
   const body = (
     <>
       {busy ? (

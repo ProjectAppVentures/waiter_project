@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  WAITER_REQUIRE_ROUND_TESTS: ${{ (github.head_ref || github.ref_name) == 'test/wt-004-c01-cobertura-qa-dev' && '1' || '0' }}
+
 concurrency:
   group: ronda-${{ github.ref }}
   cancel-in-progress: true
@@ -45,8 +48,12 @@ jobs:
           cache-dependency-path: experience/requirements.txt
       - name: Dependencias del backend
         run: |
-          sudo apt-get update
-          sudo apt-get install -y default-libmysqlclient-dev pkg-config
+          ubuntu_sources=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+          )
+          sudo apt-get "${ubuntu_sources[@]}" update
+          sudo apt-get "${ubuntu_sources[@]}" install -y default-libmysqlclient-dev pkg-config
           python -m pip install -r experience/requirements.txt
       - name: Caja, turnos y regresión inmediata
         run: |
@@ -86,6 +93,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -115,7 +123,28 @@ jobs:
         working-directory: frontend
         run: npx tsc --ignoreConfig --noEmit --target es2022 --module node16 --strict --skipLibCheck --types node e2e/qa-dev/*.ts
       - name: Sesión por roles · Chromium y MySQL 8.4
-        run: python -m pytest -q -p no:django scripts/calidad/tests/test_sesion_qa.py
+        run: python -m pytest -q -p no:django scripts/calidad/tests/test_sesion_qa.py --junitxml=test-results/sesion-qa.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sesion-qa-ronda
+          path: test-results/sesion-qa.xml
+          if-no-files-found: error
+
+      - name: Cualificación y retoma ficticia · Chromium y MySQL 8.4
+        id: retoma
+        run: |
+          python -m pytest -q -p no:django scripts/calidad/tests/test_cualificar_qa.py scripts/calidad/tests/test_respaldo_qa.py scripts/calidad/tests/test_retoma_qa.py --junitxml=test-results/wt-116-117.xml
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.retoma.outcome == 'success' || steps.retoma.outcome == 'failure') }}
+        with:
+          name: wt-116-117-cualificacion-retoma
+          path: |
+            test-results/wt-116-117.xml
+            test-results/wt-116-origenes.json
+            test-results/wt-117-lectura.json
+            test-results/wt-117-turno-distinto.json
+            test-results/wt-117-retoma.json
+          if-no-files-found: error
 
   pos:
     name: Frontend · tipos, pruebas y calidad
@@ -181,6 +210,8 @@ jobs:
       POS_URL: http://127.0.0.1:3117
       PLATFORM_URL: http://127.0.0.1:3117
       EXPERIENCE_ORIGIN: http://127.0.0.1:8117
+      DINER_PUBLIC_URL: http://menu.localhost:3117
+      PAYMENTS_LIVE_ENABLED: 'false'
       NEXT_PUBLIC_DEFAULT_ORG: qa-x0
       NEXT_TELEMETRY_DISABLED: '1'
       PLAYWRIGHT_BASE_URL: http://127.0.0.1:3117
@@ -210,13 +241,32 @@ jobs:
       - name: Fixture de pruebas aislada
         run: |
           mkdir -p test-results
+          export WAITER_ANTICIPO_RONDA_DIR="$(mktemp -d "$RUNNER_TEMP/waiter-anticipo.XXXXXX")"
+          printf 'WAITER_ANTICIPO_RONDA_DIR=%s\n' "$WAITER_ANTICIPO_RONDA_DIR" >> "$GITHUB_ENV"
+          python scripts/calidad/simular_pasarela_ronda.py preparar
           python scripts/calidad/seed_ronda.py > test-results/fixture.json
+          export WAITER_C04_DIR="$(mktemp -d "$RUNNER_TEMP/waiter-c04.XXXXXX")"
+          printf 'WAITER_C04_DIR=%s\n' "$WAITER_C04_DIR" >> "$GITHUB_ENV"
+          python scripts/calidad/pasarela_modulos_ronda.py preparar
+          DJANGO_DB_NAME="$DJANGO_TEST_DB_NAME" python scripts/calidad/modulos_ronda.py sembrar
       - name: Aplicación y recorridos
         run: |
-          DJANGO_DB_NAME=test_waiter_qa_ui gunicorn --chdir experience experience_project.wsgi:application --bind 127.0.0.1:8117 --workers 2 --threads 4 --timeout 60 --keep-alive 0 --no-control-socket > test-results/backend-server.log 2>&1 &
+          pids=()
+          trap 'for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done' EXIT
+          python scripts/calidad/simular_pasarela_ronda.py servir > test-results/proveedor-anticipo.log 2>&1 &
+          pids+=("$!")
+          python scripts/calidad/pasarela_modulos_ronda.py servir > test-results/c04-simulador.log 2>&1 &
+          pids+=("$!")
+          for port in 8127 8128; do
+            curl --fail --silent --show-error --retry 6 --retry-connrefused --retry-delay 1 --max-time 2 "http://127.0.0.1:$port/health" > /dev/null
+          done
+          export DJANGO_DB_NAME="$DJANGO_TEST_DB_NAME"
+          gunicorn --chdir experience --pythonpath "$PWD/scripts/calidad" 'wsgi_ronda:aplicacion()' --bind 127.0.0.1:8117 --workers 2 --threads 4 --timeout 60 --keep-alive 0 --no-control-socket > test-results/backend-server.log 2>&1 &
+          pids+=("$!")
           cd frontend
           npm run build
           npm run start -- --hostname 127.0.0.1 --port 3117 > ../test-results/pos-server.log 2>&1 &
+          pids+=("$!")
           npx playwright test --config=playwright.ronda.config.ts
       - uses: actions/upload-artifact@v4
         if: always()

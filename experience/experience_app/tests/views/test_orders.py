@@ -133,6 +133,23 @@ def test_prepayment_keeps_the_visit_while_the_customer_waits(read,api_client,car
     assert TableSession.objects.get(id=cart).state==TableSession.CONFIRMED
 
 
+# Falla si el prepago pierde el paso Entregado o cambia de ID al finalizar la visita.
+@pytest.mark.django_db
+@patch('experience_app.services.orders.pos.read_order_status')
+def test_prepaid_order_reports_delivery_for_the_same_uid(read, api_client, cart, core_client):
+    uid = api_client.post(reverse('confirm', args=[cart]), format='json').json()['pedido']
+    url = reverse('order-detail', args=[uid])
+    read.return_value = OrderStatus(state='paid', kitchen='ready')
+    ready = api_client.get(url).json()
+    assert ready['id'] == uid and ready['estado'] == 'listo'
+    assert not ready.get('entregado')
+
+    read.return_value = OrderStatus(state='paid', kitchen='served')
+    delivered = api_client.get(url).json()
+    assert delivered['id'] == uid and delivered['estado'] == 'pagado' and delivered['entregado'] is True
+    assert TableSession.objects.get(id=cart).state == TableSession.PAID
+
+
 # Falla si las notas se mezclan entre personas o se pierden al reintentar.
 @pytest.mark.django_db
 def test_checkout_notes_are_personal_and_survive_remote_retry(api_client, cart, core_client):

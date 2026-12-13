@@ -1,19 +1,53 @@
 'use client'
 
 import { useTranslations } from 'next-intl'
+import { useEffect, useRef, useState } from 'react'
 
 import { Icon, type KitIcon } from '@/components/kit/Icon'
 import { Stepper } from '@/components/orders/Stepper'
 import { Button } from '@/components/ui/Button'
 import { customerInfoValid, ORDER_TYPES, type CustomerInfo, type OrderType } from '@/lib/domain/orderWizard'
+import { listCustomers, type Customer } from '@/lib/services/customers'
 import { cn } from '@/lib/utils'
 
 const TYPE_ICON: Record<OrderType, KitIcon> = { dineIn: 'tables', takeAway: 'bag', delivery: 'delivery' }
 const INPUT = 'h-12 px-3.5 rounded-md border border-border bg-surface text-[15px] text-ink placeholder:text-dim focus:outline-2 focus:outline-primary'
 
+type CustomerLookup = { scope: string; query: string; customers: Pick<Customer, 'id' | 'name'>[] | null }
+
+type CustomerStepProps = {
+  info: CustomerInfo
+  onChange: (patch: Partial<CustomerInfo>) => void
+  onContinue: () => void
+  allowedTypes?: readonly OrderType[]
+  selectedType?: OrderType | null
+  lookupScope: string | null
+  customerLocked: boolean
+}
+
 // Paso 1 del wizard (Dine In Selected.png): tipo de pedido, personas, silla de bebé y nombre; domicilio pide dirección y teléfono.
-export function CustomerStep({ info, onChange, onContinue, allowedTypes = ORDER_TYPES, selectedType = info.type }: { info: CustomerInfo; onChange: (patch: Partial<CustomerInfo>) => void; onContinue: () => void; allowedTypes?: readonly OrderType[]; selectedType?: OrderType | null }) {
+export function CustomerStep({ info, onChange, onContinue, allowedTypes = ORDER_TYPES, selectedType = info.type, lookupScope, customerLocked }: CustomerStepProps) {
   const t = useTranslations('orders.create')
+  const nameInput = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
+  const [lookup, setLookup] = useState<CustomerLookup | null>(null)
+  const selected = info.customerId !== undefined
+  const canLookup = Boolean(lookupScope) && !selected && !customerLocked
+  const customers = lookup && lookup.scope === lookupScope && lookup.query === query ? lookup.customers : undefined
+
+  useEffect(() => {
+    if (!lookupScope || !query.trim() || !canLookup) return
+    let active = true
+    const timer = setTimeout(() => {
+      void listCustomers(query.trim()).then((rows) => {
+        if (active) setLookup({ scope: lookupScope, query, customers: rows.map(({ id, name }) => ({ id, name })) })
+      }).catch(() => {
+        if (active) setLookup({ scope: lookupScope, query, customers: null })
+      })
+    }, 250)
+    return () => { active = false; clearTimeout(timer) }
+  }, [lookupScope, query, canLookup])
+
   return (
     <div className="h-full overflow-y-auto p-5 sm:p-8 flex justify-center">
       <div className="w-[672px] max-w-full flex flex-col gap-5">
@@ -59,10 +93,47 @@ export function CustomerStep({ info, onChange, onContinue, allowedTypes = ORDER_
 
         </>}
 
-        <label className="flex flex-col gap-2">
-          <span className="text-[15px] text-soft">{t('customerName')}</span>
-          <input value={info.name} onChange={(e) => onChange({ name: e.target.value })} placeholder={t('customerNamePlaceholder')} className={INPUT} />
-        </label>
+        <div className="flex flex-col gap-3">
+          {canLookup && (
+            <div className="flex flex-col gap-2">
+              <label className="flex flex-col gap-2">
+                <span className="text-[15px] text-soft">{t('customerLookup')}</span>
+                <input value={query} onChange={(e) => { setQuery(e.target.value); setLookup(null) }} className={INPUT} />
+              </label>
+              {query.trim() && customers === undefined && <p role="status" className="text-sm text-soft">{t('customerLookupWaiting')}</p>}
+              {customers === null && <p role="status" className="text-sm text-danger-ink">{t('customerLookupFailed')}</p>}
+              {customers?.length === 0 && <p role="status" className="text-sm text-soft">{t('customerLookupEmpty')}</p>}
+              {!!customers?.length && (
+                <ul className="max-h-48 overflow-y-auto rounded-md border border-border bg-surface">
+                  {customers.map((customer) => (
+                    <li key={customer.id}>
+                      <button type="button" className="min-h-11 w-full px-3.5 py-2 text-left text-ink hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary focus-visible:-outline-offset-2"
+                        onClick={() => {
+                          setQuery('')
+                          setLookup(null)
+                          nameInput.current?.focus()
+                          onChange({ customerId: customer.id, name: customer.name })
+                        }}>
+                        {customer.name}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <label className="flex flex-col gap-2">
+            <span className="text-[15px] text-soft">{t('customerName')}</span>
+            <input ref={nameInput} value={info.name} readOnly={selected || customerLocked} onChange={(e) => onChange({ name: e.target.value })}
+              placeholder={t('customerNamePlaceholder')} className={INPUT} />
+          </label>
+          {selected && !customerLocked && (
+            <button type="button" onClick={() => { onChange({ customerId: undefined, name: '' }); nameInput.current?.focus() }}
+              className="min-h-11 self-start rounded-md px-2 text-sm font-semibold text-primary focus-visible:outline-2 focus-visible:outline-primary">
+              {t('customerClear')}
+            </button>
+          )}
+        </div>
 
         {selectedType === 'delivery' && (
           <div className="flex flex-col gap-4 p-4 rounded-lg border border-border bg-surface">

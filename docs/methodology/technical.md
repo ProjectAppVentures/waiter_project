@@ -195,3 +195,75 @@ sesiones de otra organización o plataforma. Para el negativo por copia,
 ambos montajes sirven el SHA y la referencia de A sigue vigente al rechazarse
 en B. La entrega
 real a la QA titular y su primera carga siguen pendientes de una autorización.
+
+## Cualificación del lanzador y retoma de WT-005-C02 / WT-095
+
+Usa el modo técnico únicamente en una copia QA DEV aislada y autorizada. La
+cualificación en WSL2 se declara con qualification.system = wsl2. En GitHub
+Actions el ensayo equivalente declara linux-ci. Fija qualification.socket
+al socket Unix del motor privado y qualification.engine_id al resultado de
+docker info --format '{{.ID}}' en ese mismo motor. Conserva la configuración
+en el directorio privado del montaje. El lanzador y el resolvedor comparten
+el socket y comprueban que el motor y el volumen les pertenecen. Se valida
+el sistema de archivos del montaje efectivo, incluidos los bind mounts, y
+el de los datos de MySQL desde su contenedor.
+
+1. Levanta la copia propia con scripts/dev.sh qa up --config RUTA --prepare.
+   scripts/dev.sh qa qualify --config RUTA devuelve el mapa de orígenes, las
+   identidades FE/API, los sistemas de archivos y la huella del motor. Su
+   estado espera la lectura desde el cliente.
+2. Con el recibo de qualify como entrada de WAITER_QA_SESION_CI, ejecuta
+   playwright test --config=e2e/qa-dev/playwright.config.ts cualificacion.check.ts
+   en frontend/. El adjunto wt-116-origenes.json acredita la conexión real y
+   la superficie del cliente. Un alias que devuelve el mismo 200 de identidad
+   puede seguir siendo una organización en vez de una carta.
+3. Para WT-005-C02 usa profile = wt005-c02-restaurado y profile_version = 1,
+   el usuario MySQL propio fuera de root y snapshot_ref apuntando a
+   snapshot.json dentro del mismo state_dir. Registra en esa configuración
+   protegida snapshot_sha256 y origin_receipt_sha256 cotejados por custodia. El archivo snapshot.sql debe
+   ser un mysqldump lógico de un solo esquema, con estructura y datos, sin
+   --databases. Usa un contenedor, volumen y esquema nuevos. Las rutas se
+   comprueban con archivos privados 0600 y directorio del titular 0700.
+
+### Manifiesto del respaldo
+
+| CAMPO | VALOR |
+| --- | --- |
+| version, synthetic, case | 1, true y WT-005-C02, respectivamente |
+| dump_sha256 | SHA-256 del flujo SQL completo |
+| source | copy, sha, mysql, schema y receipt_sha256 del corte de origen |
+| scenario | actor (nombre del mesero ficticio), actor_id, shift, visit, order y tables |
+| tables | IDs distintos para principal, otra_mesa, otra_sede y otra_organizacion |
+
+Para schema se usa la huella de migraciones aplicadas que registra el
+perfil. La receta contrasta las migraciones declaradas con el plan del SHA
+servido antes de importar. El SHA de origen se conserva como evidencia y
+puede ser diferente. Tras importar al esquema vacío, comprueba el esquema
+real, A1, los permisos, turno, mesa, visita y pedido pendiente de origen.
+Una discrepancia después de importar deja la copia incompleta, anterior al
+arranque de FE/API. Un destino que ya tiene tablas se conserva para su
+diagnóstico. El motor restringe el usuario de importación al nombre literal
+de su esquema y el perfil coteja los permisos antes de usarlo. El manifiesto
+de origen, el resultado de compatibilidad del
+SHA servido y el de importación quedan identificados por separado.
+
+4. En la copia disponible, scripts/dev.sh qa precondition --config RUTA
+   produce el recibo técnico sin materiales de acceso. Ejecuta
+   python scripts/calidad/restaurar_qa.py --config PERFIL-CONFIG-RESUELTO
+   para preparar retoma-accesos.json en el directorio privado de esa copia.
+   Ahí se distinguen el QR, comensal y visita de cada mesa. Los controles
+   tienen visitas propias y se leen sin disparar el aviso de una entrada
+   pública. Emite la referencia del mesero por sesion_qa.py para
+   WT-005-C02, su intento y sede, preparación y vista /salon.
+5. La entrada protegida de retoma.check.ts reúne recibo, ruta de accesos
+   privados y solicitud del mesero, con el formato que arma test_retoma_qa.py.
+   El runner usa el canje ordinario para el mesero, abre el pedido pendiente
+   en el navegador y coteja con MySQL la identidad efectiva de los cuatro
+   comensales. La entrada pública a una mesa sin pedido puede marcarla como
+   ordenando. Los controles técnicos usan lecturas con sus visitas y cookies
+   propias. Repite precondition al
+   terminar y concilia los efectos con la lectura inicial. Publica sólo los
+   recibos saneados y conserva las referencias privadas en la copia.
+6. Devuelve únicamente la copia propia con scripts/dev.sh qa down --config
+   RUTA. En la retoma autorizada, Estabilidad coteja el paquete y QA
+   acredita la primera carga en sus propios contextos antes de DEV LISTO.

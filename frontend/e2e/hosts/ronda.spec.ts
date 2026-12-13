@@ -1,7 +1,11 @@
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { devices, expect, type Browser, type Page } from '@playwright/test'
+
+import type { Cart, Entry, OrganizationEntry } from '@diner/lib/types'
 
 import { QA_ORG, qaApi } from '../helpers/ronda'
 import { test } from '../helpers/rondaFixture'
@@ -40,8 +44,10 @@ async function tokenDeLaMesa(page: Page): Promise<string> {
 }
 
 // El teléfono del comensal: un contexto propio, sin la sesión del POS.
-async function telefono(browser: Browser): Promise<Page> {
-  return (await browser.newContext({ ...devices['Pixel 7'], locale: 'es-CO', timezoneId: 'America/Bogota' })).newPage()
+async function telefono(browser: Browser, serviceWorkers: 'allow' | 'block' = 'allow'): Promise<Page> {
+  return (await browser.newContext({
+    ...devices['Pixel 7'], locale: 'es-CO', timezoneId: 'America/Bogota', storageState: { cookies: [], origins: [] }, serviceWorkers,
+  })).newPage()
 }
 
 for (const barra of ['', '/']) {
@@ -68,6 +74,57 @@ for (const barra of ['', '/']) {
     await comensal.context().close()
   })
 }
+
+// Falla si la carta suspendida muestra el error genérico o se pierde el reintento de una mesa inexistente.
+test('WT-114 · la carta suspendida muestra el aviso y la mesa inexistente permite reintentar', {
+  tag: ['@flow:diner-table-entry', '@outcome:success'],
+}, async ({ page, browser }) => {
+  const token = await tokenDeLaMesa(page)
+  const enlace = MENU + '/' + QA_ORG + '/' + SEDE.slug + '/t/' + token
+  const entrada = MENU + '/api/v1/' + QA_ORG + '/' + SEDE.slug + '/t/' + token + '/'
+  const aviso = 'Este restaurante no está disponible'
+  const comensal = await telefono(browser, 'block')
+  const alerta = comensal.getByRole('main').getByRole('alert')
+  let estado: 'activa' | 'suspendida' | 'sin-mesa' = 'activa'
+  try {
+    await comensal.route(entrada, async (route) => {
+      if (estado === 'activa') {
+        await route.continue()
+        return
+      }
+      await route.fulfill({
+        status: 404,
+        json: estado === 'suspendida'
+          ? { error: 'restaurant_unavailable', message: aviso }
+          : { detail: 'Mesa no encontrada' },
+      })
+    })
+    await comensal.goto(enlace)
+    await comensal.getByRole('button', { name: 'Omitir introducción', exact: true }).click()
+    await expect(comensal.getByText(CABECERA, { exact: true })).toBeVisible()
+
+    estado = 'suspendida'
+    const suspension = comensal.waitForResponse(entrada)
+    await comensal.reload()
+    const response = await suspension
+    expect(response.status()).toBe(404)
+    expect(await response.json()).toEqual({ error: 'restaurant_unavailable', message: aviso })
+    await expect(alerta).toHaveText(aviso)
+
+    estado = 'sin-mesa'
+    const mesa = comensal.waitForResponse(entrada)
+    await comensal.reload()
+    const unknownTable = await mesa
+    expect(unknownTable.status()).toBe(404)
+    expect(await unknownTable.json()).toHaveProperty('detail')
+    await expect(alerta).toHaveText('No pudimos cargar el menú del restaurante.')
+    estado = 'activa'
+    await comensal.getByRole('button', { name: 'Volver a intentar' }).click()
+    await expect(comensal.getByText(CABECERA, { exact: true })).toBeVisible()
+  } finally {
+    await comensal.context().close()
+  }
+})
 
 // Falla si el /sw.js del host del menú cambia de ruta, de scope o de contenido: el service worker que ya está instalado en
 // los teléfonos (registrado en /sw.js con scope /) quedaría huérfano, o el menú registraría otro junto a él.
@@ -109,6 +166,374 @@ test('el dominio central muestra la landing con su navegación y deja el inicio 
   await visitante.goto(`${CENTRAL}/login`)
   await expect(visitante.getByRole('button', { name: 'Entrar', exact: true })).toBeVisible()
   await visitante.context().close()
+})
+
+const BURGER = 'burger-house'
+const SEDES = [{ slug: 'poblado', nombre: 'Poblado' }, { slug: 'laureles', nombre: 'Laureles' }]
+const UNA_SEDE = 'wt093-una-sede'
+const huella = (referencia: string) => createHash('sha256').update(referencia).digest('hex')
+
+function respuestaPublica(page: Page, ruta: string) {
+  return page.waitForResponse((r) => r.request().method() === 'GET' && r.url() === MENU + ruta)
+}
+
+async function verCarta(page: Page, cabecera: string, plato: RegExp) {
+  const contexto = page.getByText(cabecera, { exact: true })
+  const introduccion = page.getByRole('button', { name: 'Omitir introducción', exact: true })
+  await expect(contexto.or(introduccion).first()).toBeVisible()
+  if (await introduccion.isVisible()) await introduccion.click()
+  await expect(contexto).toBeVisible()
+  await expect(page.getByRole('link', { name: plato }).first()).toBeVisible()
+}
+
+// El QR de esta prueba permanece en el contexto y en la base privada del runner.
+const testPortada = test.extend({ trace: 'off' })
+
+testPortada.describe('carta y portada públicas de WT-093-C01', () => {
+  const test = testPortada
+  test.skip(!process.env.DJANGO_TEST_DB_NAME && !process.env.CI, 'La cobertura usa la fixture MySQL de la ronda.')
+
+  // Falla si el QR legado se cambia, resuelve otra mesa o se acepta en una sede ajena.
+  test('WT-093-C01 · el QR migrado abre la mesa original de Poblado', async ({ browser }, testInfo) => {
+    const raiz = resolve(__dirname, '../../..')
+    const { qr_portada: procedencia } = JSON.parse(readFileSync(join(raiz, 'test-results/fixture.json'), 'utf-8'))
+    const { principal, contraste, laureles } = JSON.parse(execFileSync('python', [
+      join(raiz, 'scripts/calidad/qr_portada_ronda.py'),
+    ], {
+      env: { ...process.env, DJANGO_DB_NAME: process.env.DJANGO_TEST_DB_NAME }, encoding: 'utf-8', timeout: 10_000,
+    }))
+    expect(procedencia.origen).toMatchObject({ id: 62, sede: 'poblado', numero: 1, qr_sha256: huella(principal) })
+    expect(procedencia.destino).toMatchObject({ numero: 1, id: expect.any(Number), mapa_id: expect.any(Number) })
+    expect(procedencia.contraste).toMatchObject({ numero: 2, qr_sha256: huella(contraste) })
+    expect(huella(contraste)).not.toBe(huella(principal))
+    const recibos = []
+
+    for (const barra of ['', '/']) {
+      const visitante = await telefono(browser)
+      try {
+        expect((await visitante.context().cookies()).map(({ name }) => name)).toHaveLength(0)
+        const ruta = `/${BURGER}/poblado/t/${principal}`
+        const [respuesta, documento] = await Promise.all([
+          respuestaPublica(visitante, `/api/v1${ruta}/`),
+          visitante.goto(MENU + ruta + barra).catch(() => null),
+        ])
+        expect(documento?.status(), 'ruta compatible del QR').toBe(200)
+        expect(Boolean(documento?.request().redirectedFrom())).toBe(false)
+        expect(visitante.url() === MENU + ruta + barra).toBe(true)
+        expect(respuesta.status()).toBe(200)
+        const { contexto } = await respuesta.json() as Entry
+        expect(contexto.restaurante.slug).toBe(BURGER)
+        expect(contexto.sede.slug).toBe('poblado')
+        expect(contexto.mesa?.numero).toBe(procedencia.destino.numero)
+        expect(huella(contexto.mesa?.token ?? '')).toBe(procedencia.origen.qr_sha256)
+        await verCarta(visitante, 'Burger House QA · Poblado · Mesa 1', /Arepa QA/)
+        recibos.push({ barraFinal: barra === '/', estado: respuesta.status(), sede: contexto.sede.slug,
+          numero: contexto.mesa?.numero, qr_sha256: huella(contexto.mesa?.token ?? '') })
+      } finally {
+        await visitante.context().close()
+      }
+    }
+
+    const contrasteSinSesion = await telefono(browser)
+    try {
+      const otraMesa = await contrasteSinSesion.request.get(`${MENU}/api/v1/${BURGER}/poblado/t/${contraste}/`)
+      const otraSede = await contrasteSinSesion.request.get(`${MENU}/api/v1/${BURGER}/laureles/t/${laureles}/`)
+      const qrAjeno = await contrasteSinSesion.request.get(`${MENU}/api/v1/${BURGER}/laureles/t/${principal}/`)
+      expect(otraMesa.status()).toBe(200)
+      expect(otraSede.status()).toBe(200)
+      const entradaMesa = await otraMesa.json() as Entry
+      const entradaSede = await otraSede.json() as Entry
+      expect(entradaMesa.contexto.sede.slug).toBe('poblado')
+      expect(entradaMesa.contexto.mesa?.numero).toBe(2)
+      expect(huella(entradaMesa.contexto.mesa?.token ?? '')).toBe(procedencia.contraste.qr_sha256)
+      expect(entradaSede.contexto.sede.slug).toBe('laureles')
+      expect(entradaSede.contexto.mesa?.numero).toBe(7)
+      expect(qrAjeno.status()).toBe(404)
+      await testInfo.attach('wt-093-c01-qr.json', {
+        body: JSON.stringify({ procedencia, aperturas: recibos, controles: {
+          otraMesa: entradaMesa.contexto.mesa?.numero, otraSede: entradaSede.contexto.sede.slug,
+          mesaOtraSede: entradaSede.contexto.mesa?.numero, qrAjeno: qrAjeno.status(),
+        } }, null, 2), contentType: 'application/json',
+      })
+    } finally {
+      await contrasteSinSesion.context().close()
+    }
+  })
+
+  // Falla si la portada omite una sede, hereda una mesa o lleva a una carta distinta de la elegida.
+  test('WT-093-C01 · la portada abre Poblado y Laureles sin mesa', async ({ browser }, testInfo) => {
+    const recibos = []
+    for (const sede of SEDES) {
+      const visitante = await telefono(browser)
+      try {
+        expect((await visitante.context().cookies()).map(({ name }) => name)).toHaveLength(0)
+        const respuestaIndice = respuestaPublica(visitante, `/api/v1/${BURGER}/`)
+        const respuestaSede = respuestaPublica(visitante, `/api/v1/${BURGER}/${sede.slug}/`)
+        await visitante.goto(`${MENU}/${BURGER}`)
+        const indice = await respuestaIndice
+        expect(indice.status()).toBe(200)
+        const datos = await indice.json() as OrganizationEntry
+        expect(datos.organizacion.slug).toBe(BURGER)
+        expect(datos.restaurantes.map(({ slug, nombre }) => ({ slug, nombre }))).toEqual(SEDES)
+        await expect(visitante.getByRole('heading', { name: 'Elige tu restaurante' })).toBeVisible()
+        const opciones = visitante.getByRole('navigation', { name: 'Restaurantes' })
+        await expect(opciones.getByRole('link')).toHaveCount(2)
+        for (const opcion of SEDES) {
+          await expect(opciones.getByRole('link', { name: opcion.nombre, exact: true }))
+            .toHaveAttribute('href', `/${BURGER}/${opcion.slug}/`)
+        }
+        await opciones.getByRole('link', { name: sede.nombre, exact: true }).click()
+        await expect(visitante).toHaveURL(`${MENU}/${BURGER}/${sede.slug}/`)
+        const respuesta = await respuestaSede
+        expect(respuesta.status()).toBe(200)
+        const { contexto } = await respuesta.json() as Entry
+        expect(contexto).toMatchObject({ restaurante: { slug: BURGER }, sede, mesa: null })
+        await verCarta(visitante, `Burger House QA · ${sede.nombre}`, /Arepa QA/)
+        recibos.push({ sede: contexto.sede.slug, mesa: contexto.mesa, estado: respuesta.status() })
+      } finally {
+        await visitante.context().close()
+      }
+    }
+    await testInfo.attach('wt-093-c01-dos-sedes.json', {
+      body: JSON.stringify(recibos, null, 2), contentType: 'application/json',
+    })
+  })
+
+  // Falla si la organización con una sola sede exige elegir un local o conserva una mesa al llegar a la carta.
+  test('WT-093-C01 · la sede única abre Centro QA sin mesa', async ({ browser }, testInfo) => {
+    const visitante = await telefono(browser)
+    try {
+      expect((await visitante.context().cookies()).map(({ name }) => name)).toHaveLength(0)
+      const respuestaIndice = respuestaPublica(visitante, `/api/v1/${UNA_SEDE}/`)
+      const respuestaSede = respuestaPublica(visitante, `/api/v1/${UNA_SEDE}/centro/`)
+      await visitante.goto(`${MENU}/${UNA_SEDE}`)
+      const indice = await respuestaIndice
+      expect(indice.status()).toBe(200)
+      const datos = await indice.json() as OrganizationEntry
+      expect(datos.organizacion.slug).toBe(UNA_SEDE)
+      expect(datos.restaurantes.map(({ slug, nombre }) => ({ slug, nombre }))).toEqual([{ slug: 'centro', nombre: 'Centro QA' }])
+      await expect(visitante).toHaveURL(`${MENU}/${UNA_SEDE}/centro/`)
+      await expect(visitante.getByRole('heading', { name: 'Elige tu restaurante' })).toHaveCount(0)
+      const respuesta = await respuestaSede
+      expect(respuesta.status()).toBe(200)
+      const { contexto } = await respuesta.json() as Entry
+      expect(contexto).toMatchObject({ restaurante: { slug: UNA_SEDE }, sede: { slug: 'centro', nombre: 'Centro QA' }, mesa: null })
+      await verCarta(visitante, 'Una Sede QA · Centro QA', /Sanduche Centro QA/)
+      await testInfo.attach('wt-093-c01-sede-unica.json', {
+        body: JSON.stringify({ sede: contexto.sede.slug, mesa: contexto.mesa, estado: respuesta.status() }),
+        contentType: 'application/json',
+      })
+    } finally {
+      await visitante.context().close()
+    }
+  })
+})
+
+type CierreC05 = {
+  lectura: number | null
+  retiros: { linea: number; http: number }[]
+  lecturaFinal: number | null
+  vacio: boolean | null
+}
+
+function observarC05(visitante: Page) {
+  const conteos = { confirmacion: 0, pago: 0, pagoSimulado: 0, llamada: 0 }
+  const altas: Promise<unknown>[] = []
+  const cierre: CierreC05 = { lectura: null, retiros: [], lecturaFinal: null, vacio: null }
+  const observacion = {
+    visitante, conteos, altas, cierre, sesion: null as string | null, producto: null as number | null,
+    inicioVacio: false, agregar: false, contraste: null as object | null,
+  }
+  visitante.context().on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.origin !== MENU) return
+    const ruta = url.pathname.match(/^\/api\/v1\/sesiones\/([^/]+)\/(.+)\/$/)
+    if (!ruta) return
+    const [, sesion, accion] = ruta
+    if (accion === 'confirmar') conteos.confirmacion += 1
+    else if (accion === 'pagos' || accion.startsWith('pagos/')) conteos.pago += 1
+    else if (accion === 'pago/simulado') conteos.pagoSimulado += 1
+    else if (accion === 'llamar') conteos.llamada += 1
+    else if (accion === 'lineas' && sesion === observacion.sesion && request.method() === 'POST') {
+      altas.push(request.response().then(response => response?.finished()).catch(() => null))
+    }
+  })
+  return observacion
+}
+
+type ObservacionC05 = ReturnType<typeof observarC05>
+
+async function comprobarC05(escenario: ObservacionC05, qr: string | null) {
+  const { visitante } = escenario
+  const sede = '/' + BURGER + '/poblado'
+  const ruta = qr ? sede + '/t/' + qr : sede
+  const cartaPendiente = respuestaPublica(visitante, '/api/v1' + ruta + '/')
+  const carritoPendiente = visitante.waitForResponse((response) => {
+    const { origin, pathname } = new URL(response.url())
+    return origin === MENU && /^\/api\/v1\/sesiones\/[^/]+\/carrito\/$/.test(pathname)
+      && response.request().method() === 'GET'
+  }, { timeout: 15_000 })
+  const [carta, carrito, documento] = await Promise.all([
+    cartaPendiente, carritoPendiente, visitante.goto(MENU + ruta + '/').catch(() => null),
+  ])
+  expect(documento?.status()).toBe(200)
+  expect(carta.status()).toBe(200)
+  const entrada = await carta.json() as Entry
+  expect(entrada.contexto.restaurante.slug).toBe(BURGER)
+  expect(entrada.contexto.sede.slug).toBe('poblado')
+  expect(entrada.horario?.abierto).toBe(true)
+  expect(entrada.pedidos).toBe(true)
+  if (qr) {
+    expect(entrada.contexto.mesa?.numero).toBe(1)
+    expect(huella(entrada.contexto.mesa?.token ?? '')).toBe(huella(qr))
+  } else {
+    expect(entrada.contexto.mesa).toBeNull()
+  }
+  const plato = entrada.carta.categorias.flatMap(categoria => categoria.productos).find(producto => producto.nombre === 'Arepa QA')
+  expect(plato).toMatchObject({ id: expect.any(Number), nombre: 'Arepa QA', precio: 14000 })
+  if (!plato) throw new Error('La fixture no publicó la Arepa QA de Poblado.')
+  escenario.producto = plato.id
+  expect(carrito.status()).toBe(200)
+  const inicial = await carrito.json() as Cart
+  expect(inicial.sesion).toMatch(/^[0-9a-f-]{36}$/)
+  escenario.sesion = inicial.sesion
+  expect(inicial.lineas).toEqual([])
+  escenario.inicioVacio = true
+
+  await verCarta(visitante, 'Burger House QA · Poblado' + (qr ? ' · Mesa 1' : ''), /Arepa QA/)
+  const llamada = visitante.getByRole('button', { name: '¿Necesitas algo? Llama al mesero', exact: true })
+  if (qr) {
+    await expect(llamada).toBeVisible()
+    await expect(llamada).toBeEnabled()
+  } else {
+    await expect(llamada).toHaveCount(0)
+  }
+
+  await visitante.getByRole('link', { name: /Arepa QA/ }).first().click()
+  await expect(visitante.getByRole('heading', { name: 'Arepa QA', exact: true })).toBeVisible()
+  const botonAgregar = visitante.getByRole('button', { name: /^Agregar(?: a mi pedido)?\s/ })
+  await expect(botonAgregar).toBeEnabled()
+  await expect(botonAgregar).toContainText(/\$\s*14\.000/)
+  escenario.agregar = true
+  const [alta] = await Promise.all([
+    visitante.waitForResponse((response) => response.request().method() === 'POST'
+      && response.url() === MENU + '/api/v1/sesiones/' + inicial.sesion + '/lineas/', { timeout: 12_000 }),
+    botonAgregar.click(),
+  ])
+  expect(alta.status()).toBe(201)
+  const borrador = await alta.json() as Cart & { linea: number }
+  expect(borrador).toMatchObject({
+    sesion: inicial.sesion, total: 14000, linea: expect.any(Number),
+    lineas: [{ producto_id: plato.id, cantidad: 1, precio: 14000, subtotal: 14000, mio: true }],
+  })
+  expect(borrador.lineas[0].id).toBe(borrador.linea)
+
+  await visitante.goto(MENU + ruta + '/pedido').catch(() => null)
+  await visitante.locator('.sm-cart-submit').getByRole('button', { name: 'Continuar al pago', exact: true }).click()
+  const dialogo = visitante.getByRole('dialog').filter({
+    has: visitante.getByRole('button', { name: 'Cerrar modalidad del pedido', exact: true }),
+  })
+  await expect(dialogo.getByRole('heading', { name: qr ? '¿Dónde vas a disfrutarlo?' : '¿Cómo quieres recibirlo?', exact: true })).toBeVisible()
+  const opciones = qr ? ['Comer aquí', 'Para llevar'] : ['Recoger en el local']
+  await expect(dialogo.locator('.sm-fulfillment-option')).toHaveCount(opciones.length)
+  for (const nombre of opciones) {
+    const opcion = dialogo.getByRole('button', { name: nombre, exact: true })
+    await expect(opcion).toBeVisible()
+    await expect(opcion).toBeEnabled()
+  }
+  await dialogo.getByRole('button', { name: 'Cerrar modalidad del pedido', exact: true }).click()
+  escenario.contraste = {
+    ruta: qr ? sede + '/t/[referencia protegida]' : sede + '/', http: carta.status(),
+    sede: entrada.contexto.sede.slug, mesa: entrada.contexto.mesa?.numero ?? null,
+    plato: { id: plato.id, nombre: plato.nombre, cop: plato.precio }, opciones,
+    llamadaHabilitada: Boolean(qr), total: borrador.total,
+  }
+}
+
+async function limpiarC05(escenario: ObservacionC05) {
+  if (!escenario.sesion || !escenario.inicioVacio) return
+  await Promise.allSettled(escenario.altas)
+  const api = escenario.visitante.request
+  const ruta = MENU + '/api/v1/sesiones/' + escenario.sesion
+  const antes = await api.get(ruta + '/carrito/', { timeout: 5000 })
+  escenario.cierre.lectura = antes.status()
+  expect(antes.status()).toBe(200)
+  const { lineas } = await antes.json() as Cart
+  for (const linea of lineas) {
+    expect(escenario.agregar && linea.mio && linea.producto_id === escenario.producto).toBe(true)
+    const retirada = await api.delete(ruta + '/lineas/' + linea.id + '/', { timeout: 5000 })
+    escenario.cierre.retiros.push({ linea: linea.id, http: retirada.status() })
+    expect(retirada.status()).toBe(200)
+  }
+  const despues = await api.get(ruta + '/carrito/', { timeout: 5000 })
+  escenario.cierre.lecturaFinal = despues.status()
+  expect(despues.status()).toBe(200)
+  const vacio = await despues.json() as Cart
+  escenario.cierre.vacio = vacio.lineas.length === 0 && vacio.total === 0
+  expect(escenario.cierre.vacio).toBe(true)
+}
+
+// Falla si Poblado mezcla la recogida directa con acciones de mesa, cambia el plato o deja un borrador sin retirar.
+testPortada('WT-093-C05 · la carta directa y el QR de Poblado comparten plato con modalidades propias', async ({ browser }, testInfo) => {
+  testPortada.skip(!process.env.DJANGO_TEST_DB_NAME && !process.env.CI, 'La cobertura usa la fixture MySQL de la ronda.')
+  testPortada.setTimeout(120_000)
+  const raiz = resolve(__dirname, '../../..')
+  const { qr_portada: procedencia } = JSON.parse(readFileSync(join(raiz, 'test-results/fixture.json'), 'utf-8'))
+  const { principal } = JSON.parse(execFileSync('python', [join(raiz, 'scripts/calidad/qr_portada_ronda.py')], {
+    env: { ...process.env, DJANGO_DB_NAME: process.env.DJANGO_TEST_DB_NAME }, encoding: 'utf-8', timeout: 10_000,
+  }))
+  expect(procedencia.origen).toMatchObject({ sede: 'poblado', numero: 1, qr_sha256: huella(principal) })
+  expect(procedencia.caja_c05).toMatchObject({
+    organizacion: BURGER, sede: 'poblado', rol: 'cashier', fondo: 0, estado: 'open', sedes_cajero: ['poblado'],
+  })
+  const escenarios: ObservacionC05[] = []
+  const errores: unknown[] = []
+  try {
+    for (const _ of [null, principal]) {
+      const visitante = await telefono(browser)
+      visitante.setDefaultTimeout(12_000)
+      const escenario = observarC05(visitante)
+      escenarios.push(escenario)
+      expect(await visitante.context().cookies()).toHaveLength(0)
+    }
+    const pruebas = await Promise.allSettled([
+      comprobarC05(escenarios[0], null),
+      comprobarC05(escenarios[1], principal),
+    ])
+    for (const prueba of pruebas) {
+      if (prueba.status === 'rejected') errores.push(prueba.reason)
+    }
+    if (errores.length === 0) {
+      expect(escenarios[0].sesion).not.toBe(escenarios[1].sesion)
+      expect(escenarios[0].producto).toBe(escenarios[1].producto)
+    }
+  } catch (error) {
+    errores.push(error)
+  } finally {
+    const limpiezas = await Promise.allSettled(escenarios.map(limpiarC05))
+    for (const [indice, limpieza] of limpiezas.entries()) {
+      const escenario = escenarios[indice]
+      if (limpieza.status === 'rejected') errores.push(limpieza.reason)
+      try {
+        expect(escenario.conteos).toEqual({ confirmacion: 0, pago: 0, pagoSimulado: 0, llamada: 0 })
+        if (escenario.contraste) expect(escenario.cierre.retiros).toEqual([{ linea: expect.any(Number), http: 200 }])
+      } catch (error) {
+        errores.push(error)
+      }
+    }
+    const cierres = await Promise.allSettled(escenarios.map(({ visitante }) => visitante.context().close()))
+    for (const cierre of cierres) {
+      if (cierre.status === 'rejected') errores.push(cierre.reason)
+    }
+    await testInfo.attach('wt-093-c05-contraste-poblado.json', {
+      body: JSON.stringify({
+        caja: procedencia.caja_c05,
+        entradas: escenarios.map(({ contraste, cierre, conteos }) => ({ contraste, cierre, conteos })),
+      }, null, 2),
+      contentType: 'application/json',
+    })
+  }
+  if (errores.length) throw new AggregateError(errores, 'Falló la comparación C05 o una comprobación de su limpieza.')
 })
 
 // Falla si un Host que nginx no deja pasar recibe algo más que el POS con la lógica de tenant de siempre: la landing, el

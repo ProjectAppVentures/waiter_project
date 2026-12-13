@@ -8,7 +8,7 @@ import { OrganizationSheet } from '@/components/platform/OrganizationSheet'
 import { OrganizationsView } from '@/components/platform/OrganizationsView'
 import { PlatformTeamView } from '@/components/platform/PlatformTeamView'
 import { CoreError } from '@/lib/services/core/http'
-import { createOrganization, getOrganization, invitePlatformUser, listOrganizations, listPlatformTeam, resendOwnerInvite, suspendOrganization, type Organization, type OrganizationDetail } from '@/lib/services/core/platform'
+import { createOrganization, getOrganization, invitePlatformUser, listOrganizations, listPlatformTeam, organizationModules, resendOwnerInvite, suspendOrganization, type Organization, type OrganizationDetail } from '@/lib/services/core/platform'
 import { usePlatformStore } from '@/lib/stores/platformStore'
 
 // El modal del kit traduce su botón de cerrar: hace falta el proveedor de textos.
@@ -128,6 +128,59 @@ it('la ficha suspende con confirmación y solo para quien administra', async () 
   render(<OrganizationSheet slug="burger-house" />)
   await screen.findByRole('heading', { name: 'Burger House' })
   expect(screen.queryByRole('button', { name: 'Suspender' })).toBeNull()
+})
+
+// Falla si la ficha sin dueño bloquea la lectura de los datos del cliente y su historial.
+it('WT-122 conserva Módulos e Historial cuando falta el dueño', async () => {
+  const slug = 'cliente-sin-dueno'
+  jest.mocked(getOrganization).mockResolvedValueOnce({
+    organization: org({ slug, name: 'Cliente sin dueño', owner: null }), owner: null, restaurants: [],
+    audit: [{ id: 'a1', action: 'organization.updated', detail: {}, at: '2026-09-04T12:00:00Z', actor: null }],
+  })
+
+  render(<OrganizationSheet slug={slug} />)
+
+  expect(await screen.findByRole('heading', { name: 'Cliente sin dueño' })).toBeVisible()
+  expect(screen.getByText('Sin dueño activo', { exact: true })).toBeVisible()
+  expect(screen.getByRole('region', { name: 'Módulos' })).toBeVisible()
+  expect(organizationModules).toHaveBeenCalledWith(slug)
+  expect(screen.getByRole('heading', { name: 'Historial' })).toBeVisible()
+  expect(screen.getByText('Datos o plan actualizados', { exact: true })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /Reenviar invitación|Restablecer su contraseña/ })).toBeNull()
+})
+
+// Falla si la ficha pierde los datos del dueño o deja de enviar su acción al cliente abierto.
+it.each([
+  ['active', 'Activa', 'Restablecer su contraseña'],
+  ['pending', 'Invitación pendiente', 'Reenviar invitación'],
+] as const)('WT-122 conserva los datos y la acción del dueño %s', async (status, estado, accion) => {
+  const owner = { name: 'Dueña de prueba', username: 'duena.prueba', email: 'duena@example.test', status }
+  const cliente = org({ owner })
+  jest.mocked(getOrganization).mockResolvedValue({ organization: cliente, owner, restaurants: [], audit: [] })
+
+  render(<OrganizationSheet slug={cliente.slug} />)
+
+  const panel = within((await screen.findByRole('heading', { name: 'Dueño' })).parentElement!)
+  for (const dato of [owner.name, owner.username, owner.email, estado]) {
+    expect(panel.getByText(dato, { exact: true })).toBeVisible()
+  }
+  fireEvent.click(panel.getByRole('button', { name: accion }))
+  await waitFor(() => expect(resendOwnerInvite).toHaveBeenCalledWith(cliente.slug))
+  expect(await screen.findByText('Correo enviado a duena@example.test.')).toBeVisible()
+})
+
+// Falla si el menú ofrece restablecer una cuenta ausente o pierde el acceso a la ficha desde la lista.
+it('WT-122 conserva las acciones del cliente sin ofrecer acciones de dueño', async () => {
+  const cliente = org({ slug: 'cliente-sin-dueno', name: 'Cliente sin dueño', owner: null })
+  jest.mocked(listOrganizations).mockResolvedValueOnce([cliente])
+  render(<OrganizationsView />)
+
+  const fila = await screen.findByRole('row', { name: /Cliente sin dueño/ })
+  fireEvent.click(within(fila).getByRole('button', { name: 'Más acciones de Cliente sin dueño' }))
+  expect(screen.getByRole('menuitem', { name: 'Abrir su Waiter' })).toBeVisible()
+  expect(screen.queryByRole('menuitem', { name: /invitación|contraseña/ })).toBeNull()
+  fireEvent.click(within(fila).getByRole('button', { name: 'Ver' }))
+  expect(push).toHaveBeenCalledWith('/platform/clientes/cliente-sin-dueno')
 })
 
 // Falla si invitar a alguien de ProjectApp no propone su usuario o no manda nombre, correo, usuario y rol.

@@ -68,10 +68,24 @@ export function OrganizationSheet({ slug, justCreated = false }: { slug: string;
           </dl></section>
         <section className="rounded-lg border border-border p-5"><h2 className="text-[17px] font-semibold mb-3">Facturación</h2>
           <dl className="grid grid-cols-2 gap-3">{item('Razón social', o.legal_name)}{item('NIT', o.tax_id)}{item('Correo', o.billing_email)}{item('Contacto', o.billing_contact)}</dl></section>
-        <section className="rounded-lg border border-border p-5 flex flex-col gap-3"><h2 className="text-[17px] font-semibold">Dueño</h2>
-          <dl className="grid grid-cols-2 gap-3">{item('Nombre', owner.name)}{item('Usuario', <span className="font-mono">{owner.username}</span>)}{item('Correo', owner.email)}
-            {item('Cuenta', <StatusPill tone={owner.status === 'active' ? 'success' : 'progress'}>{owner.status === 'active' ? 'Activa' : 'Invitación pendiente'}</StatusPill>)}</dl>
-          <div><Button size="compact" onClick={() => void act(() => resendOwnerInvite(o.slug), `Correo enviado a ${owner.email}.`)}>{owner.status === 'pending' ? 'Reenviar invitación' : 'Restablecer su contraseña'}</Button></div></section>
+        <section className="rounded-lg border border-border p-5 flex flex-col gap-3">
+          <h2 className="text-[17px] font-semibold">Dueño</h2>
+          {owner ? (
+            <>
+              <dl className="grid grid-cols-2 gap-3">
+                {item('Nombre', owner.name)}
+                {item('Usuario', <span className="font-mono">{owner.username}</span>)}
+                {item('Correo', owner.email)}
+                {item('Cuenta', <StatusPill tone={owner.status === 'active' ? 'success' : 'progress'}>{owner.status === 'active' ? 'Activa' : 'Invitación pendiente'}</StatusPill>)}
+              </dl>
+              <div>
+                <Button size="compact" onClick={() => void act(() => resendOwnerInvite(o.slug), `Correo enviado a ${owner.email}.`)}>
+                  {owner.status === 'pending' ? 'Reenviar invitación' : 'Restablecer su contraseña'}
+                </Button>
+              </div>
+            </>
+          ) : <p className="text-soft">Sin dueño activo</p>}
+        </section>
         <section className="rounded-lg border border-border p-5"><h2 className="text-[17px] font-semibold mb-3">Restaurantes</h2>
           {restaurants.length === 0 ? <p className="text-soft">El dueño todavía no ha creado ninguno.</p>
             : <ul className="flex flex-col gap-1">{restaurants.map((r) => <li key={r.id} className="flex justify-between text-[15px]"><span className="font-medium">{r.name}</span><span className="text-dim">{r.slug}</span></li>)}</ul>}</section>

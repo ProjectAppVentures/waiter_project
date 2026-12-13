@@ -128,6 +128,65 @@ it('edita, reenvía la invitación y desactiva', async () => {
   await waitFor(() => expect(deactivatePerson).toHaveBeenCalledWith(7))
 })
 
+const mateo = () => P({
+  id: 118, name: 'Mateo Mesero', username: 'mateo.mesero', email: 'mateo@x.co', configIds: [2],
+  shift: { from: 6, to: 8 },
+})
+
+async function editMateo() {
+  const row = await screen.findByRole('row', { name: /^Mateo Mesero/ })
+  fireEvent.click(within(row).getByRole('button', { name: 'Editar' }))
+  return within(screen.getByRole('dialog', { name: 'Editar a Mateo Mesero' }))
+}
+
+// Falla si el dueño no puede guardar las dos horas iguales o si el editor pierde la sede al releer a Mateo.
+it('WT-118 guarda y relee las dos horas iguales del mismo integrante de Laureles', async () => {
+  const person = mateo()
+  jest.mocked(listPeople).mockResolvedValueOnce([person]).mockResolvedValue([{ ...person, shift: { from: 6, to: 6 } }])
+  org(<TeamView />)
+  const form = await editMateo()
+  fireEvent.change(form.getByLabelText('Sale'), { target: { value: '06:00' } })
+  const save = form.getByRole('button', { name: 'Guardar' })
+  expect(save).toBeEnabled()
+  fireEvent.click(save)
+  expect(await screen.findByRole('status')).toHaveTextContent('Guardamos los cambios de Mateo Mesero.')
+  expect(updatePerson).toHaveBeenCalledWith(118, expect.objectContaining({ configIds: [2], shiftStart: 6, shiftEnd: 6 }))
+  const row = screen.getByRole('row', { name: /^Mateo Mesero/ })
+  await waitFor(() => expect(row).toHaveTextContent('6:00 a. m. – 6:00 a. m.'))
+  const reopened = await editMateo()
+  expect(reopened.getByLabelText('Entra')).toHaveValue('06:00')
+  expect(reopened.getByLabelText('Sale')).toHaveValue('06:00')
+  expect(reopened.getByRole('radio', { name: 'Laureles' })).toBeChecked()
+})
+
+// Falla si habilitar dos horas iguales rompe el turno nocturno o deja de guardar el turno vacío.
+it.each([
+  { name: 'nocturno', start: '22:00', end: '06:00', from: 22, to: 6 },
+  { name: 'vacío', start: '', end: '', from: null, to: null },
+])('WT-118 conserva el guardado del turno $name', async ({ start, end, from, to }) => {
+  jest.mocked(listPeople).mockResolvedValue([mateo()])
+  org(<TeamView />)
+  const form = await editMateo()
+  fireEvent.change(form.getByLabelText('Entra'), { target: { value: start } })
+  fireEvent.change(form.getByLabelText('Sale'), { target: { value: end } })
+  fireEvent.click(form.getByRole('button', { name: 'Guardar' }))
+  expect(await screen.findByRole('status')).toHaveTextContent('Guardamos los cambios de Mateo Mesero.')
+  expect(updatePerson).toHaveBeenCalledWith(118, expect.objectContaining({ shiftStart: from, shiftEnd: to }))
+})
+
+// Falla si un solo campo de turno permite guardar por el botón o por el formulario.
+it.each(['Entra', 'Sale'])('WT-118 bloquea el guardado cuando falta %s', async (label) => {
+  jest.mocked(listPeople).mockResolvedValue([mateo()])
+  org(<TeamView />)
+  const form = await editMateo()
+  fireEvent.change(form.getByLabelText(label), { target: { value: '' } })
+  const save = form.getByRole('button', { name: 'Guardar' })
+  expect(save).toBeDisabled()
+  fireEvent.submit(save.closest('form')!)
+  expect(form.getByLabelText(label)).toHaveValue('')
+  expect(updatePerson).not.toHaveBeenCalled()
+})
+
 // Falla si alguien sale en dos grupos, si el dueño o el encargado de varios restaurantes quedan en uno de ellos, o si el
 // orden dentro del grupo no pone primero al encargado (plan R: el equipo por restaurante).
 it('agrupa el equipo por restaurante sin repetir a nadie', () => {

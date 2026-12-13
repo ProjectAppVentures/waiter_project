@@ -78,6 +78,40 @@ test('the template comes from the context and falls back to the embedded B1', as
   expect(useDinerStore.getState().template).toBe(DEFAULT_TEMPLATE)
 })
 
+// Falla si el motivo de suspensión se pierde o se conserva al volver a cargar una carta activa.
+test('distingue la suspensión de un 404 ordinario y limpia el aviso al reintentar', async () => {
+  const store = useDinerStore.getState
+  api.getEntry.mockRejectedValueOnce(new ApiError('Este restaurante no está disponible', 404, 'restaurant_unavailable'))
+  await store().load(keys)
+  expect(store()).toMatchObject({ entry: null, entryUnavailable: true })
+
+  api.getEntry.mockRejectedValueOnce(new ApiError('Mesa no encontrada', 404))
+  await store().load(keys)
+  expect(store()).toMatchObject({ entry: null, entryUnavailable: false, error: 'Mesa no encontrada' })
+
+  api.getEntry.mockResolvedValueOnce(entryOf())
+  await store().load(keys)
+  expect(store()).toMatchObject({ entry: entryOf(), entryUnavailable: false, error: null })
+})
+
+// Falla si la respuesta tardía de una sede suspendida tapa la carta activa del comensal.
+test('descarta la suspensión de la entrada anterior al cambiar de sede', async () => {
+  let rejectPrevious: (reason: Error) => void = () => undefined
+  api.getEntry.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectPrevious = reject }))
+  const pending = useDinerStore.getState().load(keys)
+
+  const secondKeys = { ...keys, venue: 'norte' }
+  const activeEntry = entryOf()
+  activeEntry.contexto.sede = { slug: 'norte', nombre: 'Norte' }
+  api.getEntry.mockResolvedValueOnce(activeEntry)
+  await useDinerStore.getState().load(secondKeys)
+  rejectPrevious(new ApiError('Este restaurante no está disponible', 404, 'restaurant_unavailable'))
+  await pending
+  expect(useDinerStore.getState()).toMatchObject({
+    keys: secondKeys, entry: activeEntry, entryUnavailable: false, error: null,
+  })
+})
+
 // Falla si la vista previa no parte de los tokens del catálogo (previsualizaría la paleta de la sede), si no manda sobre el contexto,
 // si sin catálogo no cae a la plantilla actual, o si quitar el parámetro no vuelve a lo guardado.
 test('the preview param overrides the template from the catalog and clears when removed', async () => {
@@ -225,13 +259,19 @@ test('deduplicates concurrent session requests so the account cookie is not repl
 })
 
 // Falla si en la vista previa se puede agregar, confirmar un pedido o simular un pago contra la API.
-test('preview cannot send a command, register an account or simulate a payment', async () => {
-  useDinerStore.setState({ keys, preview: DEFAULT_TEMPLATE })
-  await useDinerStore.getState().add(3, 1, '')
-  await useDinerStore.getState().confirm()
-  await useDinerStore.getState().simulatePay('tarjeta')
+test('preview preserves the cart and blocks ordering and payment', async () => {
+  const cart = { lineas: [1] } as never
+  useDinerStore.setState({ keys, preview: DEFAULT_TEMPLATE, session: { id: 's1' } as never, cart })
+  const { add, confirm, simulatePay } = useDinerStore.getState()
+
+  await add(3, 1, '')
+  const orderId = await confirm()
+  const payment = await simulatePay('tarjeta')
+
+  expect({ orderId, payment }).toEqual({ orderId: null, payment: null })
+  expect(useDinerStore.getState()).toMatchObject({ cart, order: null, payState: 'idle', payResult: null })
+  expect(useDinerStore.getState().error).toMatch(/vista previa/)
   expect(api.addLine).not.toHaveBeenCalled()
   expect(api.confirmOrder).not.toHaveBeenCalled()
   expect(api.simulatePayment).not.toHaveBeenCalled()
-  expect(useDinerStore.getState().error).toMatch(/vista previa/)
 })

@@ -1,17 +1,30 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 
 import { OrderDetailsPanel } from '@/components/orders/OrderDetailsPanel'
 import { DepositPanel } from '@/components/reservations/DepositPanel'
+import { ReservationWizard } from '@/components/reservations/ReservationWizard'
 import { SummaryStep } from '@/components/reservations/SummaryStep'
 import { TableStep } from '@/components/reservations/TableStep'
 import { emptyDraft, type ReservationDraft } from '@/lib/domain/reservations'
 import { messages } from '@/lib/i18n/messages'
 import { readPlan } from '@/lib/services/floorPlan'
-import { markDepositPaid, setDeposit, type AvailableTable, type ReservationDetail } from '@/lib/services/reservations'
+import { getAvailableTables, markDepositPaid, setDeposit, type AvailableTable, type ReservationDetail } from '@/lib/services/reservations'
+
+import { useAuthStore } from '@/lib/stores/authStore'
+import { useCatalogStore } from '@/lib/stores/catalogStore'
+import { useReservationsStore } from '@/lib/stores/reservationsStore'
+import type { Catalog, Floor, Table } from '@/lib/types'
 
 jest.mock('@/lib/services/floorPlan', () => ({ readPlan: jest.fn() }))
-jest.mock('@/lib/services/reservations', () => ({ markDepositPaid: jest.fn(), setDeposit: jest.fn() }))
+jest.mock('@/lib/services/reservations', () => ({
+  getAvailableTables: jest.fn(), getSlots: jest.fn(async () => []), markDepositPaid: jest.fn(), setDeposit: jest.fn(),
+}))
+jest.mock('@/lib/services/reservationHours', () => ({ getSchedule: jest.fn(async () => null) }))
+jest.mock('@/lib/services/productOptions', () => ({
+  loadMenuExtras: jest.fn(async () => ({ options: new Map(), descriptions: new Map() })),
+  loadTaxes: jest.fn(async () => []),
+}))
 const wrap = (ui: React.ReactElement) => render(<NextIntlClientProvider locale="es" messages={messages}>{ui}</NextIntlClientProvider>)
 const totals = { subtotal: 0, tax: 0, total: 0, taxNames: [] }
 const draft = (patch: Partial<ReservationDraft> = {}): ReservationDraft => ({ ...emptyDraft(), customerName: 'Ana', date: '2030-10-15', timeStart: 19.5, tableIds: [1], ...patch })
@@ -77,6 +90,54 @@ it('draws the real floor plan and joins free tables until the party fits', async
   expect(onSelect).toHaveBeenLastCalledWith([1])
   fireEvent.click(screen.getByRole('button', { name: /Continuar/ }))
   expect(onContinue).toHaveBeenCalled()
+})
+
+// Falla si las mesas de A1 llegan tarde y quitan la opción seleccionable del asistente de A2.
+it('WT-112 mantiene la mesa utilizable en A2 cuando la disponibilidad de A1 llega tarde', async () => {
+  const a1 = { id: 1, name: 'A1' }
+  const a2 = { id: 2, name: 'A2' }
+  const floor: Floor = { id: 21, name: 'Salón A2', tableIds: [201], hasBackground: false }
+  const table: Table = { id: 201, number: 12, floorId: floor.id, seats: 4, x: 40, y: 40, width: 110, height: 110, shape: 'square', color: null }
+  const available: AvailableTable = {
+    id: table.id, tableNumber: table.number, name: 'Mesa 12', seats: 4, floorId: floor.id, floorName: floor.name,
+    shape: 'square', status: 'available', available: true, reservedAt: false,
+  }
+  const catalog = { products: [], categories: [], floors: [floor], tables: [table] } as unknown as Catalog
+  let finishA1!: (tables: AvailableTable[]) => void
+  let finishA2!: (tables: AvailableTable[]) => void
+  const answerA1 = new Promise<AvailableTable[]>((resolve) => { finishA1 = resolve })
+  const answerA2 = new Promise<AvailableTable[]>((resolve) => { finishA2 = resolve })
+  jest.mocked(getAvailableTables).mockReturnValueOnce(answerA1).mockReturnValueOnce(answerA2)
+  jest.mocked(readPlan).mockRejectedValue(new Error('Sin plano guardado'))
+  const enterTableStep = (site: typeof a1, siteCatalog: Catalog) => {
+    useAuthStore.setState({ restaurant: site, session: null })
+    useCatalogStore.setState({ catalog: siteCatalog })
+    const store = useReservationsStore.getState()
+    store.openWizard()
+    store.setDraft({ date: '2030-10-15', timeStart: 19.5, people: 4 })
+    store.next()
+    return wrap(<ReservationWizard configId={site.id} onCreated={jest.fn()} />)
+  }
+
+  const visitA1 = enterTableStep(a1, { ...catalog, floors: [], tables: [] })
+  await waitFor(() => expect(getAvailableTables).toHaveBeenNthCalledWith(1, a1.id, '2030-10-15', 19.5, 4, '30'))
+  visitA1.unmount()
+  enterTableStep(a2, catalog)
+  await waitFor(() => expect(getAvailableTables).toHaveBeenNthCalledWith(2, a2.id, '2030-10-15', 19.5, 4, '30'))
+  await act(async () => { finishA2([available]); await answerA2 })
+
+  const mesaA2 = await screen.findByRole('button', { name: /^Mesa 12/ })
+  expect(mesaA2).toBeVisible()
+  fireEvent.click(mesaA2)
+  expect(screen.getByRole('button', { name: 'Continuar' })).toBeEnabled()
+
+  await act(async () => { finishA1([]); await answerA1 })
+  const retainedTable = screen.getByRole('button', { name: /^Mesa 12/ })
+  expect(retainedTable).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Quitar la mesa 12' }))
+  fireEvent.click(retainedTable)
+  fireEvent.click(screen.getByRole('button', { name: 'Continuar' }))
+  expect(useReservationsStore.getState()).toMatchObject({ stepIndex: 2, draft: { tableIds: [201] } })
 })
 
 const reservation = (patch: Partial<ReservationDetail> = {}): ReservationDetail => ({

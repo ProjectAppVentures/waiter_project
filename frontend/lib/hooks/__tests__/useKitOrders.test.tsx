@@ -82,3 +82,29 @@ it('estado por cuenta pedida y pedidos de emergencia pendientes', async () => {
   expect(result.current.statusOf(billing)).toBe('waiting_payment')
   expect(result.current.statusOf(cooking)).toBe('in_progress')
 })
+
+// Falla si una respuesta tardía entra en otra sede o un prepago acaba en los borradores del POS.
+it('limita el servicio por sede y mantiene los prepagos fuera de la lista de edición', async () => {
+  signIn()
+  const session = useAuthStore.getState().session!
+  const adopt = jest.fn()
+  const paid = kit(8, { state: 'paid' })
+  const draft = kit(9)
+  let finishOld: (orders: KitOrder[]) => void = () => undefined
+  useOrderStore.setState({ adoptOpenOrders: adopt })
+  jest.mocked(listKitOrders).mockReset()
+    .mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve }))
+    .mockResolvedValueOnce([paid, draft])
+    .mockResolvedValue([draft])
+  const service = renderHook(() => useKitOrders('service'))
+  await waitFor(() => expect(listKitOrders).toHaveBeenCalledWith(session.id, expect.any(Function), 'service', 1))
+  act(() => useAuthStore.setState({ session: { ...session, configId: 2 } }))
+  await waitFor(() => expect(service.result.current.orders).toEqual([paid, draft]))
+  await act(async () => { finishOld([kit(77)]) })
+  expect(service.result.current.orders).toEqual([paid, draft])
+  expect(adopt).toHaveBeenLastCalledWith([expect.objectContaining({ id: draft.id, state: 'draft' })], [])
+
+  const regular = renderHook(() => useKitOrders())
+  expect(regular.result.current.orders).toEqual([])
+  await waitFor(() => expect(regular.result.current.orders).toEqual([draft]))
+})

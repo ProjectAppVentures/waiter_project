@@ -19,7 +19,7 @@ type Scope =
   | { kind: 'public'; origin: string }
   | { kind: 'platform'; origin: string; landing: string; id: number; role: string; permissions: { reads: string[] } }
   | { kind: 'organization'; origin: string; landing: string; id: number; role: string; org: string; org_id: string;
-      site: { id: number; name: string }; assigned: number[]; eligible: number[]; permissions: PermisosPos }
+      site: { id: number; name: string }; assigned: number[]; eligible: number[]; permissions: PermisosPos; open_shift_id?: number }
 type Contexto = { mount_id: string; sha: string; owner: string; central: string; identity: { frontend: Identity; api: Identity } }
 type Seleccion = { actor: string | null; purpose: string; view: string }
 type Vinculo = { context: Contexto; selection: Seleccion; scope: Scope; case: string; attempt: string; expires_at: number }
@@ -112,7 +112,7 @@ async function acreditarSesion(page: Page, scope: Exclude<Scope, { kind: 'public
     leer<{ organization: { slug: string } }>(page, posApi + 'org', scope.org),
     leer<{ modules: string[]; can_charge: boolean; can_edit_inventory: boolean }>(
       page, posApi + 'settings?' + site, scope.org),
-    leer<{ shift: unknown }>(page, posApi + 'shifts/open?' + site, scope.org),
+    leer<{ shift: { id: number } | null }>(page, posApi + 'shifts/open?' + site, scope.org),
   ])
   const { account, restaurants, support } = identity.data
   exigir(account.id === scope.id && account.username === actor && account.role === scope.role && !support
@@ -125,7 +125,7 @@ async function acreditarSesion(page: Page, scope: Exclude<Scope, { kind: 'public
     && settings.data.can_charge === permissions.actions.includes('charge_orders')
     && settings.data.can_edit_inventory === permissions.actions.includes('edit_inventory'),
   'Los permisos efectivos de la sede difieren del perfil.')
-  exigir(cash.data.shift === null, 'La sede de la fixture debe conservar la caja cerrada.')
+  return cash.data.shift
 }
 
 async function abrirVista(page: Page, scope: Exclude<Scope, { kind: 'public' }>, view: string) {
@@ -189,8 +189,15 @@ export async function prepararSesionQa(page: Page, testInfo: TestInfo, input: So
     fase = 'la vista y el alcance autenticado'
     await abrirVista(page, scope, selection.view)
     await acreditarOrigen(page, scope.origin, context)
-    await acreditarSesion(page, scope, actor)
+    const shift = await acreditarSesion(page, scope, actor)
     exigir(page.url() === scope.origin + selection.view, 'La sesión salió de la vista del caso.')
+    if (scope.kind === 'organization' && scope.open_shift_id !== undefined) {
+      fase = 'la verificación del turno restaurado'
+      exigir(shift?.id === scope.open_shift_id, 'El turno abierto difiere del turno acreditado para la retoma.')
+    } else if (scope.kind === 'organization') {
+      fase = 'la verificación de caja cerrada'
+      exigir(shift === null, 'La sede de la fixture debe conservar la caja cerrada.')
+    }
   } catch {
     await page.context().close().catch(() => {})
     throw new Error('Sesión QA: falló ' + fase + '. Revisa el estado privado de la copia.')

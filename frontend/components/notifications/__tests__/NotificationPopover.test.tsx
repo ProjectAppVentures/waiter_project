@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { NextIntlClientProvider } from 'next-intl'
 
@@ -36,6 +36,7 @@ it('bell shows unread count, the popover filters by tab and marks all as read', 
   expect(popover).toHaveTextContent('Stock bajo')
   expect(popover).toHaveTextContent('Mesa A8')
   await userEvent.click(screen.getByRole('tab', { name: 'Cocina' }))
+  expect(within(popover).getByRole('link', { name: 'Ir a entregarlo' })).toHaveAttribute('href', '/salon?pedido=40')
   expect(popover).not.toHaveTextContent('Stock bajo')
   await userEvent.click(screen.getByRole('button', { name: 'Marcar todas como leídas' }))
   expect(markAllRead).toHaveBeenCalled()

@@ -72,7 +72,7 @@ it('opens the table detail on double click and exposes simultaneous service noti
   expect(within(table).getByTitle('Pide mesero')).toBeInTheDocument()
   expect(within(table).getByTitle('Sin enviar a cocina')).toBeInTheDocument()
   await userEvent.dblClick(table)
-  expect(onOpenTable).toHaveBeenCalledWith(2)
+  expect(onOpenTable).toHaveBeenCalledWith(2, table)
 })
 
 // Falla si arrastrar con el ratón no mueve el plano cuando cabe entero en pantalla (se veía la mano y nada se movía),

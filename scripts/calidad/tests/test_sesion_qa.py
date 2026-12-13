@@ -11,18 +11,18 @@ import pytest
 from test_lanzador_qa import ROOT, Fixture, mount as mount
 
 
-def session(mount, command, case, *extra, reference=None):
+def session(mount, command, case, *extra, reference=None, attempt="ci-1"):
     return subprocess.run(
         [sys.executable, str(mount.checkout / "scripts/calidad/sesion_qa.py"), command,
-         "--config", str(mount.config_path), "--caso", case, "--intento", "ci-1", *extra],
+         "--config", str(mount.config_path), "--caso", case, "--intento", attempt, *extra],
         cwd=mount.checkout, capture_output=True, input=reference, text=True, timeout=150,
     )
 
 
-def emitir(mount, case, purpose, view, *scope):
-    result = session(mount, "emitir", case, "--proposito", purpose, "--vista", view, *scope)
+def emitir(mount, case, purpose, view, *scope, attempt="ci-1"):
+    result = session(mount, "emitir", case, "--proposito", purpose, "--vista", view, *scope, attempt=attempt)
     assert result.returncode == 0, result.stderr
-    return {"config": str(mount.config_path), "caso": case, "intento": "ci-1",
+    return {"config": str(mount.config_path), "caso": case, "intento": attempt,
             "referencia": json.loads(result.stdout)["referencia"]}
 
 
@@ -36,6 +36,17 @@ def chromium(spec, control):
     if browser.returncode:
         salida = re.sub(r"\b[a-f0-9]{48}\b", "[referencia reservada]", browser.stdout + browser.stderr)
         pytest.fail(salida, pytrace=False)
+
+
+def control_m01(mount, sites):
+    return {
+        "m01": emitir(mount, "M-01", "preparacion", "/caja", "--actor", "mesero", "--sede", sites["Sede QA A1"]),
+        "site": int(sites["Sede QA A1"]), "sedeA2": int(sites["Sede QA A2"]), "sedeB": int(sites["Sede QA B1"]),
+        "copia": mount.mount, "sha": mount.config["sha"], "origins": mount.config["origins"],
+        "python": sys.executable,
+        "lectorNegocio": str(mount.checkout / "scripts/calidad/tests/leer_negocio_m01.py"),
+        "perfil": str(mount.directory / "perfil-config.json"),
+    }
 
 
 @pytest.mark.parametrize("mount", [True], indirect=True)
@@ -70,11 +81,10 @@ def test_sesion_por_roles_en_chromium_preserva_el_corpus(mount, tmp_path):
                "sites": {key: int(value) for key, value in sites.items()}}
     chromium("sesion.check.ts", control)
     site = int(sites["Sede QA A1"])
-    m01 = emitir(mount, "M-01", "preparacion", "/caja", "--actor", "mesero", "--sede", str(site))
     chromium("acceso.check.ts", {
-        "m01": m01, "site": site, "copia": mount.mount, "sha": mount.config["sha"], "origins": control["origins"],
+        **control_m01(mount, sites),
         "cajero": roles["cajero"], "plataforma": roles["plataforma"], "expired": expired, "previous": previous,
-        "meseroB": roles["mesero.b1"], "sedeB": int(sites["Sede QA B1"]),
+        "meseroB": roles["mesero.b1"],
     })
     mount.result("status", "listo")
     assert json.loads(mount.data_path.read_text()) == before
@@ -94,14 +104,10 @@ def test_sesion_por_roles_en_chromium_preserva_el_corpus(mount, tmp_path):
         try:
             peer.result("up", "creado", "--prepare")
             baseline = json.loads(peer.data_path.read_text())
-            peer_site = next(row["id"] for row in baseline["inventory"]["restaurants"] if row["name"] == "Sede QA A1")
+            peer_sites = {row["name"]: str(row["id"]) for row in baseline["inventory"]["restaurants"]}
             from_a = emitir(mount, "M-01", "preparacion", "/caja", "--actor", "mesero", "--sede", str(site))
             assert session(mount, "resolver", "M-01", reference=from_a["referencia"]).returncode == 0
-            fresh = emitir(peer, "M-01", "preparacion", "/caja", "--actor", "mesero", "--sede", str(peer_site))
-            chromium("acceso.check.ts", {
-                "m01": fresh, "ajena": from_a, "site": peer_site, "copia": peer.mount, "sha": peer.config["sha"],
-                "origins": peer.config["origins"],
-            })
+            chromium("acceso.check.ts", {**control_m01(peer, peer_sites), "ajena": from_a})
             assert session(mount, "resolver", "M-01", reference=from_a["referencia"]).returncode == 0
             peer.result("status", "listo")
             assert json.loads(peer.data_path.read_text()) == baseline

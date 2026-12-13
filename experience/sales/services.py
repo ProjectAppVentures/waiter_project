@@ -12,7 +12,7 @@ from django.db.models import Max, Q
 from django.utils import timezone
 
 from catalog.reading import CatalogData, tax_dict
-from catalog.services import number, restaurant_for, valid
+from catalog.services import number, reference, restaurant_for, valid
 from catalog.services import writing as catalog_writing
 from tenancy.http import payload, require
 from tenancy.models import Restaurant
@@ -312,25 +312,24 @@ def table_for(order, pk):
 
 @audited
 def create_order(account, raw, *, allow_empty=False, restaurant=None):
-    data = payload(
-        raw,
-        (
-            "restaurant_id",
-            "uuid",
-            "service",
-            "table_id",
-            "guests",
-            "baby_chair",
-            "customer_name",
-            "delivery_address",
-            "delivery_phone",
-            "note",
-            "lines",
-            "fire",
-            "created_at",
-        ),
-        ("restaurant_id", "uuid", "service", "lines", "fire"),
+    fields = (
+        "restaurant_id",
+        "uuid",
+        "service",
+        "table_id",
+        "guests",
+        "baby_chair",
+        "customer_name",
+        "delivery_address",
+        "delivery_phone",
+        "note",
+        "lines",
+        "fire",
+        "created_at",
     )
+    if account is not None:
+        fields += ("customer_id",)
+    data = payload(raw, fields, ("restaurant_id", "uuid", "service", "lines", "fire"))
     if account is not None:
         restaurant = restaurant_for(account, data["restaurant_id"])
     else:
@@ -376,6 +375,12 @@ def create_order(account, raw, *, allow_empty=False, restaurant=None):
         )
         for key, maximum in [("customer_name", 120), ("delivery_address", 500), ("delivery_phone", 40), ("note", 500)]:
             setattr(order, key, text(data.get(key, ""), maximum))
+        customer_id = data.get("customer_id")
+        if customer_id is not None:
+            from loyalty.models import Customer
+
+            order.customer = reference(Customer, org, customer_id, active=True)
+            order.customer_name = order.customer.name
         if order.service == "dine_in":
             valid(data.get("table_id") is not None, "Selecciona una mesa para comer aquí.")
             order.table = table_for(order, data["table_id"])

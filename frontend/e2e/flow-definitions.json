@@ -89,8 +89,8 @@
         "waiter con vista history"
       ],
       "priority": "P4",
-      "description": "La cuenta delega la impresión al navegador, sin estado posterior verificable por la aplicación.",
-      "expectedSpecs": 0
+      "description": "Historial prepara el comprobante del pedido seleccionado, con sus importes y pagos persistidos. Se comprueba el DOM imprimible y la llamada de impresión simulada.",
+      "outcomes": ["display"]
     },
     "pos-login-logout": {
       "name": "Salir de la sesión y recargar sin conexión",
@@ -109,6 +109,30 @@
         "display"
       ]
     },
+    "pos-tables-detail-focus": {
+      "name": "Ubicar y devolver el foco del detalle de Mesas",
+      "module": "pos-mesas",
+      "roles": [
+        "waiter"
+      ],
+      "priority": "P1",
+      "description": "Al abrir el prepago listo desde Servicio, el foco entra en Cerrar. Al cerrar con mouse o Escape, vuelve al selector del mismo pedido cuando sigue disponible.",
+      "outcomes": [
+        "success"
+      ]
+    },
+    "pos-tables-service-layout": {
+      "name": "Cambiar de piso y abrir una mesa con Servicio visible",
+      "module": "pos-mesas",
+      "roles": [
+        "waiter"
+      ],
+      "priority": "P1",
+      "description": "Desde Mesas con caja abierta, Sofía cambia entre dos pisos y abre el detalle de su pedido en el plano. Servicio conserva los listos, los pendientes de envío y las llamadas sin superponerse a los controles a 390, 768 y 1280 px CSS.",
+      "outcomes": [
+        "success"
+      ]
+    },
     "pos-orders-review": {
       "name": "Buscar y filtrar pedidos",
       "module": "pos-pedidos",
@@ -122,6 +146,18 @@
         "failure"
       ]
     },
+    "pos-order-customer": {
+      "name": "Seleccionar un cliente de la organización al crear un pedido",
+      "module": "pos-pedidos",
+      "roles": [
+        "waiter"
+      ],
+      "priority": "P1",
+      "description": "El mesero vincula un cliente de su organización desde Mesas y puede crear un pedido sin cliente.",
+      "outcomes": [
+        "success"
+      ]
+    },
     "pos-order-create": {
       "name": "Crear un pedido con el precio final de la carta",
       "module": "pos-pedidos",
@@ -133,6 +169,20 @@
       "outcomes": [
         "success",
         "display"
+      ]
+    },
+    "team-equal-shift-access": {
+      "name": "Guardar el turno con horas iguales y entrar a Laureles",
+      "module": "consola-organizacion",
+      "roles": [
+        "owner",
+        "admin",
+        "waiter"
+      ],
+      "priority": "P1",
+      "description": "El dueño guarda Entra y Sale en 06:00 y relee a Mateo de Laureles. A la hora del rechazo anterior, el mesero entra y se registra su asistencia. El dueño y la encargada de Laureles conservan el aviso del rechazo inicial.",
+      "outcomes": [
+        "success"
       ]
     },
     "organization-console-navigation": {
@@ -166,6 +216,14 @@
         "failure",
         "display"
       ]
+    },
+    "platform-organization-detail": {
+      "name": "Consultar una ficha de organización en la plataforma",
+      "module": "consola-plataforma",
+      "roles": ["admin"],
+      "priority": "P1",
+      "description": "Clientes abre la ficha de una organización con o sin dueño. Módulos e Historial muestran los datos del cliente elegido y las acciones de cuenta corresponden al dueño activo o pendiente.",
+      "outcomes": ["success", "display"]
     },
     "pos-order-add-round": {
       "name": "Agregar una ronda a un pedido existente",

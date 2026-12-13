@@ -1,6 +1,6 @@
 """Rutas T2 de pedidos y caja con permisos y alcance por restaurante."""
 
-from django.db.models import Count, DecimalField, F, Q, Sum, Value
+from django.db.models import Count, DecimalField, Exists, F, OuterRef, Q, Sum, Value
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 from rest_framework.response import Response
@@ -12,7 +12,7 @@ from tenancy.http import payload, require
 
 from . import services as s
 from .cash import close, closing, shift_dict
-from .models import CashMove, CashShift, Order, PaymentMethod
+from .models import CashMove, CashShift, Order, OrderLine, PaymentMethod
 from .policy import permit
 from .reading import fields, order_dict, order_response, orders, person
 
@@ -23,10 +23,21 @@ class OrdersView(PosView):
             return Response(order_response(s.get_order(self.account, pk)))
         restaurant = restaurant_for(self.account, request.query_params.get("restaurant_id"))
         state = request.query_params.get("state", "open")
-        valid(state in ("open", "paid"))
+        valid(state in ("open", "paid", "service"))
         qs = orders().filter(restaurant=restaurant)
-        if state == "open":
-            qs = qs.filter(state="draft", shift__state="open").exclude(reservation__state="confirmed")
+        if state in ("open", "service"):
+            drafts = Q(state="draft") & ~Q(reservation__state="confirmed")
+            if state == "service":
+                permit(self.account, "tables")
+                ready_lines = OrderLine.objects.filter(
+                    order_id=OuterRef("pk"), cancelled=False, course__fired_at__isnull=False,
+                    served_at__isnull=True, course__served_at__isnull=True,
+                ).filter(Q(ready_at__isnull=False) | Q(course__ready_at__isnull=False))
+                prepaid = Q(state="paid", origin="diner", channel="menu", service="dine_in",
+                            table__floor__restaurant=restaurant) & Q(Exists(ready_lines))
+                qs = qs.filter(drafts | prepaid, shift__state="open")
+            else:
+                qs = qs.filter(drafts, shift__state="open")
         else:
             qs = qs.filter(state="paid")
             if request.query_params.get("from") or request.query_params.get("to"):

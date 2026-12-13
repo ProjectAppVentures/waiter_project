@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
+
 import { expect, type Locator, type Page } from '@playwright/test'
 
 import { createPendingCheckout, expectNoHorizontalDocumentOverflow, expectReachable, qaApi } from '../helpers/ronda'
@@ -168,5 +171,135 @@ test('el cobro en emergencia conserva $ 11.900 y cambio de $ 8.100', {
     }).toEqual({ total: 11900, tax: 1900, state: 'paid', paid: 11900, change: 8100 })
   } finally {
     await context.setOffline(false)
+  }
+})
+
+
+type OrderCustomer = { id: number; name: string }
+type CustomerCase = {
+  site: { id: number; tableId: number; number: number }
+  neighbor: { tableId: number; number: number }
+  waiter: { id: number; login: string; password: string }
+  products: { name: string }[]
+  query: string
+  ownCustomer: OrderCustomer
+  foreignCustomer: OrderCustomer
+}
+type LinkedOrder = {
+  id: number
+  table_id: number
+  customer_id: number | null
+  customer_name: string
+  waiter: { id: number }
+  payments: unknown[]
+}
+
+async function openOrderFromTable(page: Page, table: number) {
+  await page.getByRole('button', { name: 'Mesa ' + table + ': Disponible', exact: true }).click()
+  await page.getByRole('toolbar', { name: 'Mesa seleccionada:', exact: true })
+    .getByRole('button', { name: 'Crear pedido', exact: true }).click()
+  await expect(page).toHaveURL(/\/salon\/nuevo\?mesa=/)
+}
+
+async function submitTableOrder(page: Page, product: string) {
+  await page.getByRole('button', { name: 'Continuar', exact: true }).click()
+  const menu = page.getByRole('region', { name: 'Lista del menú', exact: true })
+  await menu.getByRole('textbox', { name: 'Buscar plato', exact: true }).fill(product)
+  await menu.getByRole('listitem').filter({ hasText: product }).getByRole('button', { name: 'Agregar', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Agregar plato', exact: true }).getByRole('button', { name: 'Agregar al carrito', exact: true }).click()
+  await page.getByRole('button', { name: 'Continuar', exact: true }).click()
+  const [response] = await Promise.all([
+    page.waitForResponse((reply) => reply.request().method() === 'POST' && reply.url().endsWith('/api/pos/v1/orders')),
+    page.getByRole('button', { name: 'Crear pedido y enviar a cocina', exact: true }).click(),
+  ])
+  expect(response.status()).toBe(201)
+  const { order } = await response.json() as { order: LinkedOrder }
+  await expect(page).toHaveURL(/\/salon$/)
+  return (await qaApi<{ order: LinkedOrder }>(page, 'orders/' + order.id)).order
+}
+
+// Falla si desde Mesas sólo se puede escribir el nombre, si la selección pierde el ID o si el cliente se vuelve obligatorio.
+test('WT-121 · selecciona cliente propio y guarda sin cliente', {
+  tag: ['@flow:pos-order-customer', '@outcome:success'],
+}, async ({ page, browser }, testInfo) => {
+  test.setTimeout(100_000)
+  const seed = resolve(__dirname, '../../../scripts/calidad/servicio_ronda.py')
+  const data = JSON.parse(execFileSync(process.env.PYTHON ?? 'python', [seed, 'seed-wt121'], { encoding: 'utf8' })) as CustomerCase
+  await page.goto('/dashboard')
+  await qaApi(page, 'shifts', { method: 'POST', data: { restaurant_id: data.site.id, opening_cash: 0, notes: 'QA WT-121' } })
+  await qaApi(page, 'settings?restaurant_id=' + data.site.id, { method: 'PATCH', data: { kitchen_prepay_roles: [] } })
+
+  const context = await browser.newContext({
+    baseURL: process.env.POS_URL ?? 'http://127.0.0.1:3117', serviceWorkers: 'block',
+    storageState: { cookies: [], origins: [] }, viewport: { width: 1440, height: 900 },
+  })
+  try {
+    const waiter = await context.newPage()
+    await waiter.goto('/login')
+    const signIn = waiter.getByRole('button', { name: 'Entrar', exact: true })
+    await expect(async () => {
+      await waiter.getByLabel('Usuario o correo', { exact: true }).fill(data.waiter.login, { timeout: 2_000 })
+      await waiter.getByLabel('Contraseña', { exact: true }).fill(data.waiter.password, { timeout: 2_000 })
+      await expect(signIn).toBeEnabled({ timeout: 1_000 })
+    }).toPass({ timeout: 15_000 })
+    await signIn.click()
+    await expect(waiter).toHaveURL(/\/salon$/, { timeout: 30_000 })
+
+    const lookup = await qaApi<{ customers: OrderCustomer[] }>(waiter, 'customers?q=' + encodeURIComponent(data.query))
+    const visibleIds = lookup.customers.map((customer) => customer.id)
+    expect(visibleIds).toEqual([data.ownCustomer.id])
+    const initial = await qaApi<{ orders: LinkedOrder[] }>(waiter, 'orders?restaurant_id=' + data.site.id)
+    expect(initial.orders).toHaveLength(0)
+    await openOrderFromTable(waiter, data.site.number)
+    await expect(waiter.getByRole('textbox', { name: 'Nombre del cliente', exact: true })).toBeVisible()
+
+    const entry = testInfo.outputPath('wt121-asistente.png')
+    await waiter.screenshot({ path: entry })
+    await testInfo.attach('WT-121 · asistente', { path: entry, contentType: 'image/png' })
+    await testInfo.attach('WT-121 · contexto inicial', {
+      contentType: 'application/json',
+      body: JSON.stringify({
+        restaurant: data.site.id, actor: data.waiter.id, own: data.ownCustomer.id,
+        foreign: data.foreignCustomer.id, visibleIds, initialOrders: initial.orders.length,
+      }),
+    })
+
+    const search = waiter.getByRole('textbox', { name: 'Buscar cliente registrado', exact: true })
+    await expect(search).toBeVisible({ timeout: 5_000 })
+    await search.fill(data.query)
+    const ownChoice = waiter.getByRole('button', { name: data.ownCustomer.name, exact: true })
+    await expect(ownChoice).toBeVisible()
+    await expect(waiter.getByRole('button', { name: data.foreignCustomer.name, exact: true })).toHaveCount(0)
+    await ownChoice.click()
+    await expect(waiter.getByRole('textbox', { name: 'Nombre del cliente', exact: true })).toHaveValue(data.ownCustomer.name)
+    const selected = testInfo.outputPath('wt121-cliente-elegido.png')
+    await waiter.screenshot({ path: selected })
+    await testInfo.attach('WT-121 · cliente elegido', { path: selected, contentType: 'image/png' })
+    const linked = await submitTableOrder(waiter, data.products[0].name)
+    expect(linked).toMatchObject({
+      table_id: data.site.tableId, customer_id: data.ownCustomer.id, customer_name: data.ownCustomer.name,
+      waiter: { id: data.waiter.id }, payments: [],
+    })
+
+    await openOrderFromTable(waiter, data.neighbor.number)
+    await expect(waiter.getByRole('textbox', { name: 'Nombre del cliente', exact: true })).toHaveValue('')
+    const unlinked = await submitTableOrder(waiter, data.products[0].name)
+    expect(unlinked).toMatchObject({
+      table_id: data.neighbor.tableId, customer_id: null, customer_name: '',
+      waiter: { id: data.waiter.id }, payments: [],
+    })
+    const orders = await qaApi<{ orders: LinkedOrder[] }>(waiter, 'orders?restaurant_id=' + data.site.id)
+    expect(orders.orders.map((order) => order.id).sort((a, b) => a - b)).toEqual([linked.id, unlinked.id].sort((a, b) => a - b))
+    await waiter.goto('/organizacion/clientes')
+    await expect(waiter).not.toHaveURL(/\/organizacion\/clientes\/?$/)
+    await testInfo.attach('WT-121 · pedidos y ámbito', {
+      contentType: 'application/json',
+      body: JSON.stringify({
+        restaurant: data.site.id, actor: data.waiter.id,
+        orders: [linked, unlinked].map((order) => ({ id: order.id, table: order.table_id, customer: order.customer_id, payments: order.payments.length })),
+      }),
+    })
+  } finally {
+    await context.close()
   }
 })

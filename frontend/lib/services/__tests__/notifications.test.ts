@@ -10,6 +10,19 @@ it('lee los avisos de la sesión propia', async () => {
  expect((await listNotifications(7))[0]).toMatchObject({ id: 4, action: 'request_ingredient', read: false, at: '2026-10-02T12:00:00Z' })
  expect(m).toHaveBeenCalledWith('notifications?limit=50')
 })
+// Falla si el aviso de un plato listo pierde el pedido que Mesas debe abrir.
+it('traslada el ID del pedido del aviso de cocina al enlace de entrega', async () => {
+ const ready = {
+   id: 5, kind: 'kitchen', title: 'Plato listo para servir', body: 'Pollo · Mesa 1',
+   action: 'serve', action_done: false, read: false, created_at: '2026-10-02T12:00:00Z',
+ }
+ m.mockResolvedValue({ notifications: [{ ...ready, order_id: 40 }, { ...ready, id: 6 }] })
+ const notices = await listNotifications()
+ expect(notices).toMatchObject([
+   { id: 5, resModel: 'pos.order', resId: 40 },
+   { id: 6, resModel: null, resId: null },
+ ])
+})
 // Falla si marcar como leído solo cambia el dispositivo.
 it('marca los avisos en el servidor', async () => {
  m.mockResolvedValue({ ok: true }); await markAllRead(); await markRead([4, 5])

@@ -1,6 +1,10 @@
-import { expect, test as base, type BrowserContext, type Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
 
-import { expectNoHorizontalDocumentOverflow, expectReachable } from '../helpers/ronda'
+import { expect, test as base, type BrowserContext, type Page, type Response } from '@playwright/test'
+import type { OrganizationModules, OrganizationOwner } from '@/lib/services/core/platform'
+
+import { expectNoHorizontalDocumentOverflow, expectReachable, qaApi } from '../helpers/ronda'
 import { test as ownerTest } from '../helpers/rondaFixture'
 import { RONDA_VIEWPORTS, type RondaViewport } from '../helpers/viewports'
 
@@ -145,3 +149,234 @@ for (const viewport of RONDA_VIEWPORTS) {
     })
   })
 }
+
+
+type ShiftActor = { id: number; login: string; password: string }
+type EqualShiftFixture = { org: string; ownerId: number; venueId: number; mateo: ShiftActor; admin: ShiftActor }
+type EqualShiftState = {
+  shift: [number, number]; restaurants: number[]; sessions: number[]
+  attendance: { id: number; check_out: string | null }[]; recipients: number[]
+}
+
+const shiftFixturePath = resolve(__dirname, '../../../scripts/calidad/turno_igual_ronda.py')
+
+function shiftFixture<T>(...args: string[]): T {
+  return JSON.parse(execFileSync(process.env.PYTHON ?? 'python', [shiftFixturePath, ...args], { encoding: 'utf8' })) as T
+}
+
+async function submitLogin(page: Page, actor: Pick<ShiftActor, 'login' | 'password'>) {
+  const submit = page.getByRole('button', { name: 'Entrar', exact: true })
+  await expect(async () => {
+    await page.getByLabel('Usuario o correo', { exact: true }).fill(actor.login, { timeout: 2_000 })
+    await page.getByLabel('Contraseña', { exact: true }).fill(actor.password, { timeout: 2_000 })
+    await expect(submit).toBeEnabled({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  await submit.click()
+}
+
+// Falla si Guardar rechaza dos horas iguales o si, a la misma hora de la negativa inicial, Mateo sigue fuera de turno.
+ownerTest('WT-118 · guarda las dos horas iguales en Equipo y Mateo entra desde Laureles', {
+  tag: ['@flow:team-equal-shift-access', '@outcome:success'],
+}, async ({ page, browser }) => {
+  ownerTest.setTimeout(110_000)
+  const data = shiftFixture<EqualShiftFixture>('seed')
+  const baseURL = process.env.POS_URL ?? 'http://127.0.0.1:3117'
+  const empty = { cookies: [], origins: [] }
+  const mateoContext = await browser.newContext({ baseURL, storageState: empty })
+  const adminContext = await browser.newContext({ baseURL, storageState: empty })
+  const readState = () => shiftFixture<EqualShiftState>('state', String(data.mateo.id))
+  const recipients = [data.ownerId, data.admin.id].sort((a, b) => a - b)
+  const denied = 'Estás fuera de tu horario de acceso. Tu turno es 06:00–08:00.'
+  const notice = 'Mateo WT-118 intentó entrar a las 13:19, fuera de su turno (06:00–08:00)'
+  const name = 'Mateo WT-118'
+  try {
+    const mateo = await mateoContext.newPage()
+    await mateo.goto('/login')
+    await submitLogin(mateo, data.mateo)
+    await expect(mateo.getByText(denied, { exact: true })).toBeVisible()
+    await expect(mateo).toHaveURL(/\/login$/)
+    expect(readState()).toEqual({
+      shift: [6, 8], restaurants: [data.venueId], sessions: [], attendance: [], recipients,
+    })
+
+    await page.goto('/dashboard')
+    await page.getByRole('button', { name: /Notificaciones/ }).click()
+    await expect(page.getByRole('dialog', { name: 'Notificaciones' }).getByText(notice, { exact: true })).toBeVisible()
+
+    const admin = await adminContext.newPage()
+    await admin.goto('/login')
+    await submitLogin(admin, data.admin)
+    await expect(admin).toHaveURL(/\/dashboard$/)
+    await expect(admin.getByRole('region', { name: 'Para atender ahora' }).getByText(notice, { exact: true })).toBeVisible()
+
+    await page.goto('/organizacion')
+    await page.getByRole('navigation', { name: 'Consola de la organización' }).getByRole('link', { name: 'Equipo' }).click()
+    await expect(page).toHaveURL(/\/organizacion\/equipo$/)
+    const row = page.getByRole('row', { name: new RegExp('^' + name) })
+    const editor = page.getByRole('dialog', { name: 'Editar a ' + name })
+    await row.getByRole('button', { name: 'Editar', exact: true }).click()
+    await expect(editor.getByLabel('Entra')).toHaveValue('06:00')
+    await expect(editor.getByLabel('Sale')).toHaveValue('08:00')
+    await editor.getByLabel('Sale').fill('06:00')
+    const saving = page.waitForResponse((response) => response.request().method() === 'PATCH'
+      && new URL(response.url()).pathname.endsWith('/team/' + data.mateo.id))
+    await editor.getByRole('button', { name: 'Guardar', exact: true }).click()
+    const saved = await saving
+    expect(saved.status()).toBe(200)
+    expect(await saved.json()).toMatchObject({ person: { id: data.mateo.id, shift: { from: 6, to: 6 } } })
+    await expect(page.getByText('Guardamos los cambios de ' + name + '.', { exact: true })).toBeVisible()
+    await page.reload()
+    await row.getByRole('button', { name: 'Editar', exact: true }).click()
+    await expect(editor.getByLabel('Entra')).toHaveValue('06:00')
+    await expect(editor.getByLabel('Sale')).toHaveValue('06:00')
+    await expect(editor.getByRole('radio', { name: 'Laureles WT-118' })).toBeChecked()
+    expect(readState()).toMatchObject({ shift: [6, 6], restaurants: [data.venueId], sessions: [], attendance: [] })
+
+    await submitLogin(mateo, data.mateo)
+    await expect(mateo).toHaveURL(/\/caja$/)
+    await expect(mateo.getByText('Laureles WT-118', { exact: true })).toBeVisible()
+    const me = await qaApi<{ attendance_id: number }>(mateo, 'auth/me')
+    const final = readState()
+    expect(final).toEqual({
+      shift: [6, 6], restaurants: [data.venueId], sessions: [data.venueId],
+      attendance: [{ id: me.attendance_id, check_out: null }], recipients,
+    })
+  } finally {
+    await adminContext.close()
+    await mateoContext.close()
+  }
+})
+
+
+type FichaWT122 = {
+  organization: { id: string; slug: string; name: string; owner: OrganizationOwner | null }
+  owner: OrganizationOwner | null
+  restaurants: { id: number; name: string }[]
+  audit: { id: number; action: string; organization: string; at: string }[]
+}
+
+// Falla si el detalle 200 sin dueño cae antes de mostrar los módulos y el historial del cliente elegido de la lista.
+base('WT-122 · abre Módulos e Historial para una organización sin dueño', {
+  tag: ['@flow:platform-organization-detail', '@outcome:success', '@outcome:display'],
+}, async ({ browser, baseURL, page }, testInfo) => {
+  const plataforma = '/experience/api/platform/v1'
+  const clientes = plataforma + '/organizations'
+  const testigo = { slug: 'qa-wt122-sin-dueno', name: 'Cliente WT-122 sin dueño', local: 'Local testigo WT-122' }
+  const rutaTestigo = clientes + '/' + testigo.slug
+  const errores: string[] = []
+  const escrituras: string[] = []
+  const respuestasModulos: Response[] = []
+
+  page.on('pageerror', error => errores.push(error.message))
+  page.on('response', response => {
+    if (response.request().method() === 'GET' && new URL(response.url()).pathname === rutaTestigo + '/modules') {
+      respuestasModulos.push(response)
+    }
+  })
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if ((path === rutaTestigo || path.startsWith(rutaTestigo + '/')) && !['GET', 'HEAD'].includes(request.method())) {
+      escrituras.push(request.method() + ' ' + path)
+    }
+  })
+
+  const abrirFicha = async (slug: string, name: string): Promise<FichaWT122> => {
+    const lectura = page.waitForResponse(r => new URL(r.url()).pathname === clientes + '/' + slug && r.request().method() === 'GET')
+    await page.getByRole('link', { name, exact: true }).click()
+    const response = await lectura
+    expect(response.status()).toBe(200)
+    const ficha: FichaWT122 = await response.json()
+    expect(ficha.organization).toMatchObject({ slug, name })
+    await expect(page).toHaveURL(new RegExp('/platform/clientes/' + slug + '$'))
+    return ficha
+  }
+  const lista = page.getByRole('navigation', { name: 'Consola de ProjectApp' }).getByRole('link', { name: 'Clientes', exact: true })
+  const seccionDueno = page.getByRole('heading', { name: 'Dueño', exact: true }).locator('..')
+  const comprobarDueno = async (
+    ficha: FichaWT122, estado: OrganizationOwner['status'], texto: string, accion: string,
+  ) => {
+    expect(ficha.owner?.status).toBe(estado)
+    if (!ficha.owner) throw new Error('La ficha de control requiere una cuenta de dueño.')
+    for (const dato of [ficha.owner.name, ficha.owner.username, ficha.owner.email, texto]) {
+      await expect(seccionDueno.getByText(dato, { exact: true })).toBeVisible()
+    }
+    await expect(seccionDueno.getByRole('button', { name: accion, exact: true })).toBeEnabled()
+  }
+
+  await page.goto('/login')
+  await submitLogin(page, { login: 'administra.wt122.qa', password: 'Waiter-WT122-QA-2026!' })
+  await page.getByLabel('Código de verificación', { exact: true }).fill('a122f4c6e8')
+  await page.getByRole('button', { name: 'Verificar y entrar', exact: true }).click()
+  await expect(page).toHaveURL(/\/platform$/)
+  const sesion = await page.request.get(plataforma + '/auth/me')
+  expect(sesion.status()).toBe(200)
+  const { user: actor } = await sesion.json()
+  expect(actor.role).toBe('admin')
+  const activa = await abrirFicha('qa-x0', 'Waiter QA x0')
+  await comprobarDueno(activa, 'active', 'Activa', 'Restablecer su contraseña')
+
+  await lista.click()
+  const ficha = await abrirFicha(testigo.slug, testigo.name)
+  expect(ficha.owner).toBeNull()
+  expect(ficha.organization.owner).toBeNull()
+  expect(ficha.organization.id).not.toBe(activa.organization.id)
+  try {
+    await expect(page.getByRole('heading', { name: testigo.name, exact: true })).toBeVisible({ timeout: 8000 })
+  } finally {
+    await testInfo.attach('detalle WT-122', {
+      body: JSON.stringify({
+        http: 200, actor: { id: actor.id, role: actor.role }, id: ficha.organization.id,
+        slug: ficha.organization.slug, owner: ficha.owner, errores,
+      }),
+      contentType: 'application/json',
+    })
+    await testInfo.attach('ficha testigo WT-122', { body: await page.screenshot(), contentType: 'image/png' })
+  }
+  await expect(seccionDueno.getByText('Sin dueño activo', { exact: true })).toBeVisible()
+  await expect(seccionDueno.getByRole('button')).toHaveCount(0)
+
+  await expect.poll(() => respuestasModulos.map(response => response.status())).toContain(200)
+  const respuestaModulos = respuestasModulos.find(response => response.status() === 200)
+  if (!respuestaModulos) throw new Error('No llegó la lectura de módulos del cliente testigo.')
+  const modulos: OrganizationModules = await respuestaModulos.json()
+  expect(ficha.restaurants).toEqual([expect.objectContaining({ name: testigo.local })])
+  expect(modulos.restaurants).toEqual([expect.objectContaining({ id: ficha.restaurants[0].id, name: testigo.local })])
+  expect(modulos.organization.find(row => row.key === 'inventario')).toMatchObject({ active: true, source: 'plan' })
+  expect(modulos.restaurants[0].modules.find(row => row.key === 'inventario')).toMatchObject({ active: true, source: 'plan' })
+  const tabla = page.getByRole('table', { name: 'Módulos por local', exact: true })
+  await expect(tabla.getByRole('columnheader', { name: testigo.local, exact: true })).toBeVisible()
+  const inventario = tabla.getByRole('row', { name: /^Inventario\b/ })
+  await expect(inventario.getByText('Del plan', { exact: true })).toHaveCount(2)
+
+  const historial = page.getByRole('heading', { name: 'Historial', exact: true }).locator('..')
+  expect(ficha.audit).toEqual([expect.objectContaining({ action: 'organization.updated', organization: ficha.organization.id })])
+  const evento = ficha.audit[0]
+  const fecha = await page.evaluate(iso => new Date(iso).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' }), evento.at)
+  const registro = historial.getByRole('listitem').filter({ hasText: 'Datos o plan actualizados' })
+  await expect(registro.getByText(fecha, { exact: true })).toBeVisible()
+  expect(errores).toEqual([])
+  await testInfo.attach('módulos e historial WT-122', {
+    body: JSON.stringify({
+      local: modulos.restaurants[0].id, inventario: 'plan', evento: { ...evento, fecha },
+      errores, accionesDeEscritura: escrituras,
+    }),
+    contentType: 'application/json',
+  })
+
+  await lista.click()
+  await page.getByRole('button', { name: 'Más acciones de ' + testigo.name, exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: 'Abrir su Waiter', exact: true })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /invitación|contraseña/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  const pendiente = await abrirFicha('qa-wt122-pendiente', 'Cliente WT-122 invitación pendiente')
+  await comprobarDueno(pendiente, 'pending', 'Invitación pendiente', 'Reenviar invitación')
+  expect(escrituras).toEqual([])
+
+  const sinSesion = await browser.newContext({ baseURL })
+  try {
+    expect((await sinSesion.request.get(rutaTestigo)).status()).toBe(401)
+    expect((await sinSesion.request.get(rutaTestigo + '/modules')).status()).toBe(401)
+  } finally {
+    await sinSesion.close()
+  }
+})

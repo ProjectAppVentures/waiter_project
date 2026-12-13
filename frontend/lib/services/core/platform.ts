@@ -11,7 +11,7 @@ export interface Organization {
   id: string; slug: string; name: string; legal_name: string; tax_id: string; billing_email: string; billing_contact: string
   plan: string; monthly_price: number; status: OrganizationStatus; trial_ends: string | null; max_restaurants: number
   timezone: string; suspended_at: string | null; suspended_reason: string; created_at: string
-  owner?: OrganizationOwner; restaurants_count?: number
+  owner?: OrganizationOwner | null; restaurants_count?: number
   // Plan X: precios del cliente (lo que se aparta del estándar), los que se aplican y su saldo a favor.
   pricing?: ClientPricing; effective_pricing?: EffectivePricing; account_credit?: number
 }
@@ -23,7 +23,7 @@ export interface OrganizationInput {
   pricing?: ClientPricing
 }
 export interface AuditEntry { id: string; action: string; detail: Record<string, unknown>; at: string; actor: { name: string } | null }
-export interface OrganizationDetail { organization: Organization; owner: OrganizationOwner; restaurants: { id: string; slug: string; name: string }[]; audit: AuditEntry[] }
+export interface OrganizationDetail { organization: Organization; owner: OrganizationOwner | null; restaurants: { id: string; slug: string; name: string }[]; audit: AuditEntry[] }
 
 const platform = <T>(path: string, options: Parameters<typeof coreFetch>[1] = {}) => coreFetch<T>(path, { ...options, scope: 'platform' })
 

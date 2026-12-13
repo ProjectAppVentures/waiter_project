@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from 'next-intl'
 
 import SalonPage from '@/app/(waiter)/(pos)/salon/page'
 import { messages } from '@/lib/i18n/messages'
+import type { KitOrder } from '@/lib/domain/orderState'
 import { useNetworkStore } from '@/lib/offline/network'
 import { deleteFloor, readPlan } from '@/lib/services/floorPlan'
 import { fireUnsentLines } from '@/lib/services/kitchen'
@@ -15,13 +16,16 @@ import { useOrderStore } from '@/lib/stores/orderStore'
 import { toast } from '@/lib/stores/toastStore'
 
 let mockAsked: string | null = null
+let mockOrderId: string | null = null
+let mockServiceOrders: KitOrder[] = []
+let mockHiddenServiceTable: number | null = null
 const push = jest.fn()
 // La dirección cambia al reemplazarla, como en el navegador: así ?elegir=mesa deja de estar.
-const replace = jest.fn(() => { mockAsked = null })
+const replace = jest.fn(() => { mockAsked = null; mockOrderId = null })
 const mockRouter = { push, replace }
 const mockRefreshOrders = jest.fn(async () => undefined)
-jest.mock('next/navigation', () => ({ useRouter: () => mockRouter, useSearchParams: () => ({ get: () => mockAsked }) }))
-jest.mock('@/lib/hooks/useKitOrders', () => ({ useKitOrders: () => ({ orders: [], loaded: true, refresh: mockRefreshOrders }) }))
+jest.mock('next/navigation', () => ({ useRouter: () => mockRouter, useSearchParams: () => ({ get: (key: string) => key === 'pedido' ? mockOrderId : mockAsked }) }))
+jest.mock('@/lib/hooks/useKitOrders', () => ({ useKitOrders: () => ({ orders: mockServiceOrders, loaded: true, refresh: mockRefreshOrders }) }))
 jest.mock('@/lib/hooks/useOrderLocations', () => ({ useOrderLocations: () => ({}) }))
 jest.mock('@/lib/services/pantry', () => ({ imageUrl: (id: number) => `/img/${id}` }))
 jest.mock('@/lib/services/floorPlan', () => ({ deleteFloor: jest.fn(), floorBackgroundUrl: () => '/fondo.png', readPlan: jest.fn() }))
@@ -36,7 +40,7 @@ jest.mock('@/lib/stores/toastStore', () => ({ toast: jest.fn() }))
 // Los hijos del plano tienen sus propias pruebas: aquí son botones que exponen lo que la pantalla les pasa.
 type View = { table: { id: number; number: number }; state: string; orderId: number | null }
 jest.mock('@/components/tables/FloorPane', () => ({
-  FloorPane: ({ floor, views, selectedId, onSelect, onOpenTable, header, controls, pickFree, codeFor, onVisibleTables }: { floor: { id: number; name: string }; views: View[]; codeFor: (v: View) => string | null; onVisibleTables: (id: number, ids: number[] | null) => void; selectedId: number | null; onSelect: (id: number) => void; onOpenTable?: (id: number) => void; header: React.ReactNode; controls: React.ReactNode; pickFree: boolean }) => (
+  FloorPane: ({ floor, views, selectedId, onSelect, onOpenTable, header, controls, pickFree, codeFor, onVisibleTables }: { floor: { id: number; name: string }; views: View[]; codeFor: (v: View) => string | null; onVisibleTables: (id: number, ids: number[] | null) => void; selectedId: number | null; onSelect: (id: number) => void; onOpenTable?: (id: number, trigger: HTMLButtonElement) => void; header: React.ReactNode; controls: React.ReactNode; pickFree: boolean }) => (
     <section aria-label={`Piso ${floor.name}`} data-pick-free={String(pickFree)}>
       {header}{controls}
       {views.map((v) => <button key={v.table.id} type="button" aria-label={`Mesa ${v.table.number}`} data-state={v.state} aria-pressed={selectedId === v.table.id} onClick={() => onSelect(v.table.id)}>{codeFor(v)}</button>)}
@@ -48,10 +52,10 @@ jest.mock('@/components/tables/FloorPane', () => ({
 jest.mock('@/components/tables/FloorHeader', () => ({
   TableLegend: () => null,
   FloorSwitcher: ({ floors, onChange }: { floors: { id: number; name: string }[]; onChange: (id: number) => void }) => <>{floors.map((f) => <button key={f.id} type="button" onClick={() => onChange(f.id)}>{`Ir a ${f.name}`}</button>)}</>,
-  SelectedTableBar: ({ name, mayCreate, hasReservation, onClear, onDetail, onReservations, onNewOrder }: { name: string; mayCreate: boolean; hasReservation: boolean; onClear: () => void; onDetail: () => void; onReservations: () => void; onNewOrder: () => void }) => (
+  SelectedTableBar: ({ name, mayCreate, hasReservation, onClear, onDetail, onReservations, onNewOrder }: { name: string; mayCreate: boolean; hasReservation: boolean; onClear: () => void; onDetail: (trigger: HTMLButtonElement) => void; onReservations: () => void; onNewOrder: () => void }) => (
     <div role="toolbar" aria-label={`Mesa seleccionada ${name}`}>
       {mayCreate && <button type="button" onClick={onNewOrder}>Crear pedido</button>}
-      <button type="button" onClick={onDetail}>Detalle de mesa</button>
+      <button type="button" onClick={(event) => onDetail(event.currentTarget)}>Detalle de mesa</button>
       <button type="button" onClick={onReservations}>Info de reserva</button>
       <button type="button" onClick={onClear}>Quitar selección</button>
       {hasReservation && <span>Reservada</span>}
@@ -79,11 +83,19 @@ jest.mock('@/components/tables/FloorEditor', () => ({
   ),
 }))
 jest.mock('@/components/tables/ServiceSidebar', () => ({
-  ServiceSidebar: ({ orders, tables, onOpenTable, visibleTableIds }: { orders: unknown[]; visibleTableIds: number[]; tables: { id: number; number: number }[]; onOpenTable: (id: number) => void }) => (
+  ServiceSidebar: ({ orders, tables, onOpenTable, readyFilterRef, visibleTableIds }: {
+    orders: unknown[]; visibleTableIds: number[]; tables: { id: number; number: number }[]; readyFilterRef?: React.Ref<HTMLButtonElement>;
+    onOpenTable: (id: number, orderId?: number, trigger?: HTMLButtonElement) => void
+  }) => (
     <aside aria-label="Servicio">
       <span>{`${orders.length} pedidos en servicio`}</span>
       <span>{`Mesas a la vista: ${visibleTableIds.join(',')}`}</span>
-      {tables.map((t) => <button key={t.id} type="button" onClick={() => onOpenTable(t.id)}>{`Servicio mesa ${t.number}`}</button>)}
+      <button type="button" ref={readyFilterRef}>Listos para entregar</button>
+      {tables.filter((table) => table.id !== mockHiddenServiceTable).map((table) => (
+        <button key={table.id} type="button" onClick={(event) => onOpenTable(table.id, undefined, event.currentTarget)}>
+          {`Servicio mesa ${table.number}`}
+        </button>
+      ))}
     </aside>
   ),
 }))
@@ -92,9 +104,11 @@ jest.mock('@/components/tables/ReservationListModal', () => ({
 }))
 jest.mock('@/components/tables/TableDetailModal', () => ({
   ...jest.requireActual('@/components/tables/TableDetailModal'),
-  TableDetailModal: ({ open, tableName, orderId, onChangeTable, onSendPending, onAttendCall, onServe, onNewOrder }: { open: boolean; tableName: string; orderId: number | null; onChangeTable: (d: unknown) => void; onSendPending?: (id: number) => Promise<void>; onAttendCall?: () => Promise<void>; onServe?: (lines: { id: number }[]) => Promise<void>; onNewOrder: () => void }) => open ? (
+  TableDetailModal: ({ open, onClose, tableName, orderId, onChangeTable, onSendPending, onAttendCall, onServe, onNewOrder }: { open: boolean; onClose: () => void; tableName: string; orderId: number | null; onChangeTable?: (d: unknown) => void; onSendPending?: (id: number) => Promise<void>; onAttendCall?: () => Promise<void>; onServe?: (lines: { id: number }[]) => Promise<void>; onNewOrder: () => void }) => open ? (
     <div role="dialog" aria-label={`Detalle mesa ${tableName}`}>
-      <button type="button" onClick={() => onChangeTable({ id: orderId, tracking: '0007', reference: 'R', serviceAt: 'table', customerName: 'Ana', dateOrder: '2026-10-04 12:00:00', total: 50000, sent: 1, served: 0, lines: [] })}>Cambiar de mesa</button>
+      <span>Pedido {orderId}</span>
+      <button type="button" onClick={onClose}>Cerrar</button>
+      {onChangeTable && <button type="button" onClick={() => onChangeTable({ id: orderId, tracking: '0007', reference: 'R', serviceAt: 'table', customerName: 'Ana', dateOrder: '2026-10-04 12:00:00', total: 50000, sent: 1, served: 0, lines: [] })}>Cambiar de mesa</button>}
       <button type="button" onClick={onNewOrder}>Agregar ronda</button>
       {onSendPending && <button type="button" onClick={() => void onSendPending(orderId!)}>Enviar pendientes</button>}
       {onAttendCall && <button type="button" onClick={() => void onAttendCall()}>Atender llamada</button>}
@@ -127,6 +141,9 @@ const table = (n: number) => screen.getByRole('button', { name: `Mesa ${n}` })
 beforeEach(() => {
   jest.clearAllMocks()
   mockAsked = null
+  mockOrderId = null
+  mockServiceOrders = []
+  mockHiddenServiceTable = null
   useNetworkStore.setState({ online: true, since: null })
   useFloorStore.setState({ activeFloorId: null, secondFloorId: null, split: false, selectedTableId: null })
   useCatalogStore.setState({ catalog: catalog(), load })
@@ -138,6 +155,7 @@ it('sin carta muestra el esqueleto de carga', async () => {
   as('waiter')
   useCatalogStore.setState({ catalog: null })
   await wrap()
+  expect(screen.getByRole('status', { busy: true })).toHaveTextContent('Cargando')
   expect(screen.queryByRole('region', { name: 'Piso Salón' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Mesas' })).toBeNull()
 })
@@ -195,6 +213,7 @@ it('respeta la política del restaurante para crear pedidos', async () => {
   useCatalogStore.setState({ catalog: { ...(catalog() as object), settings: { configId: 4, rolePermissions: { waiter: { views: ['tables'], actions: [] }, cashier: { views: [], actions: [] }, admin: { views: [], actions: [] } } } } as never })
   await wrap()
   fireEvent.click(table(2))
+  expect(screen.getByRole('toolbar', { name: 'Mesa seleccionada 2' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Crear pedido' })).toBeNull()
 })
 
@@ -376,6 +395,23 @@ it('el cajero no sirve ni atiende llamadas', async () => {
   expect(within(detail).getByRole('button', { name: 'Enviar pendientes' })).toBeInTheDocument()
 })
 
+// Falla si al cerrar se pierde el foco cuando Servicio ya retiró el selector de origen.
+it('devuelve el foco al filtro de Servicio si el selector desaparece con el detalle abierto', async () => {
+  as('waiter')
+  const view = await wrap()
+  const trigger = screen.getByRole('button', { name: 'Servicio mesa 1' })
+  fireEvent.click(trigger)
+  const dialog = screen.getByRole('dialog', { name: 'Detalle mesa 1' })
+
+  mockHiddenServiceTable = 1
+  view.rerender(<NextIntlClientProvider locale="es" messages={messages}><SalonPage /></NextIntlClientProvider>)
+  expect(trigger).not.toBeInTheDocument()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar' }))
+
+  expect(dialog).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Listos para entregar' })).toHaveFocus()
+})
+
 // Falla si abrir una mesa de otro piso desde la lista de servicio no cambia el plano a ese piso ni abre su detalle.
 it('la lista de servicio abre una mesa de otro piso', async () => {
   as('waiter')
@@ -408,6 +444,8 @@ it('si las reservas fallan, el salón sigue sin reservas', async () => {
   jest.mocked(reservedAtByTable).mockRejectedValueOnce(new Error('sin red'))
   await wrap()
   fireEvent.click(table(2))
+  expect(screen.getByRole('toolbar', { name: 'Mesa seleccionada 2' })).toBeInTheDocument()
+  expect(table(2)).toHaveAttribute('data-state', 'free')
   expect(screen.queryByText('Reservada')).toBeNull()
 })
 
@@ -434,6 +472,7 @@ it('con un solo piso no se ofrece partir la pantalla', async () => {
   as('waiter')
   useCatalogStore.setState({ catalog: catalog([{ id: 1, name: 'Salón', tableIds: [1, 2], hasBackground: false }]) })
   await wrap()
+  expect(screen.getByRole('region', { name: 'Piso Salón' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Dividir la pantalla' })).toBeNull()
 })
 
@@ -460,4 +499,24 @@ it('la lista de servicio sigue la zona filtrada en el plano', async () => {
   expect(screen.getByText('Mesas a la vista: 1,2')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Filtrar zona de Salón' }))
   expect(screen.getByText('Mesas a la vista: 1')).toBeInTheDocument()
+})
+
+// Falla si el aviso de Cocina abre el borrador de la mesa en lugar del prepago listo.
+it('abre el prepago del aviso y conserva el borrador para agregar', async () => {
+  as('waiter')
+  mockOrderId = '40'
+  mockServiceOrders = [{
+    ...order(40, 1), state: 'paid', type: 'dine_in', number: 'DI-40', tableNumber: 1, customer: 'Comensal',
+    courses: [{ id: 9, fired: true, readyAt: '2026-10-04T12:10:00Z', servedAt: null }],
+    lines: [{ id: 81, uuid: 'linea-81', productId: 1, name: 'Plato listo', qty: 1, unitPrice: 1000,
+      subtotal: 1000, total: 1000, note: '', courseId: 9, readyAt: null, servedAt: null }],
+  }]
+  await wrap()
+  const detail = await screen.findByRole('dialog', { name: 'Detalle mesa 1' })
+  expect(detail).toHaveTextContent('Pedido 40')
+  expect(within(detail).queryByRole('button', { name: 'Cambiar de mesa' })).not.toBeInTheDocument()
+  expect(within(detail).queryByRole('button', { name: 'Enviar pendientes' })).not.toBeInTheDocument()
+  expect(within(detail).getByRole('button', { name: 'Servir platos' })).toBeEnabled()
+  fireEvent.click(within(detail).getByRole('button', { name: 'Agregar ronda' }))
+  expect(push).toHaveBeenCalledWith('/salon/7/agregar')
 })

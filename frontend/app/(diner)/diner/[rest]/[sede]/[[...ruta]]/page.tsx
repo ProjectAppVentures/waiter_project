@@ -16,7 +16,7 @@ function DinerPage() {
   const previewParam = search?.get('vista_previa') ?? null
   const draftParam = search?.get('borrador') ?? null
   const route = useMemo(() => parseRoute(params.ruta), [params.ruta])
-  const { entry, error, load, refreshCart, session, template, preview, draftToken, draftExpires, applyPreviewParam } = useDinerStore()
+  const { entry, error, entryUnavailable, load, refreshCart, session, template, preview, draftToken, draftExpires, applyPreviewParam } = useDinerStore()
   const keys = useMemo(() => ({ rest: params.rest, venue: params.sede, token: route.token }), [params.rest, params.sede, route.token])
   useEffect(() => {
     void load(keys, draftParam).then(() => {
@@ -34,9 +34,11 @@ function DinerPage() {
   }, [draftExpires, draftParam, keys, load])
   useEffect(() => { applyGoogleFonts(template) }, [template])
   const published = `/${encodeURIComponent(keys.rest)}/${encodeURIComponent(keys.venue)}/carta`
+  const loadError = entryUnavailable ? 'Este restaurante no está disponible'
+    : error ? (draftParam !== null ? `No pudimos abrir el borrador. ${error}` : 'No pudimos cargar el menú del restaurante.') : null
   if (!entry || draftToken !== draftParam) return <main className="min-h-screen grid place-items-center p-6 text-center text-soft"><div>
-    <p role={error ? 'alert' : 'status'}>{error ? draftParam !== null ? `No pudimos abrir el borrador. ${error}` : 'No pudimos cargar el menú del restaurante.' : draftParam !== null ? 'Preparando el borrador…' : 'Preparando tu mesa…'}</p>
-    {error && <button className="mt-4 rounded-xl border px-6 py-3" onClick={() => void load(keys, draftParam)}>Volver a intentar</button>}
+    <p role={loadError ? 'alert' : 'status'}>{loadError ?? (draftParam !== null ? 'Preparando el borrador…' : 'Preparando tu mesa…')}</p>
+    {loadError && <button className="mt-4 rounded-xl border px-6 py-3" onClick={() => void load(keys, draftParam)}>Volver a intentar</button>}
     {draftParam !== null && <p><a href={published} className="inline-flex min-h-11 items-center underline">Abrir menú publicado</a></p>}
   </div></main>
   const style = { ...themeVars(entry.contexto.marca), ...templateVars(template) } as React.CSSProperties

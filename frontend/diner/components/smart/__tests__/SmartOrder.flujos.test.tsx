@@ -258,3 +258,18 @@ it('reabre la confirmación en domicilio al llegar con el pedido', async () => {
   expect(screen.getByLabelText('Dirección')).toHaveValue('Calle 15')
   expect(useDinerStore.getState().reopenDelivery).toBe(false)
 })
+
+// Falla si el prepago entregado oculta la cronología o muestra otra acción de pago.
+it('muestra Entregado como paso actual del pedido prepagado', () => {
+  const order: OrderStatus = {
+    id: 'prepago-115', sesion: 'mesa', estado: 'pagado', total: 43000, impuestos: 0, intentos: 1, entregado: true,
+  }
+  useDinerStore.setState({ order, refreshOrder: jest.fn().mockResolvedValue(undefined) })
+  render(<SmartStatus id={order.id} />)
+  const delivered = screen.getByText('Entregado', { exact: true })
+  expect(delivered).toBeVisible()
+  expect(delivered.closest('li')).toHaveAttribute('aria-current', 'step')
+  expect(screen.queryByRole('button', { name: /Ver opciones de pago|Pedir la cuenta/ })).not.toBeInTheDocument()
+  pulsar('Volver al menú')
+  expect(mockPush).toHaveBeenCalledWith('/demo/salon/carta')
+})
