@@ -314,7 +314,10 @@ class Mount:
         if execution.returncode:
             diagnostic = next((line for line in execution.stderr.splitlines() if line.startswith("Perfil QA: ")), "")
             raise ProfileError(diagnostic or "El perfil de datos devolvió un conflicto.")
-        data = json.loads(execution.stdout)
+        try:
+            data = json.loads(execution.stdout)
+        except json.JSONDecodeError:
+            raise ProfileError("El perfil de datos no devolvió un recibo JSON válido. Revisa la traza privada.") from None
         require(data["result"] == ("creado" if prepare else "verificado")
                 and data["manifest"]["config"] == {key: value for key, value in config.items() if key != "python"},
                 "El manifiesto de datos no acredita el perfil esperado.")

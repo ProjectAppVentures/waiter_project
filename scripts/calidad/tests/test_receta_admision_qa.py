@@ -1,5 +1,6 @@
 """Contratos del arranque y de la entrega privada desde un solo reparto."""
 import json
+import subprocess
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -226,6 +227,31 @@ def test_tope_de_preparacion_del_perfil(recipe_data, monkeypatch, prepare, with_
         current = datetime(2026, 12, 13, 22, 4, tzinfo=timezone.utc)
         with pytest.raises(ProfileError, match="ventana operativa"):
             lanzador_qa.Mount.profile(mount, config, prepare=prepare, external=True)
+
+
+def test_migraciones_de_django_preservan_recibo_json(tmp_path):
+    # Falla si post_migrate mezcla mensajes directos con el protocolo JSON del lanzador.
+    django_probe = """
+import json
+import sys
+import django
+from django.conf import settings
+from semilla_qa import migrate_cold
+
+settings.configure(
+    SECRET_KEY="qa-in-memory",
+    INSTALLED_APPS=["django.contrib.contenttypes", "django.contrib.auth"],
+    DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}},
+)
+django.setup()
+migrate_cold({"state_dir": sys.argv[1]})
+print(json.dumps({"result": "creado"}))
+"""
+    execution = subprocess.run([sys.executable, "-c", django_probe, str(tmp_path)], cwd=ROOT / "scripts/calidad",
+                               capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(execution.stdout) == {"result": "creado"}
+    trace = (tmp_path / "migraciones-qa.log").read_text(encoding="utf-8")
+    assert "Adding permission" in trace and "Adding content type" in trace and "fin de migraciones" in trace
 
 
 def test_rechaza_una_reserva_con_puerto_ajeno(recipe_data):

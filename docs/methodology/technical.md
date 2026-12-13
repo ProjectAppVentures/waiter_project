@@ -400,8 +400,9 @@ datos conserva esa ruta explícita al fijar su entorno. La conexión de
 Django acredita MySQL, esquema y permisos antes de F. Se guardan los
 tiempos del preparado y de las fases del lanzador. En frío se crean
 volumen, esquema, semilla, actores, turno, QR y pedido de la copia. El
-archivo privado `migraciones-qa.log` conserva el avance y la duración de
-cada migración. La preparación del perfil de WT-124 usa el plazo operativo
+archivo privado `migraciones-qa.log` conserva el avance, la duración de
+cada migración y los mensajes directos de sus señales. El lanzador recibe
+un solo recibo JSON. La preparación del perfil de WT-124 usa el plazo operativo
 del reparto. El objetivo de 300 s se clasifica con el R y la L efectivos.
 En reutilización se restaura la semilla cualificada a su propio destino.
 

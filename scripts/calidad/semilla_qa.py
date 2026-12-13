@@ -3,6 +3,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
@@ -153,7 +154,9 @@ def migrate_cold(config):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     with os.fdopen(os.open(trace, flags, 0o600), "w", buffering=1, encoding="utf-8") as output:
         output.write(f"{now()} inicio de migraciones\n")
-        call_command("migrate", interactive=False, verbosity=2, no_color=True, stdout=output, stderr=StringIO())
+        # Los receptores de post_migrate también escriben directamente en stdout.
+        with redirect_stdout(output):
+            call_command("migrate", interactive=False, verbosity=2, no_color=True, stdout=output, stderr=StringIO())
         output.write(f"{now()} fin de migraciones\n")
 
 

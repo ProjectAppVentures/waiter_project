@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -102,14 +103,24 @@ def start_from_packet(mount):
         "preparacion_previa": {"inicio_utc": beginning, "fin_utc": completed, "fuente": "inventario-técnico-del-runner"},
     })
     packet = packet_for(mount, store)
-    started = cli("preparar-copia", "--reparto", packet, "--registro", mount.directory / "reloj-ci.json")
+    generated_config = mount.directory / "montaje-config.json"
+    trace = mount.directory / "migraciones-qa.log"
+    try:
+        started = cli("preparar-copia", "--reparto", packet, "--registro", mount.directory / "reloj-ci.json")
+    finally:
+        if generated_config.is_file():
+            mount.config_path = generated_config
+        if os.environ.get("CI") and trace.is_file():
+            results = ROOT / "test-results"
+            results.mkdir(exist_ok=True)
+            shutil.copyfile(trace, results / "wt-124-migraciones.log")
     assert started["resultado"] == "creado"
     assert started["preparacion"]["paquete_antes_de_R_ns"] > 0
     assert started["preparacion"]["paquete_desde_R_ns"] == 0
     node_evidence = started["preparacion"]["dependencias_node"]["local"]
     assert node_evidence["paquetes"] > 0 and node_evidence["duracion_ns"] > 0
-    mount.config_path = Path(started["config"])
-    mount.config = json.loads(mount.config_path.read_text(encoding="utf-8"))
+    assert Path(started["config"]) == generated_config
+    mount.config = json.loads(generated_config.read_text(encoding="utf-8"))
     return packet, started
 
 
@@ -193,7 +204,6 @@ def test_semilla_fria_reuso_privado_e_incompatibilidad_con_recuperacion(tmp_path
         if os.environ.get("CI"):
             results = ROOT / "test-results"
             results.mkdir(exist_ok=True)
-            (results / "wt-124-migraciones.log").write_text(cold_trace, encoding="utf-8")
             (results / "wt-124-admision.json").write_text(json.dumps({
                 "frio": {"tecnico": before, "navegador": evidence_cold,
                          "preparacion": cold_start["preparacion"], "fases": cold_start["fases"]},
