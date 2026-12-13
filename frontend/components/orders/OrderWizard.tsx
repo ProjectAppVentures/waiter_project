@@ -39,10 +39,16 @@ export function OrderWizard({ presetTableId, returnTo = '/pedidos', withoutTable
   const locationText = useTranslations('orders.location')
   const router = useRouter()
   const session = useAuthStore((s) => s.session)
+  const user = useAuthStore((s) => s.user)
+  const employee = useAuthStore((s) => s.employee)
   const catalog = useCatalogStore((s) => s.catalog)
   const { openOrders, refreshOpenOrders } = useOrderStore()
   const w = useOrderWizardStore()
   const [paying, setPaying] = useState<number | null>(null)
+  const customerOwner = user ? [user.companyId, user.uid].join(':') : null
+  const lookupScope = customerOwner && session && employee && roleCan(effectiveRole(user?.role, employee.role), 'create_orders', catalog?.settings.rolePermissions)
+    ? customerOwner + ':' + session.id
+    : null
 
   const [chosenType, setChosenType] = useState<OrderType | null>(withoutTable ? null : 'dineIn')
   const locationSources = useMemo(() => [{ tableId: w.info.type === 'dineIn' ? w.tableId : null }], [w.info.type, w.tableId])
@@ -52,7 +58,7 @@ export function OrderWizard({ presetTableId, returnTo = '/pedidos', withoutTable
   useEffect(() => {
     w.reset({ tableId: withoutTable ? null : presetTableId })
     if (withoutTable) w.setInfo({ type: 'takeAway' })
-  }, [presetTableId, withoutTable]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [presetTableId, withoutTable, customerOwner]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (catalog) void w.loadExtras(catalog) }, [catalog]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (session) void refreshOpenOrders(session.id) }, [session, refreshOpenOrders])
 
@@ -150,7 +156,12 @@ export function OrderWizard({ presetTableId, returnTo = '/pedidos', withoutTable
           </div>
         )}
         <div className="flex-1 min-h-0 overflow-hidden">
-          {step === 'customer' && <CustomerStep info={w.info} allowedTypes={withoutTable ? OFF_PREMISE_TYPES : presetTableId !== null ? TABLE_TYPES : undefined} selectedType={withoutTable ? chosenType : w.info.type} onChange={(patch) => { if (patch.type) setChosenType(patch.type); w.setInfo(patch) }} onContinue={forward} />}
+          {step === 'customer' && (
+            <CustomerStep info={w.info} lookupScope={lookupScope} customerLocked={w.busy || w.created !== null}
+              allowedTypes={withoutTable ? OFF_PREMISE_TYPES : presetTableId !== null ? TABLE_TYPES : undefined}
+              selectedType={withoutTable ? chosenType : w.info.type}
+              onChange={(patch) => { if (patch.type) setChosenType(patch.type); w.setInfo(patch) }} onContinue={forward} />
+          )}
           {step === 'table' && (
             <TableStep floors={catalog.floors} tables={catalog.tables} orders={openOrders} selected={w.tableId}
               onSelect={w.setTable} onContinue={forward} />

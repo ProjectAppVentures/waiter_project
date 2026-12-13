@@ -22,7 +22,7 @@ it('envía opciones y componentes del combo', async () => {
 
 // Falla si un pedido creado sin conexión no queda como pedido de emergencia con número provisional, id negativo,
 // hora real, el precio final sin duplicar impuestos y una nota que lo identifique en el servidor.
-it('sin conexión registra el pedido de emergencia', async () => {
+it.each([undefined, 7])('sin conexión registra el pedido de emergencia con cliente %s', async (customerId) => {
   const { useEmergencyOrders } = jest.requireActual('@/lib/offline/emergency') as typeof import('@/lib/offline/emergency')
   const { useOutboxStore } = jest.requireActual('@/lib/offline/outbox') as typeof import('@/lib/offline/outbox')
   const { CoreError } = jest.requireActual('@/lib/services/core/http') as typeof import('@/lib/services/core/http')
@@ -33,9 +33,10 @@ it('sin conexión registra el pedido de emergencia', async () => {
   const product = { id: 3, templateId: 3, name: 'Angus', price: 11900, categoryIds: [1], taxIds: [19], favorite: true, storable: false, soldOut: false, hasImage: true }
   const line = newLine(product, 1, '', [])
   const totals = cartTotals([line], [{ id: 19, name: 'IVA 19 %', amount: 19, amountType: 'percent', priceInclude: false }])
-  const created = await createKitOrder(toKitPayload({ uuid: 'pedido-9', tableId: null, info: { ...DEFAULT_INFO, type: 'takeAway', name: 'Ana' }, note: '' }), [line], { ...totals, label: 'Ana' })
+  const created = await createKitOrder(toKitPayload({ uuid: 'pedido-9', tableId: null, info: { ...DEFAULT_INFO, type: 'takeAway', name: 'Ana', customerId }, note: '' }), [line], { ...totals, label: 'Ana' })
   expect(created).toMatchObject({ id: -1, trackingNumber: 'E-01', offline: true, total: 11900, tax: 1900 })
-  const entry = useOutboxStore.getState().entries[0] as { body: { note: string; created_at: string } }
+  const entry = useOutboxStore.getState().entries[0] as { body: { note: string; created_at: string; customer_id?: number } }
+  expect(entry.body.customer_id).toBe(customerId)
   expect(entry.body.note).toBe('Emergencia E-01')
   expect(Date.parse(entry.body.created_at)).not.toBeNaN()
   expect(useEmergencyOrders.getState().orders[0]).toMatchObject({ uuid: 'pedido-9', number: 'E-01', customer: 'Ana', total: 11900, tax: 1900,

@@ -25,7 +25,7 @@ export interface CoreOrder {
 export interface LineInput { uuid: string; product_id: number; qty: number; note?: string; options?: { group: string; name: string; price_extra: number }[]; children?: { uuid: string; product_id: number; qty: number }[] }
 export interface OrderInput {
   restaurant_id: number; uuid: string; service: Service; table_id?: number | null; guests?: number; baby_chair?: boolean; customer_name?: string
-  delivery_address?: string; delivery_phone?: string; note?: string; lines: LineInput[]; fire: boolean
+  customer_id?: number; delivery_address?: string; delivery_phone?: string; note?: string; lines: LineInput[]; fire: boolean
   // La hora real de un pedido creado sin conexión (plan V).
   created_at?: string
 }

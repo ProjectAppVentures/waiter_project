@@ -146,6 +146,18 @@
         "failure"
       ]
     },
+    "pos-order-customer": {
+      "name": "Seleccionar un cliente de la organización al crear un pedido",
+      "module": "pos-pedidos",
+      "roles": [
+        "waiter"
+      ],
+      "priority": "P1",
+      "description": "El mesero vincula un cliente de su organización desde Mesas y puede crear un pedido sin cliente.",
+      "outcomes": [
+        "success"
+      ]
+    },
     "pos-order-create": {
       "name": "Crear un pedido con el precio final de la carta",
       "module": "pos-pedidos",

@@ -20,6 +20,7 @@ from django.db import connection, transaction
 from accounts.models import Account
 from catalog.models import Category, Product
 from experience_app.models import Order as DinerOrder
+from loyalty.models import Customer
 from sales.models import Order
 from sales.services import create_order, seed_restaurant
 from tables.models import Floor, Table
@@ -70,6 +71,22 @@ def seed():
     return {'site': describe(poblado, table), 'neighbor': describe(poblado, neighbor),
             'other': describe(laureles, other), 'products': products,
             'waiter': waiter_at(poblado, f'mesero.wt115.{suffix}', 'Mesero WT115')}
+
+
+@transaction.atomic
+def seed_wt121():
+    data = seed()
+    site = Restaurant.objects.get(pk=data['site']['id'])
+    suffix = uuid4().hex[:8]
+    other_org = Organization.objects.create(slug=f'wt121-b-{suffix}', name='Organización B WT-121', status='active')
+    query = f'Cliente WT-121 {suffix}'
+    own = Customer.objects.create(organization=site.organization, name=f'{query} A')
+    foreign = Customer.objects.create(organization=other_org, name=f'{query} B')
+    return {
+        **data, 'query': query,
+        'ownCustomer': {'id': own.pk, 'name': own.name},
+        'foreignCustomer': {'id': foreign.pk, 'name': foreign.name},
+    }
 
 
 @transaction.atomic
@@ -127,6 +144,8 @@ if __name__ == '__main__':
     arguments = sys.argv[1:]
     if arguments == ['seed']:
         result = seed()
+    elif arguments == ['seed-wt121']:
+        result = seed_wt121()
     elif arguments == ['seed-layout']:
         result = seed_layout()
     elif len(arguments) == 5 and arguments[0] == 'draft-layout':
@@ -134,5 +153,5 @@ if __name__ == '__main__':
     elif len(arguments) == 2 and arguments[0] == 'receipt':
         result = receipt(arguments[1])
     else:
-        raise SystemExit('Usa seed, seed-layout, draft-layout o receipt.')
+        raise SystemExit('Usa seed, seed-wt121, seed-layout, draft-layout o receipt.')
     print(json.dumps(result))
