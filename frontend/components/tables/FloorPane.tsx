@@ -26,7 +26,7 @@ const planCache = new Map<number, FloorDocument>()
 export function FloorPane({ floor, configId, views, reserved, selectedId, onSelect, pickFree, codeFor, refreshKey, header, controls, onVisibleTables, onOpenTable, compact = false, children }: {
   floor: Floor; configId: number; views: TableView[]; reserved: Record<number, TableReservation | null>; selectedId: number | null
   onSelect: (id: number) => void; pickFree: boolean; codeFor: (view: TableView) => string | null; refreshKey: unknown
-  onOpenTable?: (id: number) => void
+  onOpenTable?: (id: number, trigger: HTMLButtonElement) => void
   onVisibleTables?: (floorId: number, ids: number[] | null) => void
   header?: ReactNode; controls?: ReactNode; compact?: boolean; children?: ReactNode
 }) {

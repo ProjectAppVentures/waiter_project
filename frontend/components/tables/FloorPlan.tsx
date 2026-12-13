@@ -13,7 +13,7 @@ import type { TableReservation } from '@/lib/services/tables'
 import { cn } from '@/lib/utils'
 
 interface Props {
-  onOpenTable?: (id: number) => void
+  onOpenTable?: (id: number, trigger: HTMLButtonElement) => void
   plan?: FloorDocument | null; visibleIds?: number[] | null; views: TableView[]; selectedId: number | null; selectedIds?: number[]; onSelect: (id: number) => void; background?: string | null; pickFree?: boolean
   codeFor?: (view: TableView) => string | null; reserved?: Record<number, TableReservation | null>
   // Mesas que se ven pero no se pueden elegir (al reservar: no alcanzan para el grupo). Salen atenuadas.
@@ -76,7 +76,7 @@ export function FloorPlan({ views, selectedId, selectedIds, onSelect, onOpenTabl
               <TableShape key={v.table.id} rect={v.table} notices={notices} name={name} state={state} selected={v.table.id === selectedId || !!selectedIds?.includes(v.table.id)} dimmed={(pickFree && !pickable) || (visibleIds != null && !visibleIds.includes(v.table.id))}
                 code={codeFor ? codeFor(v) : v.orderId !== null ? orderCode('DI', null, v.orderId) : null} pill={pill ?? {text: `${v.table.seats} personas`,icon:'user'}}
                 label={t('tableLabel', { name, state: blocked && blockedLabel ? blockedLabel : state === 'unavailable' && pill ? [pill.text, ...extraLabels].join(' · ') : legend })}
-                onDoubleClick={pickable && onOpenTable ? () => onOpenTable(v.table.id) : undefined} onClick={pickable ? () => onSelect(v.table.id) : undefined} className={cn(!pickable && 'pointer-events-none')} />
+                onDoubleClick={pickable && onOpenTable ? (event) => onOpenTable(v.table.id, event.currentTarget) : undefined} onClick={pickable ? () => onSelect(v.table.id) : undefined} className={cn(!pickable && 'pointer-events-none')} />
             )
           })}
         </div>

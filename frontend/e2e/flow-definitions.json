@@ -109,6 +109,18 @@
         "display"
       ]
     },
+    "pos-tables-detail-focus": {
+      "name": "Ubicar y devolver el foco del detalle de Mesas",
+      "module": "pos-mesas",
+      "roles": [
+        "waiter"
+      ],
+      "priority": "P1",
+      "description": "Al abrir el prepago listo desde Servicio, el foco entra en Cerrar. Al cerrar con mouse o Escape, vuelve al selector del mismo pedido cuando sigue disponible.",
+      "outcomes": [
+        "success"
+      ]
+    },
     "pos-tables-service-layout": {
       "name": "Cambiar de piso y abrir una mesa con Servicio visible",
       "module": "pos-mesas",

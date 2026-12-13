@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { NextIntlClientProvider } from 'next-intl'
 
@@ -14,6 +14,23 @@ const wrap = (d: OrderDetail | null, onChangeTable = noop) => render(
     <TableDetailModal open onClose={noop} tableName="11" orderId={d ? 9 : null} imageFor={() => null} onChangeTable={onChangeTable} onNewOrder={noop} load={async () => d!} />
   </NextIntlClientProvider>,
 )
+
+// Falla si el foco queda detrás del detalle o si cargar el pedido cambia el control elegido.
+it('enfoca Cerrar al abrir y conserva el foco elegido al cargar el pedido', async () => {
+  const pending = Promise.withResolvers<OrderDetail>()
+  render(<NextIntlClientProvider locale="es" messages={messages}>
+    <TableDetailModal open onClose={noop} tableName="11" orderId={9} imageFor={() => null} onNewOrder={noop} load={() => pending.promise} />
+  </NextIntlClientProvider>)
+
+  expect(screen.getByRole('button', { name: 'Cerrar' })).toHaveFocus()
+  await userEvent.tab()
+  const newOrder = screen.getByRole('button', { name: 'Nuevo pedido' })
+  expect(newOrder).toHaveFocus()
+
+  await act(async () => pending.resolve(detail([line(1, 'ready')])))
+  expect(screen.getByText('Plato 1')).toBeVisible()
+  expect(newOrder).toHaveFocus()
+})
 
 // Falla si con platos en progreso se puede ir a pagar, si desaparece "Cambiar mesa", o si el % ignora lo servido.
 it('with dishes in progress: shows the ring, offers change table and keeps payment disabled with the kit notice', async () => {

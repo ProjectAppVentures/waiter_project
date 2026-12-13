@@ -65,6 +65,34 @@ async function signInWaiter(page: Page, actor: Fixture['waiter']) {
   await expect(page).toHaveURL(/\/salon$/, { timeout: 30_000 })
 }
 
+async function guestCart(guest: Page, data: Fixture) {
+  const api = menu + '/api/v1'
+  const entry = menu + '/' + QA_ORG + '/' + data.site.slug + '/t/' + data.site.token
+  const headers = { Origin: menu }
+  const visit = await body<{ sesion: { id: string } }>(await guest.request.post(api + '/sesiones/', {
+    headers, data: { restaurante: QA_ORG, sede: data.site.slug, token: data.site.token },
+  }))
+  const session = api + '/sesiones/' + visit.sesion.id
+  for (const product of data.products) {
+    await body(await guest.request.post(session + '/lineas/', {
+      headers, data: { producto_id: product.id, cantidad: 1, nota: 'Nota del comensal WT115' },
+    }))
+  }
+  return { entry, headers, session }
+}
+
+async function confirmPrepaid(owner: Page, guest: Page, cart: Awaited<ReturnType<typeof guestCart>>, restaurantId: number) {
+  const { headers, session } = cart
+  const { pedido: uid } = await body<{ pedido: string }>(await guest.request.post(session + '/confirmar/', {
+    headers, data: { para_llevar: false },
+  }))
+  expect(uid).toMatch(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i)
+  await body(await guest.request.post(session + '/pago/simulado/', { headers, data: { metodo: 'tarjeta' } }))
+  const { orders } = await qaApi<{ orders: Order[] }>(owner, 'orders?state=paid&restaurant_id=' + restaurantId)
+  expect(orders).toHaveLength(1)
+  return { uid, prepaid: await orderById(owner, orders[0].id) }
+}
+
 // Falla si Mesas abre el borrador en vez del prepago listo o el mismo visitante pierde el paso Entregado.
 test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa tenga un borrador', {
   tag: ['@flow:diner-delivery', '@outcome:success'],
@@ -78,18 +106,8 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     await page.goto('/dashboard')
     const guest = await guestContext.newPage()
     const waiter = await waiterContext.newPage()
-    const api = menu + '/api/v1'
-    const entry = menu + '/' + QA_ORG + '/' + data.site.slug + '/t/' + data.site.token
-    const headers = { Origin: menu }
-    const visit = await body<{ sesion: { id: string } }>(await guest.request.post(api + '/sesiones/', {
-      headers, data: { restaurante: QA_ORG, sede: data.site.slug, token: data.site.token },
-    }))
-    const session = api + '/sesiones/' + visit.sesion.id
-    for (const product of data.products) {
-      await body(await guest.request.post(session + '/lineas/', {
-        headers, data: { producto_id: product.id, cantidad: 1, nota: 'Nota del comensal WT115' },
-      }))
-    }
+    const qrCart = await guestCart(guest, data)
+    const { entry, headers, session } = qrCart
     const cart = await body<{ total: number; lineas: unknown[] }>(await guest.request.get(session + '/carrito/'))
     expect(cart.total).toBe(43_000)
     expect(cart.lineas).toHaveLength(3)
@@ -101,14 +119,7 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     for (const venue of [data.site, data.other]) {
       await qaApi(page, 'shifts', { method: 'POST', data: { restaurant_id: venue.id, opening_cash: 0, notes: 'QA WT115' } })
     }
-    const { pedido: uid } = await body<{ pedido: string }>(await guest.request.post(session + '/confirmar/', {
-      headers, data: { para_llevar: false },
-    }))
-    expect(uid).toMatch(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i)
-    await body(await guest.request.post(session + '/pago/simulado/', { headers, data: { metodo: 'tarjeta' } }))
-    const { orders } = await qaApi<{ orders: Order[] }>(page, 'orders?state=paid&restaurant_id=' + data.site.id)
-    expect(orders).toHaveLength(1)
-    const prepaid = await orderById(page, orders[0].id)
+    const { uid, prepaid } = await confirmPrepaid(page, guest, qrCart, data.site.id)
     expect(prepaid).toMatchObject({ total: 43_000, state: 'paid', service: 'dine_in' })
     expect(prepaid.courses).toHaveLength(1)
     expect(prepaid.payments).toHaveLength(1)
@@ -159,6 +170,100 @@ test('WT-115 · entrega las tres líneas del pedido QR prepagado aunque la mesa 
     for (const witness of [neighbor, other]) {
       expect((await orderById(page, witness.id)).lines.map((line) => line.served_at)).toEqual([null])
     }
+  } finally {
+    await waiterContext.close()
+    await guestContext.close()
+  }
+})
+
+function activeFocus() {
+  const element = document.activeElement
+  if (!element || element === document.body) {
+    return { tag: element?.tagName ?? null, name: null, inDialog: false, outlined: false }
+  }
+  const style = getComputedStyle(element)
+  return {
+    tag: element.tagName,
+    name: element.getAttribute('aria-label') ?? element.textContent?.trim(),
+    inDialog: element.closest('[role="dialog"]') !== null,
+    outlined: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0,
+  }
+}
+
+// Falla si el detalle deja el foco detrás al abrirse o si al cerrarse pierde el selector del prepago.
+test('WT-120 · ubica y devuelve el foco del detalle de Mesas con mouse', {
+  tag: ['@flow:pos-tables-detail-focus', '@outcome:success'],
+}, async ({ page, browser }, testInfo) => {
+  test.setTimeout(100_000)
+  const data = fixture<Fixture>('seed')
+  const anonymous = { cookies: [], origins: [] }
+  const guestContext = await browser.newContext({ serviceWorkers: 'block', storageState: anonymous })
+  const waiterContext = await browser.newContext({ baseURL: pos.origin, serviceWorkers: 'block', storageState: anonymous })
+  try {
+    await page.goto('/dashboard')
+    await qaApi(page, 'shifts', {
+      method: 'POST', data: { restaurant_id: data.site.id, opening_cash: 0, notes: 'QA WT-120' },
+    })
+    const guest = await guestContext.newPage()
+    const qrCart = await guestCart(guest, data)
+    const { uid, prepaid } = await confirmPrepaid(page, guest, qrCart, data.site.id)
+    const draft = await orderAt(page, data.site, data.products[0].id, true, 'Borrador testigo WT-120')
+    await ready(page, draft)
+    await ready(page, prepaid)
+    const receiptBefore = fixture('receipt', uid)
+    const orderBefore = await orderById(page, prepaid.id)
+
+    const waiter = await waiterContext.newPage()
+    await signInWaiter(waiter, data.waiter)
+    const service = waiter.getByRole('complementary', { name: 'Servicio', exact: true })
+    await service.getByRole('button', { name: /^Listos para entregar: [1-9]/ }).click()
+    const group = service.getByRole('group', { name: 'Mesa ' + data.site.number, exact: true })
+    const triggerName = 'Pedido ' + prepaid.number + ' · Prepagado'
+    const trigger = group.getByRole('button', { name: triggerName, exact: true })
+    const draftTrigger = group.getByRole('button', { name: 'Pedido ' + draft.number, exact: true })
+    await expect(draftTrigger).toBeVisible()
+    const originalTrigger = await trigger.elementHandle()
+    await trigger.click()
+
+    const dialog = waiter.getByRole('dialog', { name: 'Detalle de mesa · ' + data.site.number, exact: true })
+    const close = dialog.getByRole('button', { name: 'Cerrar', exact: true })
+    await expect(close).toBeVisible()
+    const opening = await waiter.evaluate(activeFocus)
+    const openingImage = testInfo.outputPath('wt120-apertura.png')
+    await waiter.screenshot({ path: openingImage })
+    await testInfo.attach('WT-120 · apertura con mouse', { path: openingImage, contentType: 'image/png' })
+
+    for (const product of data.products) await expect(dialog.getByText(product.name, { exact: true })).toBeVisible()
+    await close.click()
+    await expect(dialog).toBeHidden()
+    const closing = await waiter.evaluate(activeFocus)
+    const sameTrigger = await originalTrigger.evaluate((element) => document.activeElement === element)
+    const closingImage = testInfo.outputPath('wt120-cierre.png')
+    await waiter.screenshot({ path: closingImage })
+    await testInfo.attach('WT-120 · cierre con mouse', { path: closingImage, contentType: 'image/png' })
+    await testInfo.attach('WT-120 · foco y pedido', {
+      contentType: 'application/json',
+      body: JSON.stringify({
+        opening, closing, sameTrigger, triggerName,
+        restaurant: data.site.id, table: data.site.tableId, uid, order: prepaid.id, draft: draft.id,
+        lines: orderBefore.lines.map((line) => line.id),
+      }, null, 2),
+    })
+
+    expect.soft(opening, 'foco al abrir con mouse').toEqual({ tag: 'BUTTON', name: 'Cerrar', inDialog: true, outlined: true })
+    expect.soft({ ...closing, sameTrigger }, 'foco al cerrar con mouse').toEqual({
+      tag: 'BUTTON', name: triggerName, inDialog: false, outlined: true, sameTrigger: true,
+    })
+
+    await trigger.click()
+    await expect(dialog).toBeVisible()
+    await waiter.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    expect.soft(await originalTrigger.evaluate((element) => document.activeElement === element), 'retorno con Escape').toBe(true)
+    await expect(draftTrigger).toBeVisible()
+    expect(fixture('receipt', uid)).toEqual(receiptBefore)
+    const orderAfter = await orderById(page, prepaid.id)
+    expect(orderAfter).toMatchObject({ id: orderBefore.id, state: 'paid', lines: orderBefore.lines })
   } finally {
     await waiterContext.close()
     await guestContext.close()

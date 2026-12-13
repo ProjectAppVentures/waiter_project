@@ -1,7 +1,7 @@
 'use client'
 
 import { useTranslations } from 'next-intl'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type Ref } from 'react'
 
 import { Icon } from '@/components/kit/Icon'
 import { Select } from '@/components/ui/Select'
@@ -14,12 +14,13 @@ import { cn } from '@/lib/utils'
 interface Props {
   orders: KitOrder[]; calls: TableCall[]; tables: Table[]; visibleTableIds: number[]
   locations: Map<number, OrderLocation>; loaded: boolean
-  onOpenTable: (tableId: number, orderId?: number) => void
+  readyFilterRef?: Ref<HTMLButtonElement>
+  onOpenTable: (tableId: number, orderId?: number, trigger?: HTMLButtonElement) => void
 }
 
 // Una tarjeta por id de mesa, aunque tenga varias rondas, llamadas y platos listos a la vez.
 // La entrega se confirma en el detalle, nunca desde el resumen del salón.
-export function ServiceSidebar({ orders, calls, tables, visibleTableIds, locations, loaded, onOpenTable }: Props) {
+export function ServiceSidebar({ orders, calls, tables, visibleTableIds, locations, loaded, readyFilterRef, onOpenTable }: Props) {
   const t = useTranslations('tables.service')
   const [scope, setScope] = useState('visible')
   const [filter, setFilter] = useState<'all' | 'ready' | 'pending' | 'calls'>('all')
@@ -48,7 +49,7 @@ export function ServiceSidebar({ orders, calls, tables, visibleTableIds, locatio
         <p className="text-xs text-soft mt-1">{t('subtitle')}</p>
         <label className="block mt-3"><span className="sr-only">{t('scope')}</span><Select value={scope} onChange={(e) => setScope(e.target.value)}><option value="visible">{t('visible')}</option><option value="all">{t('all')}</option></Select></label>
         <div className="mt-3 grid grid-cols-3 gap-1" aria-label={t('taskFilters')}>
-          {(['ready', 'pending', 'calls'] as const).map((key) => <button key={key} type="button" aria-label={`${t(key)}: ${counts[key]}`} aria-pressed={filter === key} title={t(key)} onClick={() => setFilter(filter === key ? 'all' : key)} className={cn('min-h-11 rounded-md border flex flex-col items-center justify-center gap-1 py-2 text-xs', filter === key ? 'bg-primary-soft border-primary/40 text-primary' : 'border-border bg-surface/60 text-soft')}>
+          {(['ready', 'pending', 'calls'] as const).map((key) => <button key={key} type="button" ref={key === 'ready' ? readyFilterRef : undefined} aria-label={`${t(key)}: ${counts[key]}`} aria-pressed={filter === key} title={t(key)} onClick={() => setFilter(filter === key ? 'all' : key)} className={cn('min-h-11 rounded-md border flex flex-col items-center justify-center gap-1 py-2 text-xs focus:outline-2 focus:outline-primary focus:outline-offset-2', filter === key ? 'bg-primary-soft border-primary/40 text-primary' : 'border-border bg-surface/60 text-soft')}>
             <span className="flex items-center gap-1"><Icon name={key === 'ready' ? 'chef' : key === 'pending' ? 'cart' : 'bell'} size={15} /><b>{counts[key]}</b></span>{t(`short.${key}`)}
           </button>)}
         </div>
@@ -84,16 +85,16 @@ export function ServiceSidebar({ orders, calls, tables, visibleTableIds, locatio
                   <div className="p-3">{summary}</div>
                   <div className="flex flex-col gap-2 px-3 pb-3">
                     {choices.map((order) => (
-                      <button key={order.id} type="button" onClick={() => onOpenTable(table.id, order.id)}
-                        className="min-h-11 rounded-md border border-border px-2 text-left text-sm font-semibold text-ink hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary">
+                      <button key={order.id} type="button" onClick={(event) => onOpenTable(table.id, order.id, event.currentTarget)}
+                        className="min-h-11 rounded-md border border-border px-2 text-left text-sm font-semibold text-ink hover:bg-muted focus:outline-2 focus:outline-primary focus:outline-offset-2">
                         {t(order.state === 'paid' ? 'prepaidOrder' : 'order', { number: order.number })}
                       </button>
                     ))}
                   </div>
                 </div>
               ) : (
-                <button type="button" onClick={() => selected ? onOpenTable(table.id, selected.id) : onOpenTable(table.id)}
-                  className="w-full cursor-pointer text-left rounded-lg border border-border bg-surface/80 p-3 hover:border-primary/40 hover:bg-surface focus-visible:outline-2 focus-visible:outline-primary">
+                <button type="button" onClick={(event) => onOpenTable(table.id, selected?.id, event.currentTarget)}
+                  className="w-full cursor-pointer text-left rounded-lg border border-border bg-surface/80 p-3 hover:border-primary/40 hover:bg-surface focus:outline-2 focus:outline-primary focus:outline-offset-2">
                   {summary}
                 </button>
               )}

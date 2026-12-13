@@ -148,7 +148,7 @@ export function TableDetailModal({ open, onClose, tableName, orderId, imageFor, 
   )
 
   return (
-    <Modal open={open} onClose={onClose} title={`${t('title')} · ${tableName}`} footer={footer}>
+    <Modal open={open} onClose={onClose} autoFocusClose title={`${t('title')} · ${tableName}`} footer={footer}>
       {orderId === null ? (
         <div className="p-8 text-center flex flex-col items-center gap-2">
           <span className="w-12 h-12 rounded-sm bg-primary text-primary-ink grid place-items-center text-[16px] font-semibold">{tableName}</span>

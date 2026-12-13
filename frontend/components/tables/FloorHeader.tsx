@@ -73,7 +73,7 @@ export function FloorInfoChip({ type, remaining }: { type: FloorType; remaining:
 // aquí está "Crear pedido": la mesa ya está elegida. "Info de reserva" solo si la mesa tiene alguna; un
 // botón que siempre abre una lista vacía no es un botón, es ruido.
 export function SelectedTableBar({ name, hasReservation, onClear, onReservations, onDetail, onNewOrder, mayCreate = true }: {
-  mayCreate?: boolean; name: string; hasReservation: boolean; onClear: () => void; onReservations: () => void; onDetail: () => void; onNewOrder: () => void
+  mayCreate?: boolean; name: string; hasReservation: boolean; onClear: () => void; onReservations: () => void; onDetail: (trigger: HTMLButtonElement) => void; onNewOrder: () => void
 }) {
   const t = useTranslations('tables')
   return (
@@ -87,7 +87,10 @@ export function SelectedTableBar({ name, hasReservation, onClear, onReservations
       {hasReservation && (
         <button type="button" onClick={onReservations} className="h-11 px-3.5 rounded-sm bg-[#F7F7F7] text-[#0F172A] flex items-center gap-2 text-[15px] font-semibold"><Icon name="reservations" size={20} />{t('selected.reservation')}</button>
       )}
-      <button type="button" onClick={onDetail} className="h-11 px-3.5 rounded-sm bg-[#F7F7F7] text-[#0F172A] flex items-center gap-2 text-[15px] font-semibold"><Icon name="tables" size={20} />{t('selected.detail')}</button>
+      <button type="button" onClick={(event) => onDetail(event.currentTarget)}
+        className="h-11 px-3.5 rounded-sm bg-[#F7F7F7] text-[#0F172A] flex items-center gap-2 text-[15px] font-semibold focus:outline-2 focus:outline-primary focus:outline-offset-2">
+        <Icon name="tables" size={20} />{t('selected.detail')}
+      </button>
       {mayCreate && <button type="button" onClick={onNewOrder} className="h-11 px-3.5 rounded-sm bg-primary text-primary-ink flex items-center gap-2 text-[15px] font-semibold"><Icon name="plus" size={20} />{t('createOrder')}</button>}
     </div>
   )

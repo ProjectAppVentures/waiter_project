@@ -4,7 +4,7 @@ import { imageUrl } from '@/lib/services/pantry'
 
 import { useTranslations } from 'next-intl'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { Icon } from '@/components/kit/Icon'
 import { ChangeTableModal } from '@/components/tables/ChangeTableModal'
@@ -100,6 +100,26 @@ export default function SalonPage() {
   const [booking, setBooking] = useState<TableReservation | null>(null)
   const [movingBusy, setMovingBusy] = useState(false)
   const [pickTable, setPickTable] = useState(false)
+  const detailTrigger = useRef<HTMLButtonElement | null>(null)
+  const readyFilter = useRef<HTMLButtonElement | null>(null)
+  const restoreDetailFocus = useRef(false)
+
+  // El sondeo puede retirar el selector del pedido. Recupera el foco al terminar el cierre.
+  useLayoutEffect(() => {
+    if (sheet !== null || !restoreDetailFocus.current) return
+
+    restoreDetailFocus.current = false
+    const trigger = detailTrigger.current
+    detailTrigger.current = null
+    if (!session) return
+
+    if (trigger?.isConnected && !trigger.matches(':disabled, [aria-disabled="true"]')
+        && trigger.closest('[hidden], [inert], [aria-hidden="true"]') === null) {
+      trigger.focus({ preventScroll: true })
+      if (document.activeElement === trigger) return
+    }
+    readyFilter.current?.focus()
+  }, [sheet, session])
 
   const reload = useCallback(async () => { await load(session?.id ?? null); await refreshOrders() }, [session, load, refreshOrders])
   useEffect(() => { if (session) void refreshShift(session.id) }, [session, refreshShift])
@@ -140,18 +160,26 @@ export default function SalonPage() {
     const id = view.table.floorId
     return (id === floorId || id === secondId) && (zoneTables[id] == null || zoneTables[id]!.includes(view.table.id))
   }).map((view) => view.table.id), [views, floorId, secondId, zoneTables])
-  const openServiceTable = useCallback((tableId: number, orderId?: number) => {
+  const openServiceTable = useCallback((tableId: number, orderId?: number, trigger?: HTMLButtonElement) => {
     const table = catalog?.tables.find((entry) => entry.id === tableId)
     if (!table) return
     const order = orderId === undefined
       ? readyOrders.find((entry) => entry.tableId === tableId)
       : orders.find((entry) => entry.id === orderId && entry.tableId === tableId)
     if (orderId !== undefined && !order) return
+    detailTrigger.current = trigger ?? null
+    restoreDetailFocus.current = false
     if (table.floorId !== floorId && table.floorId !== secondId) setFloor(table.floorId)
     selectTable(tableId)
     setServiceDetail(order ? { tableId, orderId: order.id, paid: order.state === 'paid' } : null)
     setSheet('detail')
   }, [catalog, floorId, orders, readyOrders, secondId, selectTable, setFloor])
+  function closeTableDetail() {
+    restoreDetailFocus.current = true
+    setSheet(null)
+    setServiceDetail(null)
+  }
+
   const askForOrder = useCallback((orderId: number) => {
     if (!session || moving) return
     const order = readyOrders.find((entry) => entry.id === orderId)
@@ -256,7 +284,7 @@ export default function SalonPage() {
         {([floor, secondFloor] as const).map((f, i) => f && (
           <FloorPane key={`${i}:${f.id}`} floor={f} configId={catalog.settings.configId} views={views.filter((v) => v.table.floorId === f.id)} reserved={reserved} refreshKey={catalog}
             selectedId={moving ? moving.fromTableId : selectedTableId} onSelect={onSelect} pickFree={moving !== null} codeFor={codeFor}
-            compact={splitOn} onVisibleTables={onVisibleTables} onOpenTable={session && !moving ? openServiceTable : undefined}
+            compact={splitOn} onVisibleTables={onVisibleTables} onOpenTable={session && !moving ? (tableId, trigger) => openServiceTable(tableId, undefined, trigger) : undefined}
             header={<div className="flex flex-col gap-2">
               <FloorSwitcher stacked floors={splitOn ? catalog.floors.filter((x) => x.id !== (i === 0 ? secondId : floorId)) : catalog.floors} activeId={f.id} onChange={i === 0 ? setFloor : setSecondFloor} />
               {splitOn && <button type="button" onClick={() => { if (i === 0 && secondFloor) setFloor(secondFloor.id); setSplit(false) }}
@@ -273,13 +301,13 @@ export default function SalonPage() {
           </div>
         ) : selected && session && (
           <SelectedTableBar mayCreate={mayCreate} name={String(selected.table.number)} hasReservation={Boolean(reserved[selected.table.id])}
-            onClear={() => selectTable(null)} onReservations={() => setSheet('reservations')} onDetail={() => openServiceTable(selected.table.id)}
+            onClear={() => selectTable(null)} onReservations={() => setSheet('reservations')} onDetail={(trigger) => openServiceTable(selected.table.id, undefined, trigger)}
             onNewOrder={() => newOrderHref && router.push(newOrderHref)} />
         )}
         <FloorSettingsPopover open={settings && mayManageFloors} onClose={() => setSettings(false)} floors={allFloors} currentFloor={floor ? { id: floor.id, name: floor.name, active: true, tableCount: floor.tableIds.length } : null} onAdd={addFloor} onEdit={openEdit} onToggle={toggleFloor} onDelete={(f) => void removeFloor(f)} />
       </div>
       <ServiceSidebar orders={session ? orders : []} calls={session ? calls : []} tables={catalog.tables} visibleTableIds={visibleTableIds} locations={locations} loaded={!session || ordersLoaded}
-        onOpenTable={openServiceTable} />
+        readyFilterRef={readyFilter} onOpenTable={openServiceTable} />
       </div>
       {selected && (
         <ReservationListModal open={sheet === 'reservations' && booking === null} onClose={() => setSheet(null)} tableId={selected.table.id}
@@ -287,8 +315,16 @@ export default function SalonPage() {
       )}
       {booking && <ReservationDetailModal open onClose={() => setBooking(null)} reservationId={booking.id} />}
       {selected && (
-        <TableDetailModal key={selected.table.id} open={sheet === 'detail'} onClose={() => { setSheet(null); setServiceDetail(null) }} tableName={String(selected.table.number)} orderId={detailService?.orderId ?? selected.orderId} imageFor={imageFor}
-          onChangeTable={detailService?.paid ? undefined : (detail) => { setSheet(null); setMoving({ detail, fromTableId: selected.table.id }) }} onNewOrder={() => newOrderHref && router.push(newOrderHref)}
+        <TableDetailModal key={selected.table.id} open={sheet === 'detail'} onClose={closeTableDetail} tableName={String(selected.table.number)} orderId={detailService?.orderId ?? selected.orderId} imageFor={imageFor}
+          onChangeTable={detailService?.paid ? undefined : (detail) => {
+            detailTrigger.current = null
+            setSheet(null)
+            setMoving({ detail, fromTableId: selected.table.id })
+          }} onNewOrder={() => {
+            if (!newOrderHref) return
+            detailTrigger.current = null
+            router.push(newOrderHref)
+          }}
           onSendPending={mayCreate && !detailService?.paid ? async (orderId) => { await fireUnsentLines(orderId); await refreshOrders() } : undefined}
           call={calls.find((call) => call.tableId === selected.table.id)}
           onAttendCall={mayServe ? async () => { await attendCall(selected.table.id); await refreshOrders() } : undefined}

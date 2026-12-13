@@ -37,8 +37,9 @@ it('groups all ready dishes, pending rounds and a call into a single table card'
   expect(card).toHaveTextContent('Sin enviar a cocina')
   expect(card).toHaveTextContent('Solicita un mesero')
   expect(screen.queryByRole('button', { name: 'Marcar entregado' })).not.toBeInTheDocument()
-  await userEvent.click(within(card).getByRole('button'))
-  expect(onOpenTable).toHaveBeenCalledWith(1, 1)
+  const trigger = within(card).getByRole('button')
+  await userEvent.click(trigger)
+  expect(onOpenTable).toHaveBeenCalledWith(1, 1, trigger)
 })
 
 // Falla si mesas con el mismo número en pisos distintos se mezclan o si el filtro por tipo de pendiente no filtra.
@@ -62,9 +63,11 @@ it('permite elegir el borrador o el prepago listo en la misma mesa', async () =>
   const { onOpenTable } = setup([draft, prepaid])
   const card = screen.getByRole('group', { name: 'Mesa 8' })
 
-  await userEvent.click(within(card).getByRole('button', { name: 'Pedido DI009 · Prepagado' }))
-  await userEvent.click(within(card).getByRole('button', { name: 'Pedido DI007' }))
+  const prepaidTrigger = within(card).getByRole('button', { name: 'Pedido DI009 · Prepagado' })
+  const draftTrigger = within(card).getByRole('button', { name: 'Pedido DI007' })
+  await userEvent.click(prepaidTrigger)
+  await userEvent.click(draftTrigger)
 
   expect(screen.getAllByRole('listitem')).toHaveLength(1)
-  expect(onOpenTable.mock.calls).toEqual([[1, 9], [1, 7]])
+  expect(onOpenTable.mock.calls).toEqual([[1, 9, prepaidTrigger], [1, 7, draftTrigger]])
 })
