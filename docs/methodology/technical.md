@@ -348,8 +348,9 @@ un intento con destino propio y modo frío. Ante importación parcial, usa
    `reparto`, R, I original y su fuente. `duracion_ns` y
    `duraciones_ns` expresan tiempos reales sin sumar solapes. La primera
    acción funcional (A) permanece fuera del ensayo técnico. Al devolver,
-   usa `scripts/dev.sh qa down --config RUTA` y acredita los puertos,
-   los procesos y la custodia de la copia propia.
+   usa `scripts/dev.sh qa down --config RUTA`. El recibo de parada
+   acredita los PID y sockets registrados y la liberación final de los
+   puertos propios. Conserva la custodia de la copia.
 
 Las pruebas de `montaje-qa` conservan `wt-124.xml` y el recibo técnico de
 frío, reuso y recuperación en `wt-124-admision.json`.
@@ -400,8 +401,12 @@ Después de cualificar los recursos, ejecuta una materialización npm privada
 en paralelo con el arranque y los datos de
 MySQL. API y frontend arrancan al completar ambos tramos. El recibo
 `dependencias-node.json` conserva las marcas de esa rama y el del montaje la
-espera residual. Un fallo impide servir la copia y conserva su fase, tiempos
-y resultado de parada. El perfil de datos conserva la ruta del complemento
+espera residual. El expediente de fallo conserva fase, tiempo y resultado
+de parada. Una copia preparada con reparto necesita el sello y sus
+recibos concordantes para acreditar la precondición. Si falla un nuevo
+cotejo npm, la instalación debe volver a acreditarse. El historial
+conserva la L emitida y los servicios quedan bajo custodia. El
+perfil de datos conserva la ruta del complemento
 al fijar su entorno. La conexión de
 Django acredita MySQL, esquema y permisos antes de F. Se guardan los
 tiempos del preparado y de las fases del lanzador. En frío se crean

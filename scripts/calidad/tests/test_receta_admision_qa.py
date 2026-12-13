@@ -1,5 +1,6 @@
 """Contratos del arranque y de la entrega privada desde un solo reparto."""
 import json
+import socket
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from test_lanzador_qa import ROOT, write_private
 sys.path.insert(0, str(ROOT / "scripts/calidad"))
 import lanzador_qa
 import receta_admision_qa as recipe
+import recursos_qa
 import seed_perfil_qa
 from admision_qa import load_resources
 from seed_perfil_qa import ProfileError
@@ -236,6 +238,9 @@ def test_solapa_npm_y_mysql_y_acredita_ambos_antes_de_servir(recipe_data, monkey
     config = recipe.generated_config(packet, resources)
     config_path = root / "montaje-config.json"
     write_private(config_path, config)
+    scope = {"reparto": packet["reparto"], "intento": packet["intento"], "sha": packet["sha"], "recursos": "e" * 64}
+    write_private(root / "preparacion-admision.json", scope)
+    write_private(root / "preparacion-recibo.json", scope)
     npm_started, data_started, npm_finished = Event(), Event(), Event()
     npm_recorded = Event()
     events = []
@@ -248,7 +253,7 @@ def test_solapa_npm_y_mysql_y_acredita_ambos_antes_de_servir(recipe_data, monkey
 
     def npm_report(path, content, fd):
         publish(path, content, fd)
-        if path.name == "dependencias-node.json":
+        if path.name == "dependencias-node.json" and content["estado"] != "verificando":
             npm_recorded.set()
 
     monkeypatch.setattr(recipe, "publish", npm_report)
@@ -304,6 +309,145 @@ def test_solapa_npm_y_mysql_y_acredita_ambos_antes_de_servir(recipe_data, monkey
         assert failure_receipt["fase"] == ("preparacion_datos" if failure == "datos" else "dependencias_node")
         runtime = json.loads((root / "montaje-qa.json").read_text(encoding="utf-8"))
         assert runtime["state"] == "detenido" and runtime["fallo_arranque"] == failure_receipt
+
+
+def test_sonda_de_puerto_distingue_autoconexion_de_listener(monkeypatch):
+    # Un probe al mismo puerto local puede conectarse consigo mismo sin que exista un listener.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        assert not recursos_qa.listening(port)
+        monkeypatch.setattr(recursos_qa.socket, "socket", lambda: probe)
+        assert not recursos_qa.port_occupied(port)
+
+
+def test_parada_acredita_pid_socket_y_puerto_liberado(tmp_path, monkeypatch):
+    # El lanzador espera el cierre de un listener acreditado que tarda en responder a SIGTERM.
+    monkeypatch.setattr(recursos_qa, "STOP_TIMEOUT", 2)
+    child_code = """
+import signal
+import socket
+import time
+
+def stop(signum, frame):
+    time.sleep(0.1)
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, stop)
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    print(listener.getsockname()[1], flush=True)
+    signal.pause()
+"""
+    with subprocess.Popen([sys.executable, "-c", child_code], cwd=tmp_path, stdout=subprocess.PIPE,
+                          text=True, start_new_session=True) as child:
+        try:
+            port = int(child.stdout.readline())
+            registered = {"port": port, "cwd": str(tmp_path), "host_boot": recursos_qa.host_boot(),
+                          "runtime": {"component": "api"}, "leader": recursos_qa.process(child.pid)}
+            listener, inode = recursos_qa.service_listener(registered)
+            registered.update(listener=listener, socket_inode=inode)
+            proof = recursos_qa.stop_service(registered)
+            assert proof == {"puerto": port, "pid_registrado": child.pid, "socket_inode": inode, "estado": "libre"}
+            assert child.wait(timeout=3) == 0
+            assert not recursos_qa.port_occupied(port)
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def test_parada_espera_brevemente_la_liberacion_del_puerto(monkeypatch):
+    registered = {"port": 14424, "host_boot": recursos_qa.host_boot(),
+                  "runtime": {"component": "api"}, "leader": None}
+    probes = iter((True, False))
+    monkeypatch.setattr(recursos_qa, "STOP_TIMEOUT", 1)
+    monkeypatch.setattr(recursos_qa, "port_occupied", lambda port: next(probes))
+    assert recursos_qa.stop_service(registered)["estado"] == "libre"
+
+
+def test_parada_no_envia_senales_a_un_listener_ajeno(monkeypatch):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as foreign:
+        foreign.bind(("127.0.0.1", 0))
+        foreign.listen()
+        port = foreign.getsockname()[1]
+        registered = {"port": port, "host_boot": recursos_qa.host_boot(), "runtime": {"component": "api"}, "leader": None}
+        monkeypatch.setattr(recursos_qa, "STOP_TIMEOUT", 0.05)
+        monkeypatch.setattr(recursos_qa.signal, "pidfd_send_signal",
+                            lambda *args: pytest.fail("Se intentó señalizar un proceso ajeno."))
+        with pytest.raises(ProfileError, match=f"puerto {port}.*listener ajeno"):
+            recursos_qa.stop_service(registered)
+        assert recursos_qa.port_occupied(port)
+
+
+def test_reintento_npm_fallido_exige_verificacion_antes_de_certificar(recipe_data, monkeypatch):
+    # Falla si la comprobación técnica acepta un montaje vivo tras rechazar su npm.
+    root, packet, resources = recipe_data
+    config = recipe.generated_config(packet, resources)
+    source = root / "montaje-config.json"
+    write_private(source, config)
+    mount_type = lanzador_qa.Mount
+    digest = "e" * 64
+    scope = {"reparto": packet["reparto"], "intento": packet["intento"], "sha": packet["sha"], "recursos": digest}
+    write_private(root / "preparacion-admision.json", scope)
+    write_private(root / "preparacion-recibo.json", scope)
+    write_private(root / "dependencias-node.json", {**scope, "montaje": packet["copia"], "estado": "listo"})
+    write_private(root / "montaje-qa.json", {"version": 1, "config": config, "state": "listo"})
+    ledger = root / "registro.json"
+    issued = {"entrega": {"L": "2026-12-13T22:04:00Z", "sha": packet["sha"]}}
+    write_private(ledger, issued)
+    monkeypatch.setattr(recipe, "prepare_copy", lambda *args: (source, {}))
+    monkeypatch.setattr(recipe, "load_mount_config", lambda _path: config)
+    monkeypatch.setattr(lanzador_qa, "docker_command", lambda _config: ["docker"])
+    for method in ("check_frontend", "check_storage", "verify_running"):
+        monkeypatch.setattr(mount_type, method, lambda *args: None)
+
+    def status():
+        with lanzador_qa.locked(root, write=False) as fd:
+            return mount_type(config, fd, source).status()
+
+    def incompatible(config, inputs):
+        raise ProfileError("npm incompatible")
+
+    monkeypatch.setattr(recipe, "qualified_dependencies", incompatible)
+    with pytest.raises(ProfileError, match="npm incompatible"):
+        recipe.start_copy(packet, resources, digest)
+    with pytest.raises(ProfileError, match="nueva comprobación"):
+        status()
+    with lanzador_qa.locked(root, write=True) as fd:
+        with pytest.raises(ProfileError, match="nueva comprobación"):
+            mount_type(config, fd, source).execute("up", False)
+    failure = json.loads((root / "preparacion-fallo.json").read_text(encoding="utf-8"))
+    assert failure["fase"] == "dependencias_node" and failure["parada"] == "servicios_en_custodia"
+    monkeypatch.setattr(recipe, "qualified_dependencies", lambda *args: {"local": {"paquetes": 745}})
+    assert recipe.start_copy(packet, resources, digest)["resultado"] == "reutilizado"
+    assert status() == "listo"
+    assert json.loads(ledger.read_text(encoding="utf-8")) == issued
+    assert json.loads((root / "preparacion-fallo.json").read_text(encoding="utf-8")) == failure
+
+
+@pytest.mark.parametrize("partial", ("dependencias-node.json", "preparacion-recibo.json",
+                                     "preparacion-fallo.json", "marca-del-montaje"))
+def test_no_adopta_una_copia_con_evidencia_de_preparacion_parcial(recipe_data, monkeypatch, partial):
+    root, packet, resources = recipe_data
+    config = recipe.generated_config(packet, resources)
+    source = root / "config.json"
+    write_private(source, config)
+    path = root / "montaje-qa.json"
+    receipt = {"version": 1, "config": config, "state": "listo"}
+    write_private(path, receipt)
+    monkeypatch.setattr(lanzador_qa, "docker_command", lambda _config: ["docker"])
+    monkeypatch.setattr(lanzador_qa.Mount, "check_frontend", lambda self: None)
+    monkeypatch.setattr(lanzador_qa.Mount, "verify_running", lambda self: None)
+    with lanzador_qa.locked(root, write=True) as fd:
+        assert lanzador_qa.Mount(config, fd, source).status() == "listo"
+    if partial == "marca-del-montaje":
+        write_private(path, {**receipt, "preparacion_nominada": True})
+    else:
+        write_private(root / partial, {"estado": "incompleto"})
+    with lanzador_qa.locked(root, write=False) as fd:
+        with pytest.raises(ProfileError, match="nueva comprobación"):
+            lanzador_qa.Mount(config, fd, source).status()
 
 
 def test_migraciones_de_django_preservan_recibo_json(tmp_path):

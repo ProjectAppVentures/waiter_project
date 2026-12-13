@@ -11,7 +11,9 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import quote, urlsplit
 
 from admision_qa import instant
-from lanzador_qa import Mount, load_mount_config, locked
+from lanzador_qa import (
+    ADMISSION_SEAL, NODE_RECEIPT, PREPARATION_FAILURE, PREPARATION_RECEIPT, Mount, load_mount_config, locked,
+)
 from perfil_caja_cerrada import ACTORS, SITES, validate_passwords
 from recursos_qa import native_storage, now
 from seed_perfil_qa import (
@@ -215,7 +217,7 @@ def prepare_copy(packet, resources, resource_sha):
     validate_config(config, unassigned_container=True)
     state = Path(config["state_dir"])
     path = state / "montaje-config.json"
-    seal = state / "preparacion-admision.json"
+    seal = state / ADMISSION_SEAL
     proof = {"reparto": packet["reparto"], "intento": packet["intento"], "sha": packet["sha"], "recursos": resource_sha}
     with lock_state(state, write=True) as fd:
         previous_proof = private_json(seal, missing_ok=True)
@@ -254,7 +256,7 @@ def prepare_copy(packet, resources, resource_sha):
         evidence = {**proof, "inicio_utc": started, "fin_utc": now(), "duracion_ns": time.monotonic_ns() - monotonic,
                     "mysql": image, "motor": validated["qualification"]["engine_id"], "paquete_previo": previous,
                     "paquete_antes_de_R_ns": before_release, "paquete_desde_R_ns": since_release}
-        record = state / "preparacion-recibo.json"
+        record = state / PREPARATION_RECEIPT
         previous_run = private_json(record, missing_ok=True)
         if previous_run is None:
             publish(record, evidence, fd)
@@ -264,19 +266,24 @@ def prepare_copy(packet, resources, resource_sha):
     return path, previous_run if previous_run is not None else evidence
 
 
-def prepare_frontend(config, inputs, fd):
+def prepare_frontend(config, inputs, digest, fd):
     started = time.monotonic_ns()
-    report = {"sha": config["sha"], "montaje": config["mount_id"], "inicio_utc": now(), "estado": "incompleto"}
+    path = Path(config["state_dir"]) / NODE_RECEIPT
+    admission = config["admission"]
+    report = {"sha": config["sha"], "montaje": config["mount_id"], "recursos": digest,
+              "reparto": admission["reparto"], "intento": admission["intento"],
+              "inicio_utc": now(), "estado": "verificando"}
+    publish(path, report, fd)
     try:
         report.update(qualified_dependencies(config, inputs))
     except Exception as error:
-        report["error"] = type(error).__name__
+        report.update(estado="incompleto", error=type(error).__name__)
         raise
     else:
         report["estado"] = "listo"
     finally:
         report.update(fin_utc=now(), duracion_ns=time.monotonic_ns() - started)
-        publish(Path(config["state_dir"]) / "dependencias-node.json", report, fd)
+        publish(path, report, fd)
     return report
 
 
@@ -287,7 +294,7 @@ def start_copy(packet, resources, digest):
     with locked(state, write=True) as fd, ThreadPoolExecutor(max_workers=1) as worker:
         mount = Mount(config, fd, path)
         scheduled = now()
-        frontend = worker.submit(prepare_frontend, config, resources["dependencias"], fd)
+        frontend = worker.submit(prepare_frontend, config, resources["dependencias"], digest, fd)
         try:
             result = mount.execute("up", True, frontend=frontend)
         except (Exception, KeyboardInterrupt) as error:
@@ -297,22 +304,27 @@ def start_copy(packet, resources, digest):
                        "fase": failed_phase["phase"] if failed_phase else "preparacion_montaje",
                        "utc": failed_phase["finished_at"] if failed_phase else now()}
             stop_problem = None
+            stop = "servicios_en_custodia" if mount.receipt and mount.receipt["state"] == "listo" else "sin_parada"
             if mount.record_operation and mount.receipt["state"] == "incompleto":
                 try:
                     mount.execute("down", False)
                 except Exception as stop_error:
+                    stop = "incompleta"
                     stop_problem = type(stop_error).__name__
+                else:
+                    stop = "detenido"
             try:
                 frontend.result()
             except Exception:
                 # La rama npm conserva su diagnóstico en el recibo propio.
                 pass
-            node = private_json(state / "dependencias-node.json", missing_ok=True)
+            node = private_json(state / NODE_RECEIPT, missing_ok=True)
             if (node and node.get("error") and instant(scheduled) <= instant(node["inicio_utc"])
                     and instant(node["fin_utc"]) <= instant(failure["utc"])):
                 failure = {"tipo": node["error"], "fase": "dependencias_node", "utc": node["fin_utc"]}
-            publish(state / "preparacion-fallo.json", failure, fd)
-            if mount.record_operation:
+            failure["parada"] = stop
+            publish(state / PREPARATION_FAILURE, failure, fd)
+            if mount.record_operation or (mount.receipt and failure["fase"] == "dependencias_node"):
                 mount.receipt["fallo_arranque"] = failure
                 mount.save()
             if stop_problem:

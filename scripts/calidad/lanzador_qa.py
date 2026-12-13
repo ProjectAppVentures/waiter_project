@@ -51,6 +51,10 @@ from seed_perfil_qa import (
 
 RECEIPT = "montaje-qa.json"
 RESOLVED = "perfil-config.json"
+ADMISSION_SEAL = "preparacion-admision.json"
+PREPARATION_RECEIPT = "preparacion-recibo.json"
+PREPARATION_FAILURE = "preparacion-fallo.json"
+NODE_RECEIPT = "dependencias-node.json"
 PROVISION_LABEL = "io.waiter.qa.provision"
 
 
@@ -408,10 +412,28 @@ class Mount:
             self.check_proxy()
         validate_config(self.config, unassigned_container=True)
 
+    def check_frontend_proof(self):
+        seal = private_json(self.directory / ADMISSION_SEAL, missing_ok=True)
+        prepared = private_json(self.directory / PREPARATION_RECEIPT, missing_ok=True)
+        report = private_json(self.directory / NODE_RECEIPT, missing_ok=True)
+        failure = self.directory / PREPARATION_FAILURE
+        nominated = self.receipt and self.receipt.get("preparacion_nominada")
+        if (seal is None and prepared is None and report is None and not nominated
+                and not failure.exists() and not failure.is_symlink()):
+            return
+        admission = self.admission or {}
+        require(seal and prepared and report and report.get("estado") == "listo"
+                and report.get("montaje") == self.config["mount_id"] and report.get("sha") == self.config["sha"]
+                and all(report.get(key) == admission.get(key) for key in ("reparto", "intento"))
+                and all(seal.get(key) and report.get(key) == prepared.get(key) == seal[key]
+                        for key in ("reparto", "intento", "sha", "recursos")),
+                "La instalación npm exige una nueva comprobación válida con preparar-copia.")
+
     def wait_frontend(self, frontend):
         if frontend is not None:
             with self.phase("espera_dependencias_frontend"):
                 frontend.result()
+        self.check_frontend_proof()
 
     def up(self, prepare, *, frontend=None):
         self.check_frontend()
@@ -425,6 +447,8 @@ class Mount:
         require(not deferred or self.receipt["state"] == "detenido",
                 "La copia tiene una operación parcial. Se conservan los recursos y el corpus.")
         self.ensure_free(("api", "frontend"))
+        if frontend is None:
+            self.check_frontend_proof()
         require(os.access(self.config["python"], os.X_OK)
                 and (frontend is not None or (self.front / "node_modules/.bin/next").is_file()),
                 "Faltan las dependencias de Python o Next de la copia.")
@@ -456,6 +480,8 @@ class Mount:
             self.save()
         else:
             self.new_receipt()
+        if frontend is not None:
+            self.receipt["preparacion_nominada"] = True
         self.record_operation = True
         try:
             with self.phase("arranque_mysql"):
@@ -498,6 +524,7 @@ class Mount:
             return "detenido"
         require(self.receipt["state"] == "listo", "El montaje está incompleto. Se conserva su último recibo.")
         self.check_frontend()
+        self.check_frontend_proof()
         self.verify_running()
         return "listo"
 
@@ -562,11 +589,12 @@ class Mount:
         self.save()
         self.record_operation = True
         errors = []
+        stopped_services = {}
         for name in ("frontend", "api"):
             try:
                 with self.phase(f"parada_{name}"):
                     if name in self.receipt["services"]:
-                        stop_service(self.registered_service(name))
+                        stopped_services[name] = stop_service(self.registered_service(name))
                     else:
                         self.ensure_free((name,))
             except ProfileError as exc:
@@ -584,7 +612,8 @@ class Mount:
                 self.ensure_free(("mysql",))
         except ProfileError as exc:
             errors.append(str(exc))
-        self.receipt.update(state="incompleto" if errors else "detenido", stopped_at=now(), stop_issues=errors)
+        self.receipt.update(state="incompleto" if errors else "detenido", stopped_at=now(),
+                            stop_issues=errors, parada_servicios=stopped_services)
         require(not errors, "Parada incompleta. " + " ".join(errors))
         return "detenido"
 

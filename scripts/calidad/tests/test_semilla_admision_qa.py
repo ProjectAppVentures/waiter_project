@@ -154,7 +154,13 @@ def test_semilla_fria_reuso_privado_e_incompatibilidad_con_recuperacion(tmp_path
         cold_after = cold.result("precondition", "precondicion_tecnica")
         assert cold_after["escenario"] == before["escenario"]
         assert cold_after["efectos"] == before["efectos"] == dict.fromkeys(before["efectos"], 0)
-        cold.result("down", "detenido")
+        services = json.loads(cold.receipt_path.read_text(encoding="utf-8"))["services"]
+        stopped = cold.result("down", "detenido")
+        for component, service in services.items():
+            assert stopped["parada_servicios"][component] == {
+                "puerto": service["port"], "pid_registrado": service["listener"]["pid"],
+                "socket_inode": service["socket_inode"], "estado": "libre",
+            }
         cold.result("status", "detenido")
         template = cold.directory / "semilla" / "semilla.json"
         data = json.loads(template.read_text(encoding="utf-8"))
@@ -208,7 +214,8 @@ def test_semilla_fria_reuso_privado_e_incompatibilidad_con_recuperacion(tmp_path
             results.mkdir(exist_ok=True)
             (results / "wt-124-admision.json").write_text(json.dumps({
                 "frio": {"tecnico": before, "navegador": evidence_cold,
-                         "preparacion": cold_start["preparacion"], "fases": cold_start["fases"]},
+                         "preparacion": cold_start["preparacion"], "fases": cold_start["fases"],
+                         "parada": stopped["parada_servicios"]},
                 "reuso": {"tecnico": reused, "navegador": evidence_reused},
                 "recuperacion": restored, "incompatible_rechazado": True,
                 "copia_testigo_preservada": True, "estado_parada": "detenido",
