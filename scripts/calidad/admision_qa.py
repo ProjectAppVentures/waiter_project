@@ -1,0 +1,225 @@
+"""Coteja los recibos del reparto técnico de Waiter y registra su primera entrega válida."""
+import argparse
+import json
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from recursos_qa import now
+from seed_perfil_qa import ProfileError, lock_state, matches, private_json, private_path, publish, require
+
+CONTEXTS = ("mesero", "comensal")
+TESTIGOS = ("otra_mesa", "otra_sede", "otra_organizacion")
+EFECTOS = {"calls", "payments", "payment_attempts", "courses", "mail"}
+EVENTOS = ("D", "I", "F", "preparacion_inicio", "preparacion_fin", "fallo", "reintento",
+           "primer_acto_tecnico", "parada", "devolucion")
+ATTACHMENTS = ("tecnico", "navegador")
+CONTEXT_FIELDS = {"mesero": ("usuario", "rol", "organizacion", "sede_slug"),
+                  "comensal": ("rol", "organizacion", "sede_slug", "mesa_numero")}
+NANO = 10 ** 9
+
+
+def instant(value):
+    stamp = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(?:Z|\+00:00)",
+                         value or "") if isinstance(value, str) else None
+    require(stamp, "Falta una marca UTC verificable.")
+    seconds, fraction = stamp.groups()
+    try:
+        offset = datetime.fromisoformat(seconds + "+00:00") - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    except ValueError:
+        raise ProfileError("La hora UTC declarada no existe.") from None
+    return offset // timedelta(seconds=1) * NANO + int((fraction or "").ljust(9, "0"))
+
+
+def binding(packet):
+    return {key: packet[key] for key in ("reparto", "intento", "copia", "sha")}
+
+
+def validate_receipts(packet, technical, browser, issued_at):
+    expected = binding(packet)
+    require(technical.get("admision") == expected and browser.get("admision") == expected,
+            "Las evidencias pertenecen a otro reparto, intento, copia o SHA.")
+    require(technical.get("estado") == "pendiente_de_lectura_en_cliente"
+            and technical.get("emisor") == packet["estabilidad"] and browser.get("titular") == packet["qa"]
+            and browser.get("navegador") in {"integrado", "chrome-qa"} and browser.get("fuente"),
+            "Se requiere el recibo de Estabilidad y el del navegador titular de QA.")
+    runtime = technical.get("entorno", {})
+    identity = runtime.get("identity", {})
+    require(runtime.get("copia") == expected["copia"] and runtime.get("sha") == expected["sha"]
+            and set(identity) == {"frontend", "api"} and browser.get("identity") == identity
+            and all(row.get("component") == name and row.get("mount_id") == expected["copia"]
+                    and row.get("sha") == expected["sha"] and row.get("boot_id") and row.get("checkout_digest")
+                    for name, row in identity.items()),
+            "La identidad servida o el arranque de FE/API difiere de la copia.")
+    contexts = technical.get("contextos", {})
+    readings = browser.get("contextos", {})
+    require(set(contexts) == set(readings) == set(CONTEXTS),
+            "Falta la primera carga de Salón o de la visita QR.")
+    waiter, diner = (contexts[key] for key in CONTEXTS)
+    require(waiter.get("rol") == "waiter" and waiter.get("permiso") == "serve_orders" and waiter.get("turno")
+            and diner.get("rol") == "comensal" and diner.get("visita") and diner.get("mesa")
+            and diner.get("pedido") and diner.get("estado") == "pendiente_pago"
+            and waiter.get("actor") and waiter.get("organizacion") and waiter.get("sede") and waiter.get("pos_id")
+            and (waiter.get("mesa"), waiter.get("pedido")) == (diner["mesa"], diner["pedido"])
+            and (waiter["organizacion"], waiter["sede"]) == (diner.get("organizacion"), diner.get("sede"))
+            and waiter.get("origen") and diner.get("origen") and waiter["origen"] != diner["origen"],
+            "Ambos contextos deben acreditar el mismo pedido y mesa del mesero y la visita de su sede.")
+    planned = {key: {field: contexts[key].get(field) for field in fields}
+               for key, fields in CONTEXT_FIELDS.items()}
+    require(packet.get("contextos") == planned and all(value for row in planned.values() for value in row.values())
+            and packet.get("origenes") == {"pos": waiter["origen"], "menu": diner["origen"],
+                                          "api": runtime.get("origins", {}).get("api")}
+            and packet["origenes"]["api"],
+            "Los actores, las sedes o los orígenes del paquete difieren de los servidos.")
+    require(all(readings[key].get("contexto") == contexts[key] for key in CONTEXTS),
+            "El actor, rol, origen, sede, turno, visita o pedido del navegador difiere del recibo técnico.")
+    require(browser.get("testigos") == dict.fromkeys(TESTIGOS, 404),
+            "Falta el rechazo esperado para otra mesa, sede u organización.")
+    for effects in (technical.get("efectos", {}), browser.get("efectos", {})):
+        require(set(effects) == EFECTOS and all(type(n) is int and n == 0 for n in effects.values()),
+                "Los controles requieren cero llamadas, cobros, comandas y salidas.")
+
+    marks = {key: (packet if key == "R" else technical).get(key) for key in ("R", "I", "F")}
+    marks["L"] = issued_at
+    r, i, f, l = (instant(marks[key]) for key in ("R", "I", "F", "L"))
+    offered = instant(technical.get("entrega_utc"))
+    loads = {key: readings[key].get("carga_utc") for key in CONTEXTS}
+    require(r <= i <= f <= offered <= l and all(f <= instant(t) <= l for t in loads.values()),
+            "La secuencia de entrega, datos y primera carga tiene marcas incoherentes.")
+    return {
+        **expected, **marks, "entrega_utc": technical["entrega_utc"], "cargas_utc": loads,
+        "duracion_ns": l - r, "duraciones_ns": {"R_I": i - r, "I_F": f - i, "F_L": l - f},
+        "resultado": "cumplido" if l - r < 300 * NANO else "fuera_de_meta",
+    }
+
+
+def event(packet, name, when, source, recorded):
+    return {**binding(packet), "evento": name, "hecho_utc": when, "fuente": source, "registro_utc": recorded}
+
+
+def ledger(path, packet, recorded):
+    require(instant(packet.get("R")) <= instant(recorded) and packet.get("fuente"),
+            "El reparto requiere su sello nativo efectivo.")
+    state = private_json(path, missing_ok=True)
+    if state is None:
+        require(not packet.get("reintento_de"), "El reintento requiere el registro del intento anterior.")
+        return {"version": 1, "reparto": packet["reparto"], "R": packet["R"],
+                "eventos": [event(packet, "R", packet["R"], packet["fuente"], recorded)], "entrega": None}
+    require(state.get("version") == 1 and state.get("reparto") == packet["reparto"] and state.get("R") == packet["R"]
+            and state["eventos"][0]["fuente"] == packet["fuente"],
+            "El registro conserva el reparto y el sello R originales.")
+    return state
+
+
+def belongs(state, packet):
+    keys = binding(packet)
+    return any(all(row[key] == value for key, value in keys.items()) for row in state["eventos"])
+
+
+def record_event(path, packet, name, when, source):
+    require(name in EVENTOS and isinstance(source, str) and 0 < len(source) <= 512,
+            "Falta el tipo de evento o su referencia verificable.")
+    recorded = now()
+    require(instant(when) <= instant(recorded), "El evento todavía no ocurrió.")
+    relation = instant(when) - instant(packet["R"])
+    require(relation <= 0 if name in {"D", "preparacion_inicio", "preparacion_fin"} else relation >= 0,
+            "El evento no corresponde a su tramo del reloj del reparto.")
+    with lock_state(path.parent, write=True) as fd:
+        state = ledger(path, packet, recorded)
+        previous = packet.get("reintento_de")
+        if not belongs(state, packet):
+            require(name == "reintento" and previous and previous != packet["intento"]
+                    and not any(row["intento"] == packet["intento"] for row in state["eventos"])
+                    and any(row["intento"] == previous and row["evento"] == "fallo" for row in state["eventos"]),
+                    "Un nuevo intento requiere el fallo y la referencia del intento anterior.")
+        row = event(packet, name, when, source, recorded)
+        if previous and name == "reintento":
+            row["reintento_de"] = previous
+        facts = {key: value for key, value in row.items() if key != "registro_utc"}
+        existing = next((old for old in state["eventos"] if all(old.get(k) == v for k, v in facts.items())), None)
+        if existing is not None:
+            return existing
+        state["eventos"].append(row)
+        publish(path, state, fd)
+        return row
+
+
+def certify(path, packet, technical, browser, refs):
+    require(set(refs) == set(ATTACHMENTS) and all(matches(v, r"[a-f0-9]{64}", 64) for v in refs.values()),
+            "Se requieren las huellas de ambas evidencias.")
+    with lock_state(path.parent, write=True) as fd:
+        recorded = now()
+        state = ledger(path, packet, recorded)
+        require(belongs(state, packet), "Falta registrar el reintento con el reparto original.")
+        previous = state["entrega"]
+        if previous is not None:
+            require(all(previous[key] == value for key, value in binding(packet).items())
+                    and previous["evidencias"] == refs,
+                    "La primera entrega ya quedó registrada con sus propias evidencias.")
+            return previous
+        result = validate_receipts(packet, technical, browser, recorded)
+        for phase in ("I", "F"):
+            if not any(row["evento"] == phase and row["intento"] == packet["intento"]
+                       and row["hecho_utc"] == result[phase] for row in state["eventos"]):
+                state["eventos"].append(event(packet, phase, result[phase], refs["tecnico"], recorded))
+        for context, when in result["cargas_utc"].items():
+            state["eventos"].append({**event(packet, "carga_titular", when, refs["navegador"], recorded),
+                                    "contexto": context})
+        state["eventos"].append(event(packet, "L", result["L"], refs, recorded))
+        state["entrega"] = {**result, "evidencias": refs}
+        publish(path, state, fd)
+        return state["entrega"]
+
+
+def load_packet(path):
+    packet = private_json(private_path(path))
+    fields = ("reparto", "intento", "copia", "sha", "R", "fuente", "qa", "estabilidad", "pr",
+              "modalidad", "guion", "criterio", "contextos", "datos", "origenes", "reserva",
+              "dependencias", "primer_acto", "devolucion")
+    require(all(packet.get(key) for key in fields) and matches(packet.get("sha"), r"[a-f0-9]{40}", 40)
+            and packet["modalidad"] in {"frio", "reuso", "recuperacion"},
+            "El reparto único carece de campos concretos del ensayo.")
+    for key in ("reparto", "intento", "copia", "qa", "estabilidad"):
+        require(matches(packet[key], r"[A-Za-z0-9][A-Za-z0-9._-]*", 80),
+                "El reparto requiere identificadores de copia, intento y titulares.")
+    return packet
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("anotar", "certificar"):
+        sub = commands.add_parser(action)
+        sub.add_argument("--reparto", required=True, type=Path)
+        sub.add_argument("--registro", required=True, type=Path)
+        if action == "anotar":
+            sub.add_argument("--evento", choices=EVENTOS, required=True)
+            sub.add_argument("--utc", required=True)
+            sub.add_argument("--fuente", required=True)
+        else:
+            sub.add_argument("--tecnico", required=True, type=Path)
+            sub.add_argument("--navegador", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        packet = load_packet(args.reparto.absolute())
+        log = private_path(args.registro.absolute())
+        if args.action == "anotar":
+            result = record_event(log, packet, args.evento, args.utc, args.fuente)
+        else:
+            require(packet.get("reloj_comparable") is True,
+                    "N/D: falta cotejar la precisión de las marcas Windows y WSL.")
+            technical, technical_sha = private_json(private_path(args.tecnico.absolute()), with_digest=True)
+            browser, browser_sha = private_json(private_path(args.navegador.absolute()), with_digest=True)
+            result = certify(log, packet, technical, browser, {"tecnico": technical_sha, "navegador": browser_sha})
+    except (ProfileError, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        diagnostic = str(error) if isinstance(error, ProfileError) else "El expediente privado no es válido."
+        print(f"Admisión QA: {diagnostic}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

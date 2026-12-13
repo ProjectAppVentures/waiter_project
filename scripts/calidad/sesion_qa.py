@@ -11,8 +11,10 @@ sys.dont_write_bytecode = True
 from lanzador_qa import Mount, load_mount_config, locked
 from recursos_qa import expected_identity
 from seed_perfil_qa import (
+    ADMISSION_PROFILE,
     MANIFEST,
     RESTORE_PROFILE,
+    RESTORE_PROFILES,
     ProfileError,
     matches,
     private_json,
@@ -64,7 +66,7 @@ def alcance(config, inventory, selection):
             "id": person["id"], "role": person["role"], "landing": person.get("landing") or DESTINOS[person["role"]],
             "permissions": permissions[str(site_id)],
         }
-        if config["profile"] == RESTORE_PROFILE:
+        if config["profile"] in RESTORE_PROFILES:
             retoma = inventory["retoma"]
             shift = retoma["shift"]
             require(
@@ -127,6 +129,9 @@ def ejecutar(args):
         manifest = private_json(directory / MANIFEST)
         if config["profile"] == RESTORE_PROFILE:
             require(args.caso == manifest["snapshot"]["case"], "La referencia requiere el caso del respaldo restaurado.")
+        if config["profile"] == ADMISSION_PROFILE:
+            require(args.caso == "WT-124" and args.intento == config["admission"]["intento"],
+                    "La referencia requiere el intento exacto de la admisión.")
         scope = alcance(config, manifest["inventory"], selection)
         validar_seleccion(selection, scope)
         if args.action == "emitir":

@@ -267,3 +267,83 @@ SHA servido y el de importación quedan identificados por separado.
 6. Devuelve únicamente la copia propia con scripts/dev.sh qa down --config
    RUTA. En la retoma autorizada, Estabilidad coteja el paquete y QA
    acredita la primera carga en sus propios contextos antes de DEV LISTO.
+
+## Admisión técnica WT-124
+
+Cada reparto usa un checkout limpio del SHA candidato y una copia nueva con
+ID `wt124-…`, motor Docker privado, tres puertos reservados y directorio de
+estado privado en WSL nativo. Usa el perfil `wt124-admision` con la
+cualificación del motor y una cuenta MySQL limitada al esquema de la copia.
+El campo `owner` identifica al emisor técnico del reparto.
+
+Añade al archivo de configuración `admission` con `reparto`, `intento`,
+`operational_deadline_utc` y `seed`. El límite operativo acuerda cuánto
+tiempo se puede mantener el montaje. Los 300 s se usan para calificar la
+medición y las entregas válidas tardías quedan registradas.
+
+| SEMILLA | CAMPOS DE `seed` | RESULTADO |
+| --- | --- | --- |
+| Frío | `mode: frio` y `directory: <state_dir>/semilla` | Migra el esquema privado y exporta la plantilla anterior a las cuentas. |
+| Reúso | `mode: reuso`, `directory` de la semilla y `manifest_sha256` cotejada del archivo `semilla.json` | Verifica la procedencia, el SHA, la receta y MySQL 8.4. Restaura el volcado en un destino vacío. |
+
+Los dos caminos crean el mesero y las sedes de la copia, turno abierto A1,
+un pedido pendiente de pago y cuatro visitas aisladas. Los datos de acceso se
+crean para cada intento. La semilla se publica con manifiesto al final y se
+conserva como insumo privado. Una incompatibilidad se registra como fallo.
+Para recuperar, Backlog y Estabilidad conservan el reparto original y usan
+un intento con destino propio y modo frío. Ante importación parcial, usa
+`down` para detener sólo la copia y conserva su estado para diagnóstico.
+
+1. Bitácora guarda la orden efectiva y su sello nativo (R). El archivo
+   privado de reparto para el lanzador incluye `reparto`, `intento`,
+   `copia`, `sha`, `R` en UTC, `fuente`, `qa`, `estabilidad`,
+   `pr`, `modalidad` (`frio`, `reuso` o `recuperacion`), `guion`,
+   `criterio`, `datos`, `reserva`, `dependencias`, `primer_acto`
+   y `devolucion`. Coteja los relojes Windows y WSL y registra
+   `reloj_comparable: true` cuando la precisión permite decidir. Usa
+   `origenes` con las URL exactas `pos`, `menu` y `api`.
+   En `contextos.mesero` declara `usuario`, `rol`, `organizacion`
+   y `sede_slug`. En `contextos.comensal` declara `rol`,
+   `organizacion`, `sede_slug` y `mesa_numero`. Los valores esperados
+   se cotejan contra el runtime y los contextos del recibo.
+2. Estabilidad ejecuta `scripts/dev.sh qa up --config RUTA --prepare`.
+   Conserva las fases de MySQL, datos, API, Next.js e identidad. Ejecuta
+   `scripts/dev.sh qa precondition --config RUTA` y guarda su campo
+   `receipt` en un JSON privado para la entrega. Ese recibo acredita I, F,
+   los orígenes, identidad servida, organización, sede, permiso, turno,
+   visita, UID y mesa de ambos contextos. Usa la referencia de sesión de
+   `sesion_qa.py` con caso `WT-124`, intento del reparto y vista `/salon`.
+   `restaurar_qa.py --config PERFIL-CONFIG-RESUELTO` prepara referencias
+   privadas del QR y testigos cuando se requieren.
+3. QA abre Salón y el QR en su navegador titular. Desde Salón lee
+   `GET /experience/api/pos/v1/orders/<pos_id>` y coteja `uuid` y
+   `table_id`. En Carta coteja el mismo UID, mesa, visita y
+   `pendiente_pago`. Verifica los testigos `otra_mesa`, `otra_sede`
+   y `otra_organizacion` con respuestas 404 del pedido principal en sus
+   respectivas visitas. Las lecturas técnicas de esos testigos pueden usar
+   accesos privados preparados. La apertura pública en una mesa de control
+   vacía puede disparar una llamada y debe evitarse. Coteja los efectos MySQL
+   y salidas después de cargar. El JSON de QA tiene `admision` (identidad del
+   intento), `titular`, `navegador` (`integrado` o `chrome-qa`),
+   `fuente` de la evidencia, `identity` de FE/API, `contextos` y sus
+   entradas `mesero` y `comensal` con `contexto` observado y
+   `carga_utc`, `testigos` y `efectos`. El comprobante de Chromium CI
+   acredita la regresión técnica y se identifica como `chromium-ci`.
+4. Estabilidad completa el cotejo y registra la emisión válida con
+   `scripts/dev.sh qa admision certificar --reparto REPARTO --registro REGISTRO --tecnico TECNICO --navegador NAVEGADOR`.
+   Usa archivos privados 0600 y un directorio de registro propio 0700.
+   El comando valida ambos recibos y conserva sus huellas. Repetir una
+   certificación idéntica conserva L. Una identidad, carga, marca o permiso
+   discrepante deja la admisión pendiente.
+5. El responsable de cada hito añade los registros con
+   `scripts/dev.sh qa admision anotar --reparto REPARTO --registro REGISTRO --evento EVENTO --utc UTC --fuente REF`.
+   Registra D, preparación previa, fallos, reintentos, primer acto técnico,
+   parada y devolución. Para reintentar indica `reintento_de` con el ID
+   fallido y conserva `reparto`, R y su fuente. `duracion_ns` y
+   `duraciones_ns` expresan tiempos reales sin sumar solapes. La primera
+   acción funcional (A) permanece fuera del ensayo técnico. Al devolver,
+   usa `scripts/dev.sh qa down --config RUTA` y acredita los puertos,
+   los procesos y la custodia de la copia propia.
+
+Las pruebas de `montaje-qa` conservan `wt-124.xml` y el recibo técnico de
+frío, reuso y recuperación en `wt-124-admision.json`.

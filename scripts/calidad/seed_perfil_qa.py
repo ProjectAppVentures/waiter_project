@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE_DB = "waiter_qa_source"
 PROFILE = "caja-cerrada"
 RESTORE_PROFILE = "wt005-c02-restaurado"
+ADMISSION_PROFILE = "wt124-admision"
+RESTORE_PROFILES = (RESTORE_PROFILE, ADMISSION_PROFILE)
 MOUNT_LABEL = "io.waiter.qa.mount"
 MANIFEST = "perfil-datos.json"
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -44,7 +47,7 @@ def private_path(value):
     return path
 
 
-def private_json(path, *, missing_ok=False, expected_sha256=None):
+def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=False):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -58,15 +61,16 @@ def private_json(path, *, missing_ok=False, expected_sha256=None):
             "El archivo de QA debe ser regular, privado y del operador.",
         )
         raw = stream.read()
+        digest = hashlib.sha256(raw).hexdigest() if expected_sha256 or with_digest else None
         if expected_sha256 is not None:
-            require(hashlib.sha256(raw).hexdigest() == expected_sha256,
+            require(digest == expected_sha256,
                     "La huella del manifiesto difiere de la configuración protegida.")
         try:
             data = json.loads(raw.decode("utf-8"))
         except ValueError:
             raise ProfileError("Un archivo privado del perfil no tiene JSON válido.") from None
     require(isinstance(data, dict), "Se esperaba un objeto JSON en un archivo del perfil.")
-    return data
+    return (data, digest) if with_digest else data
 
 
 def capture(command, *, env=None, timeout=15):
@@ -111,7 +115,7 @@ def load_config(path):
 def validate_config(raw, *, check_checkout=True, unassigned_container=False):
     require(
         type(raw.get("version")) is int and raw["version"] == 1
-        and raw.get("profile") in (PROFILE, RESTORE_PROFILE)
+        and raw.get("profile") in (PROFILE, *RESTORE_PROFILES)
         and type(raw.get("profile_version")) is int and raw["profile_version"] == 1,
         "Versión de configuración o perfil incompatible.",
     )
@@ -174,7 +178,48 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
                     for key in ("snapshot_sha256", "origin_receipt_sha256")),
                 "Faltan las huellas esperadas del manifiesto y del recibo de custodia.")
         keys += ("snapshot_ref", "snapshot_sha256", "origin_receipt_sha256")
+    if raw["profile"] == ADMISSION_PROFILE:
+        admission = raw.get("admission")
+        require(qualification and db["user"] != "root" and mount.startswith("wt124-")
+                and isinstance(admission, dict)
+                and set(admission) == {"reparto", "intento", "seed", "operational_deadline_utc"}
+                and all(matches(admission.get(key), r"[A-Za-z0-9][A-Za-z0-9._-]*", 80)
+                        for key in ("reparto", "intento")),
+                "La admisión exige motor privado, cuenta de esquema y copia, reparto e intento de WT-124.")
+        seed = admission["seed"]
+        require(isinstance(seed, dict) and seed.get("mode") in {"frio", "reuso"}
+                and isinstance(seed.get("directory"), str), "Falta el modo y directorio privado de la semilla.")
+        directory = private_path(seed["directory"])
+        if seed["mode"] == "frio":
+            require(set(seed) == {"mode", "directory"} and directory == state_dir / "semilla",
+                    "En frío la semilla se publica únicamente en el estado propio del ensayo.")
+        else:
+            require(set(seed) == {"mode", "directory", "manifest_sha256"} and directory != state_dir
+                    and state_dir not in directory.parents
+                    and matches(seed.get("manifest_sha256"), r"[a-f0-9]{64}", 64),
+                    "El reúso requiere la huella de una semilla privada de otra copia.")
+        deadline_utc(admission["operational_deadline_utc"])
+        keys += ("admission",)
     return {key: raw[key] for key in keys}
+
+
+def deadline_utc(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.utcoffset() == timedelta(0):
+            return stamp
+    except (TypeError, ValueError):
+        pass
+    raise ProfileError("El límite operativo del intento requiere una hora UTC verificable.")
+
+
+def remaining(config, maximum):
+    admission = config.get("admission")
+    if not admission:
+        return maximum
+    left = (deadline_utc(admission["operational_deadline_utc"]) - datetime.now(timezone.utc)).total_seconds()
+    require(left > 0, "Se agotó la ventana operativa del intento; revisa la devolución propia.")
+    return min(left, maximum)
 
 
 @contextmanager
@@ -319,6 +364,9 @@ def run_profile(config, command):
         if config["profile"] == RESTORE_PROFILE:
             from restaurar_qa import run_profile as restore
             return restore(config, command, saved, fd)
+        if config["profile"] == ADMISSION_PROFILE:
+            from semilla_qa import run_profile as admit
+            return admit(config, command, saved, fd)
         if saved is None:
             require(command == "prepare", "El montaje aún no tiene un manifiesto de datos.")
         else:

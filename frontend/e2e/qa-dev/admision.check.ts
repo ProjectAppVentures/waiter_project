@@ -1,0 +1,131 @@
+import { constants, closeSync, fstatSync, openSync, readFileSync } from 'node:fs'
+import { expect, test, type Page } from '@playwright/test'
+
+import { prepararSesionQa, type SolicitudSesionQa } from './sesionFixture'
+
+const roles = ['principal', 'otra_mesa', 'otra_sede', 'otra_organizacion'] as const
+type Mesa = { organization: string; site: string; site_id: number; table_id: number; number: number }
+type Acceso = { qr: string; visit: string; diner: string; cookie: string }
+type Recibo = {
+  admision: { reparto: string; intento: string; copia: string; sha: string }
+  entorno: { identity: { frontend: unknown; api: unknown }; origins: { menu: string } }
+  escenario: { order: string; tables: Record<typeof roles[number], Mesa> }
+  contextos: {
+    mesero: { actor: number; organizacion: string; sede: number; origen: string; turno: number;
+      mesa: number; pos_id: number; pedido: string }
+    comensal: { visita: string; sede: number; mesa: number; pedido: string; estado: string }
+  }
+  efectos: Record<string, number>
+}
+
+function leerAccesos(path: string, receipt: Recibo) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+      throw new Error('Los accesos del comensal deben pertenecer al operador y ser privados.')
+    }
+    const data = JSON.parse(readFileSync(fd, 'utf8'))
+    expect(data.copia).toBe(receipt.admision.copia)
+    expect(data.sha).toBe(receipt.admision.sha)
+    expect(data.identity).toEqual(receipt.entorno.identity)
+    expect(data.expires_at).toBeGreaterThan(Date.now() / 1000)
+    return data.entries as Record<typeof roles[number], Acceso>
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function leer(page: Page, path: string) {
+  return page.evaluate(async (route) => {
+    const response = await fetch(route, { cache: 'no-store' })
+    return { status: response.status, data: await response.json() }
+  }, path)
+}
+
+async function identidad(page: Page, origin: string, health: string, expected: Recibo['entorno']['identity']) {
+  expect(new URL(page.url()).origin).toBe(origin)
+  const [front, api] = await Promise.all([leer(page, '/__waiter_qa/identity'), leer(page, health)])
+  expect(front).toEqual({ status: 200, data: expected.frontend })
+  expect(api).toMatchObject({ status: 200, data: { qa: expected.api } })
+}
+
+// Falla si Salón y el QR divergen en SHA, actor, turno, mesa o visita, o si un contexto ajeno ve el pedido.
+test('WT-124 acredita las dos cargas de la admisión técnica y sus testigos', async ({ page, browser }, testInfo) => {
+  const { recibo, accesos, mesero } = JSON.parse(process.env.WAITER_QA_SESION_CI ?? '{}') as {
+    recibo: Recibo; accesos: string; mesero: SolicitudSesionQa
+  }
+  const acceso = leerAccesos(accesos, recibo)
+  const { entorno, escenario, contextos } = recibo
+
+  await prepararSesionQa(page, testInfo, mesero)
+  const waiter = contextos.mesero
+  await expect(page).toHaveURL(waiter.origen + '/salon')
+  await identidad(page, waiter.origen, '/experience/api/health/', entorno.identity)
+  const prefix = '/experience/api/pos/v1/'
+  expect(await leer(page, prefix + 'auth/me')).toMatchObject({
+    status: 200, data: { account: { id: waiter.actor, role: 'waiter', restaurant_ids: [waiter.sede] } },
+  })
+  expect(await leer(page, prefix + 'shifts/open?restaurant_id=' + waiter.sede)).toMatchObject({
+    status: 200, data: { shift: { id: waiter.turno } },
+  })
+  const posOrder = await leer(page, prefix + 'orders/' + waiter.pos_id)
+  expect(posOrder).toMatchObject({
+    status: 200, data: { order: { id: waiter.pos_id, uuid: waiter.pedido, table_id: waiter.mesa, state: 'draft' } },
+  })
+  const posAt = new Date().toISOString()
+
+  const menu = new URL(entorno.origins.menu)
+  const visits = new Set(roles.map((role) => acceso[role].visit))
+  expect(visits.size).toBe(roles.length)
+  const testigos: Record<string, number> = {}
+  let qrAt = ''
+  for (const role of roles) {
+    const context = await browser.newContext()
+    try {
+      expect(await context.cookies()).toHaveLength(0)
+      const { visit, qr, cookie } = acceso[role]
+      await context.addCookies([{ name: 'waiter_diner', value: cookie, domain: menu.hostname,
+        path: '/api/v1/', httpOnly: true, sameSite: 'Lax' }])
+      const tab = await context.newPage()
+      const table = escenario.tables[role]
+      const route = '/' + [table.organization, table.site, 't', qr].map(encodeURIComponent).join('/')
+      const metadata = await tab.goto(menu.origin + '/api/v1' + route + '/')
+      expect(metadata?.status()).toBe(200)
+      expect((await metadata?.json()).contexto).toMatchObject({
+        restaurante: { slug: table.organization }, sede: { slug: table.site }, mesa: { numero: table.number },
+      })
+      expect((await leer(tab, '/api/v1/sesiones/' + visit + '/carrito/')).status).toBe(200)
+      const result = await leer(tab, '/api/v1/pedidos/' + escenario.order + '/')
+      if (role !== 'principal') {
+        expect(result.status).toBe(404)
+        testigos[role] = result.status
+        continue
+      }
+      expect(visit).toBe(contextos.comensal.visita)
+      expect(table.table_id).toBe(waiter.mesa)
+      expect(contextos.comensal.pedido).toBe(waiter.pedido)
+      expect(result).toMatchObject({
+        status: 200, data: { id: posOrder.data.order.uuid, sesion: visit, estado: 'pendiente_pago' },
+      })
+      await tab.goto(menu.origin + route + '/estado/' + escenario.order)
+      await expect(tab.getByRole('heading', { name: 'Sigue tu pedido', exact: true })).toBeVisible()
+      await expect(tab.getByText('Pendiente de pago', { exact: true })).toBeVisible()
+      await identidad(tab, menu.origin, '/api/health/', entorno.identity)
+      qrAt = new Date().toISOString()
+    } finally {
+      await context.close()
+    }
+  }
+  expect(qrAt).toMatch(/^\d{4}-/)
+  await testInfo.attach('wt-124-navegador.json', {
+    contentType: 'application/json',
+    body: JSON.stringify({
+      admision: recibo.admision, navegador: 'chromium-ci', identity: entorno.identity, testigos,
+      contextos: {
+        mesero: { contexto: contextos.mesero, carga_utc: posAt },
+        comensal: { contexto: contextos.comensal, carga_utc: qrAt },
+      },
+    }),
+  })
+})

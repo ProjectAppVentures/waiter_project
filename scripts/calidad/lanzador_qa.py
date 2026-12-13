@@ -30,9 +30,11 @@ from recursos_qa import (
     verify_service,
 )
 from seed_perfil_qa import (
+    ADMISSION_PROFILE,
     MANIFEST,
     MOUNT_LABEL,
     RESTORE_PROFILE,
+    RESTORE_PROFILES,
     ROOT,
     ProfileError,
     capture,
@@ -41,6 +43,7 @@ from seed_perfil_qa import (
     mysql_container,
     private_json,
     publish,
+    remaining,
     require,
     validate_config,
 )
@@ -93,6 +96,7 @@ class Mount:
         self.directory_fd = directory_fd
         self.docker = docker_command(config)
         self.qualification = config.get("qualification")
+        self.admission = config.get("admission")
         self.filesystems = {}
         self.front = ROOT / "frontend"
         self.api = ROOT / "experience"
@@ -117,6 +121,8 @@ class Mount:
         finally:
             if self.record_operation:
                 self.receipt["last_operation"] = self.timings.copy()
+                if self.admission and action == "up":
+                    self.receipt.setdefault("admission_started_utc", self.timings[-1]["started_at"])
                 self.save()
 
     @contextmanager
@@ -154,6 +160,10 @@ class Mount:
                 paths[name] = path
         if (self.front / ".next").exists():
             paths["next_cache"] = self.front / ".next"
+        if self.admission:
+            seed = Path(self.admission["seed"]["directory"])
+            if seed.exists() or self.admission["seed"]["mode"] == "reuso":
+                paths["semilla"] = seed
         self.filesystems = native_storage(paths, self.qualification["system"])
         if container is not None:
             self.filesystems["mysql"] = native_mysql_storage(self.docker, container)
@@ -211,16 +221,17 @@ class Mount:
     def wait_mysql(self, container_id):
         command = [*self.docker, "exec", container_id, "mysqladmin", "--protocol=tcp",
                    "--host=127.0.0.1", "ping", "--silent"]
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + remaining(self.config, 90)
         while time.monotonic() < deadline:
             try:
-                result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        timeout=min(5, max(0.001, deadline - time.monotonic())))
             except subprocess.TimeoutExpired:
                 pass
             else:
                 if result.returncode == 0:
                     return
-            time.sleep(0.5)
+            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
         raise ProfileError("Se agotó la espera de disponibilidad de MySQL.")
 
     def create_database(self, password):
@@ -234,7 +245,7 @@ class Mount:
                 "Otro proceso reservó el volumen. Se conserva intacto.")
         self.ensure_free(("mysql",))
         root_password = password if db["user"] == "root" else secrets.token_urlsafe(32)
-        restoring = self.config["profile"] == RESTORE_PROFILE
+        restoring = self.config["profile"] in RESTORE_PROFILES
         database = db["name"] if restoring else db["source"]
         variables = {"MYSQL_DATABASE": database, "MYSQL_ROOT_PASSWORD": root_password}
         if restoring:
@@ -251,7 +262,7 @@ class Mount:
             "--publish", f"127.0.0.1:{db['port']}:3306", *env_args,
             "mysql:8.4", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
             *(["--partial-revokes=ON"] if restoring else []),
-        ], env={**os.environ, **variables}, timeout=180).strip()
+        ], env={**os.environ, **variables}, timeout=remaining(self.config, 180)).strip()
         config = self.resolve_config(container_id)
         self.register_db(config)
         return config, root_password
@@ -276,7 +287,8 @@ class Mount:
         command = [*self.docker, "exec", "-i", "--env", "MYSQL_PWD", db["container_id"], "mysql",
                    "--no-defaults", "--binary-mode=1", "--protocol=socket", "--user=root"]
         result = subprocess.run(command, input=sql, text=True, env={**os.environ, "MYSQL_PWD": root_password},
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=remaining(config, 30), check=False)
         require(result.returncode == 0, "MySQL no pudo preparar el permiso literal del esquema de restauración.")
 
     def data_config(self, config, *, register=False):
@@ -294,7 +306,7 @@ class Mount:
         command = "prepare" if prepare else "verify"
         execution = subprocess.run(
             [config["python"], str(ROOT / "scripts/calidad/seed_perfil_qa.py"), command, "--config", str(path)],
-            cwd=ROOT, capture_output=True, text=True, timeout=120,
+            cwd=ROOT, capture_output=True, text=True, timeout=remaining(self.config, 120),
             env={**os.environ, "DOCKER_HOST": self.docker[-1]},
         )
         if execution.returncode:
@@ -337,26 +349,34 @@ class Mount:
         )
         for name, argv, cwd, env in versions:
             with self.phase(f"arranque_{name}"):
+                remaining(config, 120)
                 service = launch(config, name, self.ports[name], argv, cwd, self.directory / "logs" / f"{name}.log", env)
                 self.receipt["services"][name] = service
                 self.save()
-            with self.phase(f"espera_{name}"):
-                await_service(service, origins)
-                self.save()
+            if not config.get("admission"):
+                self.wait_component(name, origins)
+        if config.get("admission"):
+            for name, *_ in versions:
+                self.wait_component(name, origins, config=config)
         with self.phase("disponibilidad"):
             self.check_proxy()
+
+    def wait_component(self, name, origins, **budget):
+        with self.phase(f"espera_{name}"):
+            await_service(self.receipt["services"][name], origins, **budget)
+            self.save()
 
     def check_proxy(self):
         origins = self.config["origins"]
         port = self.ports["frontend"]
         api = self.receipt["services"]["api"]
         for path, origin in (("/experience/api/health/", origins["central"]), ("/api/health/", origins["menu"])):
-            payload, cache = http_json(port, path, origin=origin)
+            payload, cache = http_json(port, path, origin=origin, timeout=remaining(self.config, 10))
             assert_identity(payload.get("qa"), cache, api)
         org_path = "/experience/api/pos/v1/org"
         for slug, origin in origins["organizations"].items():
             for path, headers in ((org_path, {"X-Waiter-Org": slug}), (f"{org_path}?org={slug}", None)):
-                payload, _ = http_json(port, path, origin=origin, headers=headers)
+                payload, _ = http_json(port, path, origin=origin, headers=headers, timeout=remaining(self.config, 10))
                 require(payload.get("organization", {}).get("slug") == slug,
                         "El proxy no resolvió la organización del perfil.")
 
@@ -379,7 +399,7 @@ class Mount:
             self.profile(config)
         with self.phase("disponibilidad"):
             for name in ("api", "frontend"):
-                verify_service(self.registered_service(name), config["origins"])
+                verify_service(self.registered_service(name), config["origins"], config)
             self.check_proxy()
         validate_config(self.config, unassigned_container=True)
 
@@ -388,6 +408,7 @@ class Mount:
         self.check_storage()
         if self.receipt and self.receipt["state"] == "listo":
             self.verify_running()
+            self.record_operation = bool(self.admission)
             return "reutilizado"
         deferred = self.receipt is not None
         require(not deferred or self.receipt["state"] == "detenido",
@@ -398,6 +419,9 @@ class Mount:
         password = self.credentials()
         new_profile = not deferred and self.config["db"]["container_id"] is None
         if new_profile:
+            if self.admission and self.admission["seed"]["mode"] == "reuso":
+                from semilla_qa import read_seed
+                read_seed(self.config)
             require(prepare, "El perfil aún no existe. Se requiere una preparación explícita.")
             require(not (self.directory / MANIFEST).exists() and not (self.directory / RESOLVED).exists(),
                     "Ya hay archivos de perfil. Se conservan para su diagnóstico.")
@@ -426,7 +450,7 @@ class Mount:
                 if new_profile:
                     config, root_password = self.create_database(password)
                 elif deferred:
-                    capture([*self.docker, "start", config["db"]["container_id"]], timeout=60)
+                    capture([*self.docker, "start", config["db"]["container_id"]], timeout=remaining(config, 60))
                 else:
                     self.register_db(config)
             if new_profile or deferred:
@@ -435,7 +459,7 @@ class Mount:
                 self.check_storage(config["db"]["container_id"])
                 with self.phase("preparacion_datos" if new_profile else "verificacion_datos"):
                     if new_profile:
-                        if config["profile"] == RESTORE_PROFILE:
+                        if config["profile"] in RESTORE_PROFILES:
                             self.grant_restore_database(config, root_password, password)
                         else:
                             self.grant_profile_database(config, root_password)
@@ -474,15 +498,47 @@ class Mount:
         }
 
     def precondition(self):
-        require(self.config["profile"] == RESTORE_PROFILE, "Se requiere el perfil restaurado del caso.")
+        require(self.config["profile"] in RESTORE_PROFILES, "Se requiere el perfil restaurable del caso.")
         qualification = self.qualify()
         data = private_json(self.directory / MANIFEST)
+        if self.config["profile"] == ADMISSION_PROFILE:
+            return self.admission_receipt(qualification, data)
         return {"version": 1, "estado": "pendiente_de_lectura_en_cliente", "caso": data["snapshot"]["case"],
                 "origen": data["snapshot"]["source"], "dump_sha256": data["snapshot"]["dump_sha256"],
                 "manifest_sha256": self.config["snapshot_sha256"],
                 "schema": data["schema_version"], "compatibilidad": data["compatibility"],
                 "importacion": data["restoration"], "entorno": qualification,
                 "escenario": data["inventory"]["retoma"], "efectos": data["inventory"]["business"]}
+
+    def admission_receipt(self, qualification, data):
+        phases = {row["phase"]: row for row in self.receipt["last_operation"]}
+        verified = phases.get("preparacion_datos") or phases.get("verificacion_datos")
+        require(verified is not None, "Falta el hito de datos del arranque del intento.")
+        inventory = data["inventory"]
+        scenario = inventory["retoma"]
+        home = scenario["tables"]["principal"]
+        org, site = home["organization"], home["site_id"]
+        origins = self.config["origins"]
+        return {
+            "version": 1, "estado": "pendiente_de_lectura_en_cliente", "caso": "WT-124",
+            "admision": {"reparto": self.admission["reparto"], "intento": self.admission["intento"],
+                         "copia": self.config["mount_id"], "sha": self.config["sha"]},
+            "emisor": self.config["owner"], "entorno": qualification, "puertos": self.ports,
+            "semilla": {"huella": data["seed_sha256"], "modo": self.admission["seed"]["mode"],
+                        "origen": data["seed"]["copy"], "esquema": data["schema_version"]},
+            "I": self.receipt["admission_started_utc"], "F": verified["finished_at"], "entrega_utc": now(),
+            "escenario": {**scenario, "visitas": data["scenario"]["visits"]}, "efectos": inventory["business"],
+            "contextos": {
+                "mesero": {"actor": scenario["actor_id"], "rol": "waiter", "organizacion": org, "sede": site,
+                           "origen": origins["organizations"][org], "turno": scenario["shift"], "permiso": "serve_orders",
+                           "usuario": scenario["actor"], "sede_slug": home["site"],
+                           "mesa": home["table_id"], "pos_id": scenario["pos_id"], "pedido": scenario["order"]},
+                "comensal": {"visita": scenario["principal_visit"], "rol": "comensal", "organizacion": org,
+                             "sede": site, "mesa": home["table_id"], "origen": origins["menu"],
+                             "sede_slug": home["site"], "mesa_numero": home["number"],
+                             "pedido": scenario["order"], "estado": scenario["state"]},
+            },
+        }
 
     def down(self):
         require(self.receipt is not None, "El montaje aún no tiene un recibo operativo.")

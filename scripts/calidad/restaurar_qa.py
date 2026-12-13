@@ -16,8 +16,10 @@ from pathlib import Path
 
 from perfil_caja_cerrada import permissions_for
 from seed_perfil_qa import (
+    ADMISSION_PROFILE,
     MANIFEST,
     RESTORE_PROFILE,
+    RESTORE_PROFILES,
     ProfileError,
     configure_django,
     docker_command,
@@ -28,6 +30,7 @@ from seed_perfil_qa import (
     mysql_identity,
     private_json,
     publish,
+    remaining,
     require,
     schema_identity,
 )
@@ -133,7 +136,7 @@ def import_dump(config, docker, password, stream):
     ]
     try:
         result = subprocess.run(command, env={"MYSQL_PWD": password}, stdin=stream, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=90, check=False)
+                                stderr=subprocess.DEVNULL, timeout=remaining(config, 90), check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise ProfileError("La importación privada del respaldo no pudo completarse.") from None
     require(result.returncode == 0, "MySQL rechazó el respaldo. La copia queda incompleta para diagnóstico.")
@@ -155,7 +158,7 @@ def owned_tables(ids, orgs):
     return tables
 
 
-def inventory(config, scenario, passwords):
+def inventory(config, scenario, passwords, *, number="DI-001"):
     from accounts.models import Account
     from django.contrib.auth.hashers import check_password
     from experience_app.models import Order as DinerOrder
@@ -184,9 +187,10 @@ def inventory(config, scenario, passwords):
     order = DinerOrder.objects.filter(pk=scenario["order"], session=visit, state=DinerOrder.CHECKOUT,
                                       requires_payment=True, total="18000.00").first() if visit else None
     pos = Order.objects.filter(uuid=order.pk, organization=site.organization, restaurant=site, table=principal,
-                               shift=shift, state="draft", origin="diner", number="DI-001", total="18000.00",
+                               shift=shift, state="draft", origin="diner", number=number, total="18000.00",
                                paid=0).first() if order else None
-    require(pos is not None and order.odoo_order_id == pos.pk, "El mismo DI-001 debe seguir pendiente de pago en la mesa y el turno de origen.")
+    require(pos is not None and order.odoo_order_id == pos.pk,
+            f"El mismo {number} debe seguir pendiente de pago en la mesa y el turno de origen.")
 
     entries, visits = {}, {}
     for role, table in tables.items():
@@ -315,17 +319,26 @@ def access_runtime(config):
     return runtime
 
 
+def verified_access_profile(config, directory, fd):
+    saved = private_json(directory / MANIFEST)
+    if config["profile"] == ADMISSION_PROFILE:
+        from semilla_qa import run_profile as admission_profile
+        _, receipt = admission_profile(config, "verify", saved, fd)
+        return receipt, receipt["scenario"]
+    _, receipt = run_profile(config, "verify", saved, fd)
+    return receipt, receipt["snapshot"]["scenario"]
+
+
 def prepare_access(config):
-    require(config["profile"] == RESTORE_PROFILE, "Los accesos requieren el perfil restaurado.")
+    require(config["profile"] in RESTORE_PROFILES, "Los accesos requieren un perfil de restauración acreditado.")
     directory = Path(config["state_dir"])
     with lock_state(directory, write=True) as fd:
         runtime = access_runtime(config)
-        _, receipt = run_profile(config, "verify", private_json(directory / MANIFEST), fd)
+        receipt, scenario = verified_access_profile(config, directory, fd)
         from django.db import transaction
         from experience_app.adapters.core.pos import resolve
         from experience_app.services.sessions import open_session
 
-        scenario = receipt["snapshot"]["scenario"]
         tables = owned_tables(scenario["tables"], config["origins"]["organizations"])
         entries = {}
         with transaction.atomic():
@@ -341,7 +354,8 @@ def prepare_access(config):
                     and len({entry["diner"] for entry in entries.values()}) == len(TABLES),
                     "La preparación mezcló visitas o cambió la del pedido de origen.")
             credentials = private_json(Path(config["credentials_ref"]))
-            require(inventory(config, scenario, credentials["accounts"]) == receipt["inventory"],
+            require(inventory(config, scenario, credentials["accounts"], number=scenario.get("number", "DI-001"))
+                    == receipt["inventory"],
                     "La preparación de accesos cambió el punto seguro.")
         output = directory / "retoma-accesos.json"
         publish(output, {"version": 1, "copia": config["mount_id"], "sha": config["sha"], "identity": runtime,
@@ -356,7 +370,7 @@ def read_diners(config, sampled):
     directory = Path(config["state_dir"])
     with lock_state(directory, write=False) as fd:
         runtime = access_runtime(config)
-        _, receipt = run_profile(config, "verify", private_json(directory / MANIFEST), fd)
+        receipt, _ = verified_access_profile(config, directory, fd)
         access = private_json(directory / "retoma-accesos.json")
         require(access.get("sha") == config["sha"] and access.get("copia") == config["mount_id"]
                 and access.get("identity") == runtime and access.get("expires_at", 0) > int(time.time()),

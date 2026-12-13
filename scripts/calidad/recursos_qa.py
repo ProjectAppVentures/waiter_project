@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from seed_perfil_qa import ProfileError, capture, require
+from seed_perfil_qa import ProfileError, capture, remaining, require
 
 PROC = Path("/proc")
 IDENTITY_PATH = "/__waiter_qa/identity"
@@ -142,8 +142,8 @@ def launch(config, component, port, command, cwd, log, env):
             "runtime": runtime, "leader": leader}
 
 
-def http_json(port, path, *, origin=None, headers=None):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+def http_json(port, path, *, origin=None, headers=None, timeout=10):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     request_headers = {} if origin is None else {"Host": urlsplit(origin).netloc}
     try:
         connection.request("GET", path, headers={**request_headers, **(headers or {}), "Cache-Control": "no-cache"})
@@ -168,41 +168,41 @@ def assert_identity(payload, cache_control, service):
             f"La respuesta de {component} acredita otro SHA, arranque o montaje.")
 
 
-def verify_http(service, origins):
+def verify_http(service, origins, config=None):
     port = service["port"]
     if service["runtime"]["component"] == "api":
-        payload, cache = http_json(port, "/api/health/")
+        payload, cache = http_json(port, "/api/health/", timeout=remaining(config or {}, 10))
         assert_identity(payload.get("qa"), cache, service)
         return
     public = [origins[key] for key in ("central", "platform", "menu")] + list(origins["organizations"].values())
     for origin in public:
-        payload, cache = http_json(port, IDENTITY_PATH, origin=origin)
+        payload, cache = http_json(port, IDENTITY_PATH, origin=origin, timeout=remaining(config or {}, 10))
         assert_identity(payload, cache, service)
 
 
-def await_service(service, origins):
-    deadline = time.monotonic() + 120
+def await_service(service, origins, config=None):
+    deadline = time.monotonic() + remaining(config or {}, 120)
     while time.monotonic() < deadline:
         require(owned_members(service), f"Terminó {service['runtime']['component']}. Revisa su log privado.")
         listener = service_listener(service)
         if listener:
             try:
-                verify_http(service, origins)
+                verify_http(service, origins, config)
             except OSError:
                 pass
             else:
                 require(listener == service_listener(service), "El listener cambió durante la comprobación HTTP.")
                 service["listener"], service["socket_inode"] = listener
                 return
-        time.sleep(0.5)
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     raise ProfileError(f"Se agotó la espera de disponibilidad de {service['runtime']['component']}.")
 
 
-def verify_service(service, origins):
+def verify_service(service, origins, config=None):
     check_anchors(service)
     require(service_listener(service) == (service.get("listener"), service.get("socket_inode")),
             f"El PID, el instante de arranque o el socket de {service['runtime']['component']} cambió.")
-    verify_http(service, origins)
+    verify_http(service, origins, config)
     require(service_listener(service) == (service["listener"], service["socket_inode"]),
             "El listener cambió durante la comprobación HTTP.")
 

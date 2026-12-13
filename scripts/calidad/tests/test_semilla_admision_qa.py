@@ -1,0 +1,127 @@
+"""Prueba la semilla de admisión contra MySQL 8.4 y el lanzador real."""
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+import pytest
+from test_lanzador_qa import ROOT, Fixture, docker, write_private
+from test_sesion_qa import emitir
+
+
+def admission_fixture(path, name, *, source=None, incompatible=False):
+    path.mkdir(mode=0o700)
+    fixture = Fixture(path, slot=name)
+    fixture.mount = f"wt124-{secrets.token_hex(4)}"
+    fixture.volume = "waiter-qa-" + fixture.mount
+    config = fixture.config
+    config.update(mount_id=fixture.mount, namespace=fixture.mount, profile="wt124-admision")
+    config["db"].update(name="test_waiter_qa_" + fixture.mount.replace("-", "_"), volume=fixture.volume)
+    origin = urlsplit(config["origins"]["central"])
+    config["origins"]["organizations"] = {f"{fixture.mount}-{key}": f"{origin.scheme}://{fixture.mount}-{key}.{origin.netloc}"
+                                            for key in ("a", "b")}
+    system = "wsl2" if "wsl2" in os.uname().release.lower() else "linux-ci"
+    config["qualification"] = {"system": system, "socket": os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+                               "engine_id": docker("info", "--format", "{{.ID}}")}
+    seed = {"mode": "frio", "directory": str(path / "semilla")}
+    if source is not None:
+        seed = {"mode": "reuso", "directory": str(source.parent),
+                "manifest_sha256": ("f" * 64 if incompatible else hashlib.sha256(source.read_bytes()).hexdigest())}
+    config["admission"] = {"reparto": "wt124-ci", "intento": name, "seed": seed,
+                           "operational_deadline_utc": (datetime.now(timezone.utc) + timedelta(minutes=12)).isoformat()}
+    write_private(fixture.config_path, config)
+    return fixture
+
+
+def browser_receipt(mount, before, path):
+    from test_retoma_qa import receipt_from_chromium
+
+    preparer = ROOT / "scripts/calidad/restaurar_qa.py"
+    result = subprocess.run([sys.executable, str(preparer), "--config", str(mount.directory / "perfil-config.json")],
+                            cwd=ROOT, capture_output=True, text=True, timeout=100, check=False)
+    assert result.returncode == 0, result.stderr
+    acceso = json.loads(result.stdout)["archivo"]
+    mesero = emitir(mount, "WT-124", "preparacion", "/salon", "--actor", before["escenario"]["actor"],
+                    "--sede", str(before["contextos"]["mesero"]["sede"]), attempt=before["admision"]["intento"])
+    browser, = receipt_from_chromium("admision", {"recibo": before, "accesos": acceso, "mesero": mesero},
+                                    path, "wt-124-navegador.json")
+    return browser
+
+
+@pytest.mark.skipif(os.name != "posix", reason="La admisión usa un motor Docker en Linux")
+def test_semilla_fria_reuso_privado_e_incompatibilidad_con_recuperacion(tmp_path):
+    # Falla si el reúso mueve datos entre copias, la entrada ajena se importa o ambos accesos difieren.
+    cold = admission_fixture(tmp_path / "frio", "frio")
+    other = None
+    try:
+        cold.result("up", "creado", "--prepare")
+        before = cold.result("precondition", "precondicion_tecnica")
+        evidence_cold = browser_receipt(cold, before, tmp_path)
+        cold_after = cold.result("precondition", "precondicion_tecnica")
+        assert cold_after["escenario"] == before["escenario"]
+        assert cold_after["efectos"] == before["efectos"] == dict.fromkeys(before["efectos"], 0)
+        cold.result("down", "detenido")
+        cold.result("status", "detenido")
+        template = cold.directory / "semilla" / "semilla.json"
+        data = json.loads(template.read_text(encoding="utf-8"))
+        assert data["copy"] == cold.mount
+        assert not (cold.directory / "semilla").joinpath("accesos.json").exists()
+
+        other = admission_fixture(tmp_path / "reuso", "reuso", source=template, incompatible=True)
+        rejected = other.invoke("up", "--prepare")
+        assert rejected.returncode == 2 and "huella del manifiesto" in rejected.stderr
+        assert other.resources() == []
+        assert not other.data_path.exists()
+        other.config["admission"]["seed"]["manifest_sha256"] = hashlib.sha256(template.read_bytes()).hexdigest()
+        write_private(other.config_path, other.config)
+        other.result("up", "creado", "--prepare")
+        reused = other.result("precondition", "precondicion_tecnica")
+        evidence_reused = browser_receipt(other, reused, tmp_path)
+        assert reused["semilla"] == {**before["semilla"], "modo": "reuso"}
+        assert reused["contextos"]["comensal"]["pedido"] != before["contextos"]["comensal"]["pedido"]
+        assert reused["contextos"]["mesero"]["organizacion"] != before["contextos"]["mesero"]["organizacion"]
+        assert reused["escenario"]["visitas"] != before["escenario"]["visitas"]
+        assert other.result("precondition", "precondicion_tecnica")["efectos"] == cold_after["efectos"]
+        other.result("up", "reutilizado")
+        state = other.result("precondition", "precondicion_tecnica")
+        assert state["escenario"] == reused["escenario"]
+        other.result("down", "detenido")
+        other.result("status", "detenido")
+
+        recovery = admission_fixture(tmp_path / "recuperacion", "recuperacion", source=template, incompatible=True)
+        try:
+            denied = recovery.invoke("up", "--prepare")
+            assert denied.returncode == 2 and not recovery.receipt_path.exists()
+            recovery.config["admission"].update(intento="recuperacion-fria",
+                                               seed={"mode": "frio", "directory": str(recovery.directory / "semilla")})
+            write_private(recovery.config_path, recovery.config)
+            recovery.result("up", "creado", "--prepare")
+            restored = recovery.result("precondition", "precondicion_tecnica")
+            assert restored["semilla"]["modo"] == "frio"
+            assert restored["contextos"]["comensal"]["estado"] == "pendiente_pago"
+            assert restored["efectos"] == cold_after["efectos"]
+            recovery.result("down", "detenido")
+            recovery.result("status", "detenido")
+        finally:
+            recovery.close()
+
+        cold.result("up", "reutilizado")
+        assert cold.result("precondition", "precondicion_tecnica")["escenario"] == before["escenario"]
+        cold.result("down", "detenido")
+        if os.environ.get("CI"):
+            results = ROOT / "test-results"
+            results.mkdir(exist_ok=True)
+            (results / "wt-124-admision.json").write_text(json.dumps({
+                "frio": {"tecnico": before, "navegador": evidence_cold},
+                "reuso": {"tecnico": reused, "navegador": evidence_reused},
+                "recuperacion": restored, "incompatible_rechazado": True,
+                "copia_testigo_preservada": True, "estado_parada": "detenido",
+            }, ensure_ascii=False) + "\n", encoding="utf-8")
+    finally:
+        if other is not None:
+            other.close()
+        cold.close()
