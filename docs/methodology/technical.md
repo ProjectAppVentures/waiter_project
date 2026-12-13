@@ -389,11 +389,13 @@ scripts/dev.sh qa admision preparar-copia --reparto REPARTO --registro REGISTRO
 ```
 
 El comando coteja los datos del reparto y la imagen del motor efectivo.
-En la caché de origen y en la instalación local coteja la versión que
-declara el paquete Next en disco, el ejecutable y el lock con el
-`package-lock.json` del checkout. Si hace falta materializar dependencias,
-verifica también la copia antes de instalarla. Copia y verifica el
-complemento del cliente en la copia. El perfil de
+Compara el inventario npm cualificado y cada paquete en disco con el
+`package-lock.json` del checkout. Valida también los paquetes anidados, los
+alias y el ejecutable de Next. Las dependencias opcionales pueden faltar.
+Si están presentes, deben corresponder a la plataforma del montaje.
+Registra cantidad, opcionales ausentes y duración de la comprobación local
+o de las comprobaciones de origen y copia. Copia y verifica el complemento
+del cliente en la copia. El perfil de
 datos conserva esa ruta explícita al fijar su entorno. La conexión de
 Django acredita MySQL, esquema y permisos antes de F. Se guardan los
 tiempos del preparado y de las fases del lanzador. En frío se crean

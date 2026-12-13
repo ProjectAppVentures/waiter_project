@@ -92,38 +92,70 @@ def test_genera_configuracion_repetible_desde_un_reparto_y_recursos(recipe_data,
     assert path == root / "montaje-config.json"
 
 
-@pytest.mark.parametrize(("present", "disk_version", "installed_lock_version", "accepted"), [
-    (False, "16.0.0", "16.0.0", False),
-    (True, "16.0.0", "16.0.0", False),
-    (True, "16.0.0", "16.1.3", False),
-    (False, "16.0.0", "16.1.3", False),
-    (False, "16.1.3", "16.1.3", True),
-    (True, "16.1.3", "16.1.3", True),
-], ids=("cache-antigua", "local-antigua", "lock-local-enganoso", "lock-cache-enganoso", "cache-vigente", "local-vigente"))
-def test_next_instalado_coincide_con_lock(tmp_path, monkeypatch, present, disk_version, installed_lock_version, accepted):
-    # Falla si un lock interno atestado permite arrancar con un paquete Next anterior.
+@pytest.mark.parametrize(("present", "changed", "disk_version", "installed_lock_version"), [
+    (False, "next", "16.0.0", "16.0.0"),
+    (True, "next", "16.0.0", "16.0.0"),
+    (True, "next", "16.0.0", "16.1.3"),
+    (False, "next", "16.0.0", "16.1.3"),
+    (True, "react", "19.2.7", "19.2.8"),
+    (False, "react", "19.2.7", "19.2.8"),
+    (True, "next/node_modules/helper", "2.2.0", "2.2.1"),
+    (False, "desconocido", "1.0.0", None),
+    (True, "falta", None, None),
+    (True, "win", None, None),
+    (False, None, None, None),
+    (True, None, None, None),
+], ids=("next-cache-antigua", "next-local-antigua", "lock-local-enganoso", "lock-cache-enganoso",
+        "react-local-antiguo", "react-cache-antiguo", "transitiva-antigua", "paquete-ajeno",
+        "dependencia-obligatoria-faltante", "opcional-incompatible-presente", "cache-vigente", "local-vigente"))
+def test_npm_instalado_coincide_con_lock(tmp_path, monkeypatch, present, changed, disk_version, installed_lock_version):
+    # Falla si el inventario atestado admite un paquete anterior, ajeno o faltante.
     checkout = tmp_path / "checkout"
     frontend = checkout / "frontend"
     frontend.mkdir(parents=True)
     lock = frontend / "package-lock.json"
     installed = frontend / "node_modules"
     source = installed if present else tmp_path / "cache"
-    package = source / "next"
-    binary = package / "dist/bin/next"
+    binary = source / "next/dist/bin/next"
     binary.parent.mkdir(parents=True)
     binary.write_text("#!/bin/sh\\n", encoding="utf-8")
     binary.chmod(0o700)
-    (package / "package.json").write_text(json.dumps({"name": "next", "version": disk_version}), encoding="utf-8")
     (source / ".bin").mkdir()
     (source / ".bin/next").symlink_to("../next/dist/bin/next")
     requirements = checkout / "experience/requirements.txt"
     requirements.parent.mkdir()
     requirements.write_text("Django==6.0", encoding="utf-8")
-    lock.write_text(json.dumps({"packages": {"node_modules/next": {
-        "version": "16.1.3", "bin": {"next": "dist/bin/next"},
-    }}}), encoding="utf-8")
+
+    required = {
+        "next": {"version": "16.1.3", "bin": {"next": "dist/bin/next"}},
+        "react": {"version": "19.2.8"},
+        "next/node_modules/helper": {"version": "2.2.1"},
+        "@tipo/alias": {"name": "helper-alias", "version": "2.5.0"},
+    }
+    linux = {"version": "1.2.0", "optional": True, "os": ["linux"], "cpu": ["x64"], "libc": ["glibc"]}
+    windows = {"version": "1.2.0", "optional": True, "os": ["win32"]}
+    expected = {**required, "@native/linux": linux, "@native/win": windows}
+    entries = {**required, "@native/linux": linux}
+    if changed == "falta":
+        del entries["react"]
+    if changed == "win":
+        entries["@native/win"] = windows
+    for key, entry in entries.items():
+        folder = source / key
+        folder.mkdir(parents=True, exist_ok=True)
+        name = entry.get("name") or (key if key.startswith("@") else folder.name)
+        version = disk_version if changed == key else entry["version"]
+        (folder / "package.json").write_text(json.dumps({"name": name, "version": version}), encoding="utf-8")
+    if changed == "desconocido":
+        extra = source / changed
+        extra.mkdir()
+        (extra / "package.json").write_text(json.dumps({"name": changed, "version": disk_version}), encoding="utf-8")
+    if installed_lock_version is not None:
+        entries[changed] = {**entries[changed], "version": installed_lock_version}
+    lock.write_text(json.dumps({"packages": {f"node_modules/{key}": entry for key, entry in expected.items()}}),
+                    encoding="utf-8")
     installed_lock = source / ".package-lock.json"
-    installed_lock.write_text(json.dumps({"packages": {"node_modules/next": {"version": installed_lock_version}}}),
+    installed_lock.write_text(json.dumps({"packages": {f"node_modules/{key}": entry for key, entry in entries.items()}}),
                               encoding="utf-8")
     python = Path(sys.executable)
     controls = {"python": str(python), "qualification": {"system": "wsl2"}}
@@ -136,19 +168,24 @@ def test_next_instalado_coincide_con_lock(tmp_path, monkeypatch, present, disk_v
         if command[0] == str(python):
             return sys.implementation.cache_tag
         if command[0] == "node":
-            return inputs["node"]
+            return json.dumps({"version": inputs["node"], "os": "linux", "cpu": "x64", "libc": "glibc"})
         return capture(command, **kwargs)
 
     monkeypatch.setattr(recipe, "ROOT", checkout)
     monkeypatch.setattr(recipe, "capture", dependency_command)
     monkeypatch.setattr(recipe, "remaining", lambda _config, timeout: timeout)
     monkeypatch.setattr(recipe, "native_storage", lambda *args: None)
-    if accepted:
-        recipe.qualified_dependencies(controls, inputs)
-        assert json.loads((installed / "next/package.json").read_text())["version"] == "16.1.3"
+    if changed is None:
+        evidence = recipe.qualified_dependencies(controls, inputs)
+        assert evidence.keys() == ({"local"} if present else {"origen", "copia"})
+        assert all(row["paquetes"] == 5 and row["opcionales_ausentes"] == 1 and row["duracion_ns"] > 0
+                   for row in evidence.values())
+        assert json.loads((installed / "react/package.json").read_text())["version"] == "19.2.8"
         assert (installed / ".bin/next").resolve() == installed / "next/dist/bin/next"
+        assert (installed / "@native/linux/package.json").is_file()
+        assert not (installed / "@native/win").exists()
     else:
-        with pytest.raises(ProfileError, match="versión de Next"):
+        with pytest.raises(ProfileError, match="versión|inventario|plataforma|obligatorias"):
             recipe.qualified_dependencies(controls, inputs)
         assert installed.exists() is present
         assert installed_lock.is_file()

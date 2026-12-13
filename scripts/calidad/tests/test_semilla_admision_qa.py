@@ -106,6 +106,8 @@ def start_from_packet(mount):
     assert started["resultado"] == "creado"
     assert started["preparacion"]["paquete_antes_de_R_ns"] > 0
     assert started["preparacion"]["paquete_desde_R_ns"] == 0
+    node_evidence = started["preparacion"]["dependencias_node"]["local"]
+    assert node_evidence["paquetes"] > 0 and node_evidence["duracion_ns"] > 0
     mount.config_path = Path(started["config"])
     mount.config = json.loads(mount.config_path.read_text(encoding="utf-8"))
     return packet, started

@@ -24,21 +24,62 @@ def sha_file(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def validate_next_installation(directory, locked_next, lock_sha):
-    package_json = directory / "next/package.json"
+def module_directories(directory):
+    for entry in sorted(directory.iterdir()):
+        if entry.name.startswith("."):
+            continue
+        require(not entry.is_symlink(), "Los paquetes npm deben pertenecer a la instalación cualificada.")
+        if not entry.is_dir():
+            continue
+        packages = sorted(entry.iterdir()) if entry.name.startswith("@") else (entry,)
+        for package in packages:
+            require(package.is_dir() and not package.is_symlink(),
+                    "Los paquetes npm deben pertenecer a la instalación cualificada.")
+            yield package
+            children = package / "node_modules"
+            if children.exists() or children.is_symlink():
+                require(children.is_dir() and not children.is_symlink(),
+                        "Las dependencias npm anidadas deben pertenecer a la instalación cualificada.")
+                yield from module_directories(children)
+
+
+def matches_platform(limits, effective):
+    allowed = {value for value in limits if not value.startswith("!")}
+    return "!" + effective not in limits and (not allowed or effective in allowed or "any" in allowed)
+
+
+def validate_npm_installation(directory, locked, lock_sha, platform):
+    started = time.monotonic_ns()
     installed_lock = directory / ".package-lock.json"
-    require(package_json.resolve() == package_json and package_json.is_file()
-            and installed_lock.resolve() == installed_lock and installed_lock.is_file(),
-            "Faltan el paquete Next instalado o su lock local.")
-    package = json.loads(package_json.read_text(encoding="utf-8"))
-    local = json.loads(installed_lock.read_text(encoding="utf-8"))["packages"]["node_modules/next"]
-    expected = locked_next["version"]
-    require(package.get("name") == "next" and package.get("version") == expected and local.get("version") == expected,
-            "La versión de Next instalada difiere del package-lock.json del checkout.")
-    executable = package_json.parent / locked_next["bin"]["next"]
-    require(sha_file(installed_lock) == lock_sha and executable.resolve() == executable and executable.is_file()
+    require(installed_lock.is_file() and not installed_lock.is_symlink(), "Falta el lock de la instalación npm.")
+    content = installed_lock.read_bytes()
+    require(hashlib.sha256(content).hexdigest() == lock_sha, "Cambió el lock cualificado de la instalación npm.")
+    registered = json.loads(content)["packages"]
+    effective = {f"node_modules/{path.relative_to(directory).as_posix()}": path for path in module_directories(directory)}
+    require(effective.keys() == registered.keys() and registered.keys() <= locked.keys(),
+            "El inventario npm no coincide con los paquetes en disco y el lock del checkout.")
+    absent = locked.keys() - registered.keys() - {""}
+    require(all(locked[key].get("optional") or locked[key].get("devOptional") for key in absent),
+            "Faltan dependencias obligatorias del package-lock.json del checkout.")
+    for name, package in effective.items():
+        expected = locked[name]
+        installed = registered[name]
+        metadata = package / "package.json"
+        require(metadata.is_file() and not metadata.is_symlink(), f"Falta el manifiesto npm de {name}.")
+        actual = json.loads(metadata.read_text(encoding="utf-8"))
+        declared_name = f"{package.parent.name}/{package.name}" if package.parent.name.startswith("@") else package.name
+        require(all(installed.get(key) == expected.get(key) for key in ("version", "name", "resolved", "integrity"))
+                and actual.get("name") == (expected.get("name") or declared_name)
+                and actual.get("version") == expected["version"],
+                f"La versión o procedencia de {name} difiere del package-lock.json del checkout.")
+        require(all(matches_platform(expected.get(key, ()), platform[key]) for key in ("os", "cpu", "libc")),
+                f"El paquete {name} no corresponde a la plataforma del montaje.")
+
+    executable = directory / "next" / locked["node_modules/next"]["bin"]["next"]
+    require(executable.resolve() == executable and executable.is_file()
             and (directory / ".bin/next").resolve() == executable and os.access(executable, os.X_OK),
-            "El ejecutable de Next o su lock difieren del paquete cualificado.")
+            "El ejecutable de Next difiere del paquete cualificado.")
+    return {"paquetes": len(effective), "opcionales_ausentes": len(absent), "duracion_ns": time.monotonic_ns() - started}
 
 
 def qualified_dependencies(config, inputs):
@@ -54,25 +95,28 @@ def qualified_dependencies(config, inputs):
     probe = capture([python, "-c",
                      'import sys, django, MySQLdb, rest_framework; print(sys.implementation.cache_tag)'],
                     timeout=remaining(config, 15)).strip()
-    version = capture(["node", "--version"], timeout=remaining(config, 10)).strip()
-    require(probe == inputs.get("abi_python") and version == inputs.get("node"),
+    node = json.loads(capture(["node", "-p",
+                               "JSON.stringify({ version: process.version, os: process.platform, cpu: process.arch, "
+                               "libc: process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl' })"],
+                              timeout=remaining(config, 10)))
+    require(probe == inputs.get("abi_python") and node["version"] == inputs.get("node"),
             "Cambió la ABI de Python o la versión de Node del paquete cualificado.")
 
-    locked_next = json.loads(npm_lock.read_text(encoding="utf-8"))["packages"]["node_modules/next"]
+    locked = json.loads(npm_lock.read_text(encoding="utf-8"))["packages"]
     installed = frontend / "node_modules"
     lock_sha = inputs.get("lock_instalado")
     require(not installed.is_symlink(), "La copia de Next requiere dependencias en almacenamiento propio.")
     if installed.exists():
-        validate_next_installation(installed, locked_next, lock_sha)
-        return
+        return {"local": validate_npm_installation(installed, locked, lock_sha, node)}
     source = private_path(inputs["node_modules"])
     native_storage({"dependencias": source}, config["qualification"]["system"])
-    validate_next_installation(source, locked_next, lock_sha)
+    origin = validate_npm_installation(source, locked, lock_sha, node)
     with TemporaryDirectory(prefix=".qa-node-", dir=frontend) as staging:
         copied = Path(staging) / "node_modules"
         capture(["cp", "-a", "--reflink=auto", "--", str(source), str(copied)], timeout=remaining(config, 120))
-        validate_next_installation(copied, locked_next, lock_sha)
+        destination = validate_npm_installation(copied, locked, lock_sha, node)
         os.rename(copied, installed)
+    return {"origen": origin, "copia": destination}
 
 
 def private_client(config, reference):
@@ -181,7 +225,7 @@ def prepare_copy(packet, resources, resource_sha):
                            timeout=remaining(config, 15))
         require(any(item.rsplit("/", 1)[-1] == image for item in json.loads(digests) or []),
                 "El motor privado no tiene la imagen MySQL cualificada en su etiqueta 8.4.")
-        qualified_dependencies(config, resources["dependencias"])
+        node_evidence = qualified_dependencies(config, resources["dependencias"])
         plugin = resources["dependencias"].get("mysql_plugin")
         if plugin is not None:
             private_client(config, plugin)
@@ -201,7 +245,8 @@ def prepare_copy(packet, resources, resource_sha):
             publish(path, config, fd)
         evidence = {**proof, "inicio_utc": started, "fin_utc": now(), "duracion_ns": time.monotonic_ns() - monotonic,
                     "mysql": image, "motor": validated["qualification"]["engine_id"], "paquete_previo": previous,
-                    "paquete_antes_de_R_ns": before_release, "paquete_desde_R_ns": since_release}
+                    "paquete_antes_de_R_ns": before_release, "paquete_desde_R_ns": since_release,
+                    "dependencias_node": node_evidence}
         record = state / "preparacion-recibo.json"
         previous_run = private_json(record, missing_ok=True)
         if previous_run is None:
