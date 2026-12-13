@@ -27,13 +27,50 @@ from catalog.models import Category, Product, Tax
 from catalog.services import seed_organization
 from sales.models import PaymentMethod
 from tables.models import Floor, Table
-from tenancy.models import Organization, PlatformUser, Restaurant
+from tenancy.models import Organization, PlatformAudit, PlatformUser, Restaurant
 
 from plataforma_qa import ACTOR_PLATAFORMA, plataforma_qa_defaults
 from qr_portada_ronda import sembrar as sembrar_qr_portada
 
 USERNAME = 'operador.qa'
 PASSWORD = 'Waiter-X0-QA-2026!'
+
+
+def sembrar_fichas_wt122():
+    """Prepara las fichas y el actor Administra de la prueba aislada de WT-122."""
+    PlatformUser.objects.update_or_create(
+        username='administra.wt122.qa',
+        defaults={
+            'name': 'Administra QA WT-122', 'email': 'administra.wt122@example.test', 'role': 'admin',
+            'active': True, 'activated': True, 'password': make_password('Waiter-WT122-QA-2026!'),
+            # La prueba inicia por la UI con un código de respaldo de un solo uso.
+            'two_factor': True, 'totp_secret': '', 'totp_pending': '',
+            'totp_last_step': -1, 'recovery_hashes': [make_password('a122f4c6e8')],
+        },
+    )
+
+    testigo, _ = Organization.objects.get_or_create(
+        slug='qa-wt122-sin-dueno',
+        defaults={'name': 'Cliente WT-122 sin dueño', 'plan': 'completo', 'status': 'active'},
+    )
+    Restaurant.objects.get_or_create(
+        organization=testigo, slug='local-wt122', defaults={'name': 'Local testigo WT-122'},
+    )
+    PlatformAudit.objects.get_or_create(
+        organization=testigo, action='organization.updated', defaults={'detail': {'fixture': 'WT-122'}},
+    )
+
+    pendiente, _ = Organization.objects.get_or_create(
+        slug='qa-wt122-pendiente',
+        defaults={'name': 'Cliente WT-122 invitación pendiente', 'status': 'active'},
+    )
+    Account.objects.get_or_create(
+        organization=pendiente, username='duena.wt122.pendiente',
+        defaults={
+            'name': 'Dueña pendiente WT-122', 'role': 'owner', 'email': 'duena.wt122@example.test',
+            'active': True, 'activated': False, 'password': make_password(None),
+        },
+    )
 
 
 def main():
@@ -46,6 +83,8 @@ def main():
     setup_databases(verbosity=0, interactive=False, keepdb=True)
     # La migración ficticia del QR usa sus propias sedes, mesas y carta en la base de la ronda.
     qr_migrado = sembrar_qr_portada() if test_name == 'test_waiter_qa_ui' else None
+    if test_name == 'test_waiter_qa_ui':
+        sembrar_fichas_wt122()
     org, _ = Organization.objects.get_or_create(slug='qa-x0', defaults={'name': 'Waiter QA x0', 'status': 'active'})
     seed_organization(org)
     restaurant, _ = Restaurant.objects.get_or_create(

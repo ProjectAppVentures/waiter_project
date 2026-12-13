@@ -217,6 +217,14 @@
         "display"
       ]
     },
+    "platform-organization-detail": {
+      "name": "Consultar una ficha de organización en la plataforma",
+      "module": "consola-plataforma",
+      "roles": ["admin"],
+      "priority": "P1",
+      "description": "Clientes abre la ficha de una organización con o sin dueño. Módulos e Historial muestran los datos del cliente elegido y las acciones de cuenta corresponden al dueño activo o pendiente.",
+      "outcomes": ["success", "display"]
+    },
     "pos-order-add-round": {
       "name": "Agregar una ronda a un pedido existente",
       "module": "pos-pedidos",
