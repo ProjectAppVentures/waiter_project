@@ -2,6 +2,7 @@
 import hashlib
 import json
 import subprocess
+from copy import deepcopy
 import sys
 from pathlib import Path
 
@@ -91,9 +92,10 @@ def test_el_lanzador_expone_el_cierre_de_admision():
 ))
 def test_clasifica_la_entrega_valida_sin_redondear(admission, issued_at, expected):
     # Falla si el límite se redondea, si 300 s pasa o si se pierde una entrega válida tardía.
-    from admision_qa import validate_receipts
+    from admision_qa import mark_delivery, validate_receipts
 
     result = validate_receipts(*admission, issued_at)
+    mark_delivery(result, issued_at)
     assert result["resultado"] == expected
     assert result["R"] == CLOCK
     assert result["L"] == issued_at
@@ -150,6 +152,7 @@ def test_registro_reutiliza_emision_y_conserva_r_en_reintento(tmp_path, admissio
     path = tmp_path / "registro.json"
     tmp_path.chmod(0o700)
     monkeypatch.setattr("admision_qa.now", lambda: "2026-12-13T20:05:01Z")
+    record_event(path, packet, "I", "2026-12-13T20:00:02Z", "verificacion-inicial")
     record_event(path, packet, "fallo", "2026-12-13T20:00:30Z", "recibo-incompatibilidad")
     retry = {**packet, "intento": "wt124-i2", "copia": COPY, "reintento_de": packet["intento"]}
     record_event(path, retry, "reintento", "2026-12-13T20:00:31Z", "vuelta-al-frio")
@@ -158,10 +161,14 @@ def test_registro_reutiliza_emision_y_conserva_r_en_reintento(tmp_path, admissio
     technical["F"] = "2026-12-13T20:00:40Z"
     technical["entrega_utc"] = "2026-12-13T20:00:45Z"
     refs = {"tecnico": hashlib.sha256(b"t").hexdigest(), "navegador": hashlib.sha256(b"n").hexdigest()}
-    first = certify(path, retry, technical, browser, refs)
+    first = certify(path, retry, technical, browser, refs, technical)
     monkeypatch.setattr("admision_qa.now", lambda: "2026-12-13T20:07:00Z")
-    assert certify(path, retry, technical, browser, refs) == first
+    assert certify(path, retry, technical, browser, refs, technical) == first
     assert first["R"] == CLOCK
+    assert first["I"] == "2026-12-13T20:00:02Z"
+    assert first["I_del_intento_admitido"] == "2026-12-13T20:00:32Z"
+    assert first["duraciones_ns"]["R_I"] == 2_000_000_000
+    assert first["duraciones_ns"]["I_F"] == 38_000_000_000
     assert first["L"] == "2026-12-13T20:05:01Z"
     assert first["resultado"] == "fuera_de_meta"
     history = json.loads(path.read_text(encoding="utf-8"))["eventos"]
@@ -191,3 +198,124 @@ def test_semilla_calificada_rechaza_otro_sha_y_procedencia_alterada(tmp_path):
     write_private(ref, {**origin, "copy": "wt124-otra"})
     with pytest.raises(ProfileError, match="huella"):
         read_seed(config)
+
+
+@pytest.mark.parametrize("closed", ("parada", "devolucion", "fallo"))
+def test_rechaza_emitir_l_con_recibos_anteriores_al_cierre(tmp_path, admission, monkeypatch, closed):
+    # Falla si dos recibos que eran válidos todavía habilitan L con la copia devuelta o fallida.
+    from admision_qa import certify, record_event
+
+    packet, technical, browser = admission
+    path = tmp_path / "registro.json"
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr("admision_qa.now", lambda: "2026-12-13T20:05:01Z")
+    record_event(path, packet, closed, "2026-12-13T20:01:30Z", "recibo-cierre")
+    refs = {"tecnico": "e" * 64, "navegador": "f" * 64}
+    with pytest.raises(ProfileError, match="intento vigente"):
+        certify(path, packet, technical, browser, refs, technical)
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert state["entrega"] is None
+    assert [row["evento"] for row in state["eventos"]] == ["R", closed]
+
+
+def test_el_acto_tecnico_requiere_primero_l_vigente(tmp_path, admission, monkeypatch):
+    # Falla si la primera acción técnica se anota antes de L o después de la parada.
+    from admision_qa import certify, record_event
+
+    packet, technical, browser = admission
+    path = tmp_path / "registro.json"
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr("admision_qa.now", lambda: "2026-12-13T20:05:01Z")
+    refs = {"tecnico": "e" * 64, "navegador": "f" * 64}
+    with pytest.raises(ProfileError, match="entrega válida"):
+        record_event(path, packet, "primer_acto_tecnico", "2026-12-13T20:04:59Z", "acto-prematuro")
+
+    certify(path, packet, technical, browser, refs, technical)
+    monkeypatch.setattr("admision_qa.now", lambda: "2026-12-13T20:05:10Z")
+    first = record_event(path, packet, "primer_acto_tecnico", "2026-12-13T20:05:02Z", "acto-neutro")
+    assert first["desde_dev_listo_ns"] == 1_000_000_000
+    record_event(path, packet, "parada", "2026-12-13T20:05:06Z", "recibo-parada")
+    with pytest.raises(ProfileError, match="copia vigente"):
+        record_event(path, packet, "primer_acto_tecnico", "2026-12-13T20:05:07Z", "acto-despues-de-parar")
+
+
+def test_dos_recibos_de_un_arranque_anterior_no_generan_l(tmp_path, admission, monkeypatch):
+    # Falla si unos recibos coherentes entre sí certifican otro arranque de la misma copia.
+    from admision_qa import certify
+
+    packet, technical, browser = admission
+    path = tmp_path / "registro.json"
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr("admision_qa.now", lambda: "2026-12-13T20:04:50Z")
+    live = deepcopy(technical)
+    live["entorno"]["identity"]["api"]["boot_id"] = "api-reiniciada"
+    live["entrega_utc"] = "2026-12-13T20:04:49Z"
+    refs = {"tecnico": "e" * 64, "navegador": "f" * 64}
+    with pytest.raises(ProfileError, match="arranque vigente"):
+        certify(path, packet, technical, browser, refs, live)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("cambio", ("reinicio_fe", "reinicio_api", "devolucion"))
+def test_repetir_l_con_mismas_huellas_requiere_la_copia_y_su_arranque_vigentes(tmp_path, admission, monkeypatch, cambio):
+    # Falla si una certificación idempotente devuelve como vigente el DEV LISTO histórico.
+    from admision_qa import certify, record_event
+
+    packet, technical, browser = admission
+    path = tmp_path / "registro.json"
+    tmp_path.chmod(0o700)
+    refs = {"tecnico": "e" * 64, "navegador": "f" * 64}
+    monkeypatch.setattr("admision_qa.now", lambda: "2026-12-13T20:04:50Z")
+    live = deepcopy(technical)
+    live["entrega_utc"] = "2026-12-13T20:04:49Z"
+    first = certify(path, packet, technical, browser, refs, live)
+
+    monkeypatch.setattr("admision_qa.now", lambda: "2026-12-13T20:05:10Z")
+    live["entrega_utc"] = "2026-12-13T20:05:09Z"
+    assert certify(path, packet, technical, browser, refs, live) == first
+    assert first["L"] == "2026-12-13T20:04:50Z"
+
+    reason = "arranque vigente"
+    if cambio == "devolucion":
+        record_event(path, packet, "devolucion", "2026-12-13T20:05:09Z", "recibo-devolucion")
+        reason = "intento vigente"
+    else:
+        component = "frontend" if cambio == "reinicio_fe" else "api"
+        live["entorno"]["identity"][component]["boot_id"] = "nuevo-arranque"
+
+    history = path.read_bytes()
+    with pytest.raises(ProfileError, match=reason):
+        certify(path, packet, technical, browser, refs, live)
+    assert path.read_bytes() == history
+    assert json.loads(history)["entrega"] == first
+
+
+
+def test_l_toma_la_hora_final_si_el_cotejo_cruza_los_300_segundos(tmp_path, admission, monkeypatch):
+    # Falla si se usa para L la hora de entrada a la comprobación definitiva.
+    import admision_qa
+
+    packet, technical, browser = admission
+    path = tmp_path / "registro.json"
+    tmp_path.chmod(0o700)
+    clock = {"now": "2026-12-13T20:04:59.999Z"}
+    original = admision_qa.validate_receipts
+
+    def review_receipts(*args):
+        verified = original(*args)
+        clock["now"] = "2026-12-13T20:05:00.000Z"
+        return verified
+
+    monkeypatch.setattr(admision_qa, "now", lambda: clock["now"])
+    monkeypatch.setattr(admision_qa, "validate_receipts", review_receipts)
+    refs = {"tecnico": "e" * 64, "navegador": "f" * 64}
+    first = admision_qa.certify(path, packet, technical, browser, refs, technical)
+    assert first["L"] == "2026-12-13T20:05:00.000Z"
+    assert first["duracion_ns"] == 300_000_000_000
+    assert first["resultado"] == "fuera_de_meta"
+    latest = json.loads(path.read_text(encoding="utf-8"))["eventos"][-1]
+    assert latest["evento"] == "L"
+    assert latest["hecho_utc"] == latest["registro_utc"] == first["L"]
+
+    clock["now"] = "2026-12-13T20:06:00Z"
+    assert admision_qa.certify(path, packet, technical, browser, refs, technical) == first

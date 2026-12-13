@@ -1,6 +1,8 @@
 import { constants, closeSync, fstatSync, openSync, readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 
+import { qaHost } from '../../lib/domain/tenant'
+
 import { prepararSesionQa, type SolicitudSesionQa } from './sesionFixture'
 
 const roles = ['principal', 'otra_mesa', 'otra_sede', 'otra_organizacion'] as const
@@ -8,7 +10,7 @@ type Mesa = { organization: string; site: string; site_id: number; table_id: num
 type Acceso = { qr: string; visit: string; diner: string; cookie: string }
 type Recibo = {
   admision: { reparto: string; intento: string; copia: string; sha: string }
-  entorno: { identity: { frontend: unknown; api: unknown }; origins: { menu: string } }
+  entorno: { identity: { frontend: unknown; api: unknown }; origins: { central: string; menu: string } }
   escenario: { order: string; tables: Record<typeof roles[number], Mesa> }
   contextos: {
     mesero: { actor: number; organizacion: string; sede: number; origen: string; turno: number;
@@ -36,11 +38,13 @@ function leerAccesos(path: string, receipt: Recibo) {
   }
 }
 
-async function leer(page: Page, path: string) {
-  return page.evaluate(async (route) => {
-    const response = await fetch(route, { cache: 'no-store' })
+async function leer(page: Page, path: string, organization?: string) {
+  return page.evaluate(async ({ path, organization }) => {
+    const headers = new Headers()
+    if (organization) headers.set('X-Waiter-Org', organization)
+    const response = await fetch(path, { headers, cache: 'no-store' })
     return { status: response.status, data: await response.json() }
-  }, path)
+  }, { path, organization })
 }
 
 async function identidad(page: Page, origin: string, health: string, expected: Recibo['entorno']['identity']) {
@@ -63,17 +67,39 @@ test('WT-124 acredita las dos cargas de la admisión técnica y sus testigos', a
   await expect(page).toHaveURL(waiter.origen + '/salon')
   await identidad(page, waiter.origen, '/experience/api/health/', entorno.identity)
   const prefix = '/experience/api/pos/v1/'
-  expect(await leer(page, prefix + 'auth/me')).toMatchObject({
+  const central = new URL(entorno.origins.central)
+  const salon = new URL(page.url())
+  expect(central.port).toMatch(/^[1-9][0-9]{0,4}$/)
+  expect(salon.port).toBe(central.port)
+  expect(qaHost(salon.host, central.hostname)).toEqual({ kind: 'org', slug: waiter.organizacion })
+  expect(await leer(page, prefix + 'org', waiter.organizacion)).toMatchObject({
+    status: 200, data: { organization: { slug: waiter.organizacion } },
+  })
+  expect(await leer(page, prefix + 'auth/me', waiter.organizacion)).toMatchObject({
     status: 200, data: { account: { id: waiter.actor, role: 'waiter', restaurant_ids: [waiter.sede] } },
   })
-  expect(await leer(page, prefix + 'shifts/open?restaurant_id=' + waiter.sede)).toMatchObject({
+  expect(await leer(page, prefix + 'shifts/open?restaurant_id=' + waiter.sede, waiter.organizacion)).toMatchObject({
     status: 200, data: { shift: { id: waiter.turno } },
   })
-  const posOrder = await leer(page, prefix + 'orders/' + waiter.pos_id)
+  const posOrder = await leer(page, prefix + 'orders/' + waiter.pos_id, waiter.organizacion)
   expect(posOrder).toMatchObject({
     status: 200, data: { order: { id: waiter.pos_id, uuid: waiter.pedido, table_id: waiter.mesa, state: 'draft' } },
   })
   const posAt = new Date().toISOString()
+
+  const alias = await browser.newContext()
+  try {
+    const unknown = 'wt124-ajeno'
+    const origin = central.protocol + '//' + unknown + '.' + central.host
+    const tab = await alias.newPage()
+    await tab.goto(origin + '/__waiter_qa/identity')
+    expect(new URL(tab.url()).origin).toBe(origin)
+    expect(await leer(tab, prefix + 'org', unknown)).toMatchObject({
+      status: 404, data: { error: 'unknown_organization' },
+    })
+  } finally {
+    await alias.close()
+  }
 
   const menu = new URL(entorno.origins.menu)
   const visits = new Set(roles.map((role) => acceso[role].visit))

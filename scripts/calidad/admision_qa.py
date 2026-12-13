@@ -7,8 +7,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+from lanzador_qa import Mount, load_mount_config, locked
 from recursos_qa import now
-from seed_perfil_qa import ProfileError, lock_state, matches, private_json, private_path, publish, require
+from seed_perfil_qa import ADMISSION_PROFILE, ProfileError, lock_state, matches, private_json, private_path, publish, require
 
 CONTEXTS = ("mesero", "comensal")
 TESTIGOS = ("otra_mesa", "otra_sede", "otra_organizacion")
@@ -16,6 +17,7 @@ EFECTOS = {"calls", "payments", "payment_attempts", "courses", "mail"}
 EVENTOS = ("D", "I", "F", "preparacion_inicio", "preparacion_fin", "fallo", "reintento",
            "primer_acto_tecnico", "parada", "devolucion")
 ATTACHMENTS = ("tecnico", "navegador")
+TERMINALES = {"fallo", "parada", "devolucion"}
 CONTEXT_FIELDS = {"mesero": ("usuario", "rol", "organizacion", "sede_slug"),
                   "comensal": ("rol", "organizacion", "sede_slug", "mesa_numero")}
 NANO = 10 ** 9
@@ -37,7 +39,7 @@ def binding(packet):
     return {key: packet[key] for key in ("reparto", "intento", "copia", "sha")}
 
 
-def validate_receipts(packet, technical, browser, issued_at):
+def validate_receipts(packet, technical, browser, checked_at):
     expected = binding(packet)
     require(technical.get("admision") == expected and browser.get("admision") == expected,
             "Las evidencias pertenecen a otro reparto, intento, copia o SHA.")
@@ -82,17 +84,24 @@ def validate_receipts(packet, technical, browser, issued_at):
                 "Los controles requieren cero llamadas, cobros, comandas y salidas.")
 
     marks = {key: (packet if key == "R" else technical).get(key) for key in ("R", "I", "F")}
-    marks["L"] = issued_at
-    r, i, f, l = (instant(marks[key]) for key in ("R", "I", "F", "L"))
+    r, i, f = (instant(marks[key]) for key in ("R", "I", "F"))
+    last = instant(checked_at)
     offered = instant(technical.get("entrega_utc"))
     loads = {key: readings[key].get("carga_utc") for key in CONTEXTS}
-    require(r <= i <= f <= offered <= l and all(f <= instant(t) <= l for t in loads.values()),
+    require(r <= i <= f <= offered <= last and all(f <= instant(t) <= last for t in loads.values()),
             "La secuencia de entrega, datos y primera carga tiene marcas incoherentes.")
     return {
         **expected, **marks, "entrega_utc": technical["entrega_utc"], "cargas_utc": loads,
-        "duracion_ns": l - r, "duraciones_ns": {"R_I": i - r, "I_F": f - i, "F_L": l - f},
-        "resultado": "cumplido" if l - r < 300 * NANO else "fuera_de_meta",
+        "duraciones_ns": {"R_I": i - r, "I_F": f - i},
     }
+
+
+def mark_delivery(result, issued_at):
+    end = instant(issued_at)
+    elapsed = end - instant(result["R"])
+    result["duraciones_ns"]["F_L"] = end - instant(result["F"])
+    result.update(L=issued_at, duracion_ns=elapsed,
+                  resultado="cumplido" if elapsed < 300 * NANO else "fuera_de_meta")
 
 
 def event(packet, name, when, source, recorded):
@@ -113,9 +122,27 @@ def ledger(path, packet, recorded):
     return state
 
 
-def belongs(state, packet):
+def events_for(state, packet):
     keys = binding(packet)
-    return any(all(row[key] == value for key, value in keys.items()) for row in state["eventos"])
+    return [row for row in state["eventos"] if all(row[key] == value for key, value in keys.items())]
+
+
+def initial_timing(state, result):
+    first_attempt = state["eventos"][0]["intento"]
+    known = [row["hecho_utc"] for row in state["eventos"]
+             if row["evento"] == "I" and row["intento"] == first_attempt]
+    result["I_del_intento_admitido"] = result["I"]
+    if result["intento"] == first_attempt:
+        known.append(result["I"])
+    else:
+        require(all(instant(t) <= instant(result["I"]) for t in known),
+                "La primera acción del reparto debe anteceder al inicio del intento admitido.")
+    result["I"] = min(known, key=instant) if known else None
+    first = instant(result["I"]) if result["I"] else None
+    result["duraciones_ns"].update(
+        R_I=first - instant(result["R"]) if first is not None else None,
+        I_F=instant(result["F"]) - first if first is not None else None,
+    )
 
 
 def record_event(path, packet, name, when, source):
@@ -129,30 +156,53 @@ def record_event(path, packet, name, when, source):
     with lock_state(path.parent, write=True) as fd:
         state = ledger(path, packet, recorded)
         previous = packet.get("reintento_de")
-        if not belongs(state, packet):
+        if not events_for(state, packet):
             require(name == "reintento" and previous and previous != packet["intento"]
                     and not any(row["intento"] == packet["intento"] for row in state["eventos"])
                     and any(row["intento"] == previous and row["evento"] == "fallo" for row in state["eventos"]),
                     "Un nuevo intento requiere el fallo y la referencia del intento anterior.")
         row = event(packet, name, when, source, recorded)
         if previous and name == "reintento":
+            require(any(old["intento"] == previous and old["evento"] == "fallo"
+                        and instant(old["hecho_utc"]) <= instant(when) for old in state["eventos"]),
+                    "El reintento debe seguir al fallo documentado.")
             row["reintento_de"] = previous
+        if name == "primer_acto_tecnico":
+            delivery = state["entrega"]
+            require(delivery and all(delivery[key] == value for key, value in binding(packet).items())
+                    and instant(when) >= instant(delivery["L"])
+                    and not any(old["evento"] in TERMINALES and instant(old["hecho_utc"]) <= instant(when)
+                                for old in events_for(state, packet)),
+                    "El primer acto requiere una entrega válida y una copia vigente en su hora real.")
+            row["desde_reparto_ns"] = instant(when) - instant(packet["R"])
+            row["desde_dev_listo_ns"] = instant(when) - instant(delivery["L"])
         facts = {key: value for key, value in row.items() if key != "registro_utc"}
         existing = next((old for old in state["eventos"] if all(old.get(k) == v for k, v in facts.items())), None)
         if existing is not None:
             return existing
+        if name == "primer_acto_tecnico":
+            require(not any(old["evento"] == name for old in events_for(state, packet)),
+                    "El primer acto técnico ya tiene una hora acreditada.")
         state["eventos"].append(row)
         publish(path, state, fd)
         return row
 
 
-def certify(path, packet, technical, browser, refs):
+def certify(path, packet, technical, browser, refs, live):
     require(set(refs) == set(ATTACHMENTS) and all(matches(v, r"[a-f0-9]{64}", 64) for v in refs.values()),
             "Se requieren las huellas de ambas evidencias.")
     with lock_state(path.parent, write=True) as fd:
         recorded = now()
         state = ledger(path, packet, recorded)
-        require(belongs(state, packet), "Falta registrar el reintento con el reparto original.")
+        require(events_for(state, packet), "Falta registrar el reintento con el reparto original.")
+        current = events_for(state, packet)
+        require(not any(row["evento"] in TERMINALES for row in current),
+                "El intento ya tiene un fallo, parada o devolución. Se requiere un intento vigente.")
+        require(live.get("admision") == binding(packet) and
+                all(live.get(k) == technical.get(k) for k in ("contextos", "semilla", "efectos"))
+                and live.get("entorno", {}).get("identity") == technical.get("entorno", {}).get("identity")
+                and instant(technical.get("entrega_utc")) <= instant(live.get("entrega_utc")) <= instant(recorded),
+                "Los recibos no pertenecen al arranque vigente o cambió su contexto.")
         previous = state["entrega"]
         if previous is not None:
             require(all(previous[key] == value for key, value in binding(packet).items())
@@ -160,14 +210,18 @@ def certify(path, packet, technical, browser, refs):
                     "La primera entrega ya quedó registrada con sus propias evidencias.")
             return previous
         result = validate_receipts(packet, technical, browser, recorded)
+        result["vigencia_utc"] = live["entrega_utc"]
         for phase in ("I", "F"):
-            if not any(row["evento"] == phase and row["intento"] == packet["intento"]
-                       and row["hecho_utc"] == result[phase] for row in state["eventos"]):
+            if not any(row["evento"] == phase and row["hecho_utc"] == result[phase] for row in current):
                 state["eventos"].append(event(packet, phase, result[phase], refs["tecnico"], recorded))
+        initial_timing(state, result)
         for context, when in result["cargas_utc"].items():
             state["eventos"].append({**event(packet, "carga_titular", when, refs["navegador"], recorded),
                                     "contexto": context})
-        state["eventos"].append(event(packet, "L", result["L"], refs, recorded))
+        issued_at = now()
+        require(instant(issued_at) >= instant(recorded), "El reloj retrocedió durante la comprobación de la entrega.")
+        mark_delivery(result, issued_at)
+        state["eventos"].append(event(packet, "L", issued_at, refs, issued_at))
         state["entrega"] = {**result, "evidencias": refs}
         publish(path, state, fd)
         return state["entrega"]
@@ -199,6 +253,7 @@ def main():
             sub.add_argument("--utc", required=True)
             sub.add_argument("--fuente", required=True)
         else:
+            sub.add_argument("--config", required=True, type=Path)
             sub.add_argument("--tecnico", required=True, type=Path)
             sub.add_argument("--navegador", required=True, type=Path)
     args = parser.parse_args()
@@ -212,7 +267,12 @@ def main():
                     "N/D: falta cotejar la precisión de las marcas Windows y WSL.")
             technical, technical_sha = private_json(private_path(args.tecnico.absolute()), with_digest=True)
             browser, browser_sha = private_json(private_path(args.navegador.absolute()), with_digest=True)
-            result = certify(log, packet, technical, browser, {"tecnico": technical_sha, "navegador": browser_sha})
+            config = load_mount_config(private_path(args.config.absolute()))
+            require(config.get("profile") == ADMISSION_PROFILE, "Se requiere el montaje propio del ensayo WT-124.")
+            with locked(Path(config["state_dir"]), write=False) as fd:
+                live = Mount(config, fd, args.config.absolute()).precondition()
+                result = certify(log, packet, technical, browser, {"tecnico": technical_sha, "navegador": browser_sha},
+                                 live)
     except (ProfileError, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
         diagnostic = str(error) if isinstance(error, ProfileError) else "El expediente privado no es válido."
         print(f"Admisión QA: {diagnostic}", file=sys.stderr)

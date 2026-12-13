@@ -316,8 +316,8 @@ un intento con destino propio y modo frío. Ante importación parcial, usa
    `restaurar_qa.py --config PERFIL-CONFIG-RESUELTO` prepara referencias
    privadas del QR y testigos cuando se requieren.
 3. QA abre Salón y el QR en su navegador titular. Desde Salón lee
-   `GET /experience/api/pos/v1/orders/<pos_id>` y coteja `uuid` y
-   `table_id`. En Carta coteja el mismo UID, mesa, visita y
+   `GET /experience/api/pos/v1/orders/<pos_id>` con `X-Waiter-Org` del
+   actor y coteja `uuid` y `table_id`. En Carta coteja el mismo UID, mesa, visita y
    `pendiente_pago`. Verifica los testigos `otra_mesa`, `otra_sede`
    y `otra_organizacion` con respuestas 404 del pedido principal en sus
    respectivas visitas. Las lecturas técnicas de esos testigos pueden usar
@@ -330,16 +330,22 @@ un intento con destino propio y modo frío. Ante importación parcial, usa
    `carga_utc`, `testigos` y `efectos`. El comprobante de Chromium CI
    acredita la regresión técnica y se identifica como `chromium-ci`.
 4. Estabilidad completa el cotejo y registra la emisión válida con
-   `scripts/dev.sh qa admision certificar --reparto REPARTO --registro REGISTRO --tecnico TECNICO --navegador NAVEGADOR`.
+   `scripts/dev.sh qa admision certificar --config RUTA --reparto REPARTO --registro REGISTRO --tecnico TECNICO --navegador NAVEGADOR`.
    Usa archivos privados 0600 y un directorio de registro propio 0700.
-   El comando valida ambos recibos y conserva sus huellas. Repetir una
-   certificación idéntica conserva L. Una identidad, carga, marca o permiso
+   El comando verifica procesos, datos e identidad servida FE/API en el
+   arranque activo, coteja ambos recibos y conserva sus huellas. Al completar
+   los controles toma L inmediatamente antes de registrar la entrega y
+   calcula L − R con esa marca. Repetir una certificación idéntica en el mismo
+   arranque activo conserva L. Una
+   devolución o cambio de arranque impide repetir la certificación
+   vigente y conserva L en el historial. Una identidad, carga, marca o permiso
    discrepante deja la admisión pendiente.
 5. El responsable de cada hito añade los registros con
    `scripts/dev.sh qa admision anotar --reparto REPARTO --registro REGISTRO --evento EVENTO --utc UTC --fuente REF`.
-   Registra D, preparación previa, fallos, reintentos, primer acto técnico,
-   parada y devolución. Para reintentar indica `reintento_de` con el ID
-   fallido y conserva `reparto`, R y su fuente. `duracion_ns` y
+   Registra D, preparación previa, I desde la primera acción real, fallos,
+   reintentos, primer acto técnico tras L, parada y devolución. Para
+   reintentar indica `reintento_de` con el ID fallido y conserva
+   `reparto`, R, I original y su fuente. `duracion_ns` y
    `duraciones_ns` expresan tiempos reales sin sumar solapes. La primera
    acción funcional (A) permanece fuera del ensayo técnico. Al devolver,
    usa `scripts/dev.sh qa down --config RUTA` y acredita los puertos,
