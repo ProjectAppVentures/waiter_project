@@ -17,6 +17,20 @@ it('consulta ventas con su mesa', async () => {
  expect((await listHistoryOrders(() => null))[0]).toMatchObject({ tableNumber: 8, state: 'paid' })
  expect(m).toHaveBeenCalledWith('sales/orders?restaurant_id=1&limit=200')
 })
+// Falla si se recalculan las cifras de la cuenta o se descartan los pagos del pedido de Historial.
+it('WT-123 conserva el subtotal, la propina, el cambio y los pagos persistidos', async () => {
+ const card = { id: 31, method_id: 8, method: 'Datáfono QA', amount: 24280, received: null,
+   reference: 'QA-WT022-C07-0001', created_at: '2026-10-02T12:00:00Z', request_key: null }
+ m.mockResolvedValue({ orders: [
+   coreOrder({ id: 1, state: 'paid', subtotal: 20000, tax: 2280, tip: 2000, total: 24280, change: 0, payments: [card] }),
+   coreOrder({ id: 2, state: 'paid', subtotal: 5000, tax: 0, tip: 0, total: 5000, change: 1000, payments: [] }),
+ ] })
+ const [paid, cash] = await listHistoryOrders(() => null)
+ expect(paid).toMatchObject({ id: 1, subtotal: 20000, tax: 2280, tip: 2000, total: 24280, change: 0 })
+ expect(paid.payments).toEqual([{ id: 31, method: 'Datáfono QA', amount: 24280, reference: 'QA-WT022-C07-0001' }])
+ expect(cash).toMatchObject({ id: 2, subtotal: 5000, tip: 0, change: 1000, payments: [] })
+})
+
 // Falla si agregar ronda omite las notas o no envía el nuevo curso a cocina.
 it('agrega las líneas y dispara el curso', async () => {
  const order = { order: coreOrder({ courses: [{ id: 115, index: 1, fired_at: '', preparation_at: null, ready_at: null, served_at: null }] }) }

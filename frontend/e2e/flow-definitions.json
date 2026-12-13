@@ -89,8 +89,8 @@
         "waiter con vista history"
       ],
       "priority": "P4",
-      "description": "La cuenta delega la impresión al navegador, sin estado posterior verificable por la aplicación.",
-      "expectedSpecs": 0
+      "description": "Historial prepara el comprobante del pedido seleccionado, con sus importes y pagos persistidos. Se comprueba el DOM imprimible y la llamada de impresión simulada.",
+      "outcomes": ["display"]
     },
     "pos-login-logout": {
       "name": "Salir de la sesión y recargar sin conexión",

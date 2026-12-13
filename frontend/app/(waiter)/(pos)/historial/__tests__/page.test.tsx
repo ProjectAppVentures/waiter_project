@@ -3,7 +3,7 @@ import { NextIntlClientProvider } from 'next-intl'
 
 import HistorialPage from '@/app/(waiter)/(pos)/historial/page'
 import { messages } from '@/lib/i18n/messages'
-import type { KitLine, KitOrder } from '@/lib/domain/orderState'
+import type { HistoryOrder, KitLine } from '@/lib/domain/orderState'
 import { useNetworkStore } from '@/lib/offline/network'
 import { getKitOrderLines, listHistoryOrders } from '@/lib/services/ordersKit'
 import { useAuthStore } from '@/lib/stores/authStore'
@@ -25,10 +25,10 @@ jest.mock('@/components/history/RefundModal', () => ({
   ),
 }))
 
-const order = (id: number, over: Partial<KitOrder> = {}): KitOrder => ({ id, number: `DI00${id}`, type: 'dine_in', state: 'paid', tableId: 7, tableNumber: 12, customer: '', startedAt: '2026-10-04 15:00:00',
-  total: 50000, tax: 4000, lines: [], courses: [], ...over })
+const order = (id: number, over: Partial<HistoryOrder> = {}): HistoryOrder => ({ id, number: `DI00${id}`, type: 'dine_in', state: 'paid', tableId: 7, tableNumber: 12, customer: '', startedAt: '2026-10-04 15:00:00',
+  subtotal: 46000, total: 50000, tax: 4000, tip: 0, change: 0, payments: [], lines: [], courses: [], ...over })
 const line = (id: number, name: string, total: number): KitLine => ({ id, uuid: `l${id}`, productId: id, name, qty: 2, unitPrice: total / 2, subtotal: total, total, note: '', courseId: null, readyAt: null, servedAt: null })
-const orders = [order(1, { customer: 'Laura' }), order(2, { type: 'takeout', tableId: null, tableNumber: null, customer: 'Pedro', total: 20000, tax: 0 }), order(3, { type: 'delivery', customer: 'Marta' })]
+const orders = [order(1, { customer: 'Laura' }), order(2, { type: 'takeout', tableId: null, tableNumber: null, customer: 'Pedro', subtotal: 20000, total: 20000, tax: 0 }), order(3, { type: 'delivery', customer: 'Marta' })]
 
 function as(role: 'admin' | 'cashier' | 'waiter', rolePermissions?: unknown) {
   useAuthStore.setState({ user: { uid: 1, name: 'Persona', companyId: 1, role } as never, employee: { role } as never })
@@ -77,7 +77,7 @@ it('si el historial no carga, deja de mostrar el esqueleto', async () => {
   expect(await screen.findByText('Aún no hay pedidos pagados.')).toBeInTheDocument()
 })
 
-// Falla si al elegir un pedido la cuenta no trae sus platos, o si el subtotal no es el total menos impuestos.
+// Falla si al elegir un pedido la cuenta no trae sus platos, o si la cuenta pierde su subtotal persistido.
 it('elegir un pedido muestra su cuenta con subtotal, impuestos y total', async () => {
   wrap()
   fireEvent.click(await screen.findByRole('button', { name: 'Pedido# DI001' }))

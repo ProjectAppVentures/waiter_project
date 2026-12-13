@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 
 import { BillInfo } from '@/components/history/BillInfo'
-import type { KitLine, KitOrder } from '@/lib/domain/orderState'
+import type { HistoryOrder, KitLine } from '@/lib/domain/orderState'
 import { messages } from '@/lib/i18n/messages'
 import { printReceipt } from '@/lib/print/settings'
 
@@ -10,9 +10,9 @@ jest.mock('@/lib/print/settings', () => ({ ...jest.requireActual('@/lib/print/se
 
 const line = (over: Partial<KitLine>): KitLine => ({ id: 1, uuid: 'u1', productId: 9, name: 'Hamburguesa', qty: 2, unitPrice: 25000, subtotal: 50000, total: 50000, note: '', courseId: null, readyAt: null, servedAt: null, ...over })
 const LINES = [line({}), line({ id: 2, uuid: 'u2', name: 'Limonada', qty: 1, unitPrice: 9520, subtotal: 9520, total: 9520 })]
-const order = (over: Partial<KitOrder> = {}): KitOrder => ({ id: 7, number: 'DI-007', type: 'dine_in', state: 'paid', tableId: 3, tableNumber: 4, customer: 'Ana', startedAt: '2026-10-03 18:30:00', total: 59520, tax: 4520, lines: LINES, courses: [], ...over })
-const mount = (o: KitOrder | null, onRefund?: () => void) =>
-  render(<NextIntlClientProvider locale="es" messages={messages}><BillInfo order={o} lines={o ? LINES : []} company="Burger House" onRefund={onRefund} /></NextIntlClientProvider>)
+const order = (over: Partial<HistoryOrder> = {}): HistoryOrder => ({ id: 7, number: 'DI-007', type: 'dine_in', state: 'paid', tableId: 3, tableNumber: 4, customer: 'Ana', startedAt: '2026-10-03 18:30:00', subtotal: 55000, total: 59520, tax: 4520, tip: 0, change: 0, payments: [], lines: LINES, courses: [], ...over })
+const mount = (o: HistoryOrder | null, onRefund?: () => void) =>
+  render(<NextIntlClientProvider locale="es" messages={messages}><BillInfo order={o} lines={o?.lines ?? []} company="Burger House" onRefund={onRefund} /></NextIntlClientProvider>)
 const bill = () => screen.getAllByRole('complementary', { name: 'Información de la cuenta' })[0]
 
 beforeEach(() => jest.clearAllMocks())
@@ -25,7 +25,7 @@ it('sin pedido invita a elegir uno', () => {
 })
 
 // Falla si la cuenta no muestra mesa, cliente, número y tipo, las líneas con unitario y cantidad, o si el subtotal no
-// descuenta los impuestos del total.
+// coincide con el subtotal persistido.
 it('muestra cabecera, líneas y totales de la cuenta', () => {
   mount(order())
   const b = bill()
@@ -37,6 +37,41 @@ it('muestra cabecera, líneas y totales de la cuenta', () => {
   expect(within(b).getByText('Impuestos').nextSibling).toHaveTextContent('$ 4.520')
   expect(within(b).getByText('Total a pagar').nextSibling).toHaveTextContent('$ 59.520')
   expect(within(b).queryByText('Devuelto')).not.toBeInTheDocument()
+})
+
+// Falla si una cuenta pagada mezcla propina con subtotal o pierde los datos del mismo pago al componer el recibo.
+it('WT-123 muestra los importes y la referencia de DI-001 en la cuenta y el comprobante', () => {
+  const { container } = mount(order({
+    number: 'DI-001', subtotal: 20000, tax: 2280, tip: 2000, total: 24280,
+    payments: [{ id: 10, method: 'Datáfono QA', amount: 24280, reference: 'QA-WT022-C07-0001' }],
+  }))
+  const account = within(bill())
+  expect(account.getByText('Subtotal').parentElement).toHaveTextContent('Subtotal$ 20.000')
+  expect(account.getByText('Impuestos').parentElement).toHaveTextContent('Impuestos$ 2.280')
+  expect(account.getByText('Propina', { selector: 'span:not(.receipt span)' }).parentElement).toHaveTextContent('Propina$ 2.000')
+  expect(account.getByText('Total a pagar').parentElement).toHaveTextContent('Total a pagar$ 24.280')
+  const payment = within(account.getByRole('list', { name: 'Pagos' })).getByRole('listitem')
+  expect(payment).toHaveTextContent('Datáfono QA · QA-WT022-C07-0001$ 24.280')
+
+  const receipt = within(container.querySelector<HTMLElement>('.receipt')!)
+  expect(receipt.getByText('No. DI-001')).toBeInTheDocument()
+  expect(receipt.getByText('Consumo').parentElement).toHaveTextContent('Consumo22.280')
+  expect(receipt.getByText('Propina').parentElement).toHaveTextContent('Propina2.000')
+  expect(receipt.getByText('Datáfono QA · QA-WT022-C07-0001').parentElement).toHaveTextContent('QA-WT022-C07-000124.280')
+})
+
+// Falla si se exige un voucher de efectivo, se inventa propina o se pierde el cambio registrado.
+it('WT-123 muestra el pago en efectivo sin referencia y su cambio', () => {
+  const { container } = mount(order({
+    change: 480,
+    payments: [{ id: 11, method: 'Efectivo', amount: 59520, reference: '' }],
+  }))
+  const account = within(bill())
+  expect(account.queryByText('Propina')).not.toBeInTheDocument()
+  const payment = within(account.getByRole('list', { name: 'Pagos' })).getByRole('listitem')
+  expect(payment).toHaveTextContent('Efectivo$ 59.520')
+  expect(account.getByText('Cambio', { selector: 'span:not(.receipt span)' }).parentElement).toHaveTextContent('Cambio$ 480')
+  expect(within(container.querySelector<HTMLElement>('.receipt')!).getByText('Cambio').parentElement).toHaveTextContent('Cambio480')
 })
 
 // Falla si un pedido sin cliente ni mesa sale sin nombre o con una mesa vacía.
@@ -70,5 +105,6 @@ it('ofrece devolver mientras quede algo y muestra lo devuelto', () => {
 // Falla si se ofrece devolver cuando quien muestra la cuenta no permite devoluciones.
 it('sin permiso de devolver no ofrece el botón', () => {
   mount(order())
+  expect(bill()).toHaveTextContent('Pedido# DI-007')
   expect(screen.queryByRole('button', { name: 'Devolver' })).not.toBeInTheDocument()
 })

@@ -1,6 +1,6 @@
 import { cartAmounts, finalLineTotal, finalUnitPrice } from '@/lib/domain/cartAmounts'
 import type { DraftLine } from '@/lib/domain/order'
-import { type KitLine, type KitOrder, type TaxRate } from '@/lib/domain/orderState'
+import { type HistoryOrder, type KitLine, type KitOrder, type TaxRate } from '@/lib/domain/orderState'
 import * as coreCatalog from '@/lib/services/core/catalog'
 import { currentRestaurantId } from '@/lib/services/core/catalogBridge'
 import * as coreKitchen from '@/lib/services/core/kitchen'
@@ -27,11 +27,17 @@ export async function listKitOrders(
 }
 
 // Historial: pedidos pagados (todas las sesiones, los últimos primero). Las líneas se leen al seleccionar la cuenta.
-export async function listHistoryOrders(tableNumberOf: (id: number) => number | null, limit = 200): Promise<KitOrder[]> {
+export async function listHistoryOrders(tableNumberOf: (id: number) => number | null, limit = 200): Promise<HistoryOrder[]> {
   void tableNumberOf
   const r = currentRestaurantId()
   if (r === null) throw new Error('Elige un restaurante.')
-  return (await sales.salesOrders(r, { limit })).map(toKitOrder)
+  return (await sales.salesOrders(r, { limit })).map((order) => ({
+    ...toKitOrder(order),
+    subtotal: order.subtotal,
+    tip: order.tip,
+    change: order.change,
+    payments: order.payments.map(({ id, method, amount, reference }) => ({ id, method, amount, reference })),
+  }))
 }
 
 export async function getKitOrderLines(orderId: number): Promise<KitLine[]> {

@@ -7,10 +7,10 @@ import { Icon } from '@/components/kit/Icon'
 import { formatOrderDay, formatOrderTime } from '@/components/orders/format'
 import { PrintableReceipt } from '@/components/pay/PrintableReceipt'
 import { formatCop } from '@/lib/domain/money'
-import { orderDate, type KitLine, type KitOrder } from '@/lib/domain/orderState'
+import { orderDate, type HistoryOrder, type KitLine } from '@/lib/domain/orderState'
 import type { ReceiptData } from '@/lib/stores/orderStore'
 
-interface Props { order: KitOrder | null; lines: KitLine[]; company: string; onRefund?: () => void }
+interface Props { order: HistoryOrder | null; lines: KitLine[]; company: string; onRefund?: () => void }
 
 // "Bill Information" del kit: cabecera con mesa, cliente y número; líneas (unitario × cantidad), subtotal, impuestos
 // reales, total e "Imprimir". Imprime el recibo de pago existente (components/pay/Receipt): solo él es visible al imprimir.
@@ -28,11 +28,10 @@ export function BillInfo({ order, lines, company, onRefund }: Props) {
       </aside>
     )
   }
-  const subtotal = order.total - order.tax
   const receipt: ReceiptData = {
     company, tableNumber: order.tableNumber ?? 0, reference: order.number, at: orderDate(order.startedAt).getTime(),
     lines: lines.map((l) => ({ uuid: l.uuid, name: l.name, qty: l.qty, unitPrice: l.unitPrice, total: l.total })),
-    subtotal, tax: order.tax, tip: 0, total: order.total, payments: [], change: 0,
+    subtotal: order.subtotal, tax: order.tax, tip: order.tip, total: order.total, payments: order.payments, change: order.change,
   }
   return (
     <aside aria-label={t('bill.title')} className="rounded-lg border border-border bg-surface flex flex-col min-h-0">
@@ -55,9 +54,21 @@ export function BillInfo({ order, lines, company, onRefund }: Props) {
         ))}
       </ul>
       <div className="m-4 mt-2 p-4 rounded-md bg-muted flex flex-col gap-1.5 shrink-0">
-        <div className="flex justify-between text-[14px] text-soft"><span>{t('bill.subtotal')}</span><span className="tabular text-ink">$ {formatCop(subtotal)}</span></div>
-        <div className="flex justify-between text-[14px] text-soft"><span>{t('bill.tax')}</span><span className="tabular text-ink">$ {formatCop(order.tax)}</span></div>
-        <div className="flex justify-between items-baseline pt-2 mt-1 border-t border-dashed border-border"><span className="text-[16px] font-semibold text-ink">{t('bill.total')}</span><span className="text-[20px] font-semibold text-ink tabular">$ {formatCop(order.total)}</span></div>
+        <div className="flex justify-between text-[14px] text-soft"><span>{t('bill.subtotal')}</span><span className="tabular text-ink">$ {formatCop(receipt.subtotal)}</span></div>
+        <div className="flex justify-between text-[14px] text-soft"><span>{t('bill.tax')}</span><span className="tabular text-ink">$ {formatCop(receipt.tax)}</span></div>
+        {receipt.tip > 0 && <div className="flex justify-between text-[14px] text-soft"><span>{t('bill.tip')}</span><span className="tabular text-ink">$ {formatCop(receipt.tip)}</span></div>}
+        <div className="flex justify-between items-baseline pt-2 mt-1 border-t border-dashed border-border"><span className="text-[16px] font-semibold text-ink">{t('bill.total')}</span><span className="text-[20px] font-semibold text-ink tabular">$ {formatCop(receipt.total)}</span></div>
+        {order.payments.length > 0 && (
+          <ul aria-label={t('bill.payments')} className="flex flex-col gap-1.5">
+            {order.payments.map(({ id, method, amount, reference }) => (
+              <li key={id} className="flex justify-between gap-2 text-[14px] text-soft">
+                <span className="min-w-0 break-words">{method}{reference && ` · ${reference}`}</span>
+                <span className="shrink-0 tabular text-ink">$ {formatCop(amount)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {receipt.change > 0 && <div className="flex justify-between text-[14px] text-soft"><span>{t('bill.change')}</span><span className="tabular text-ink">$ {formatCop(receipt.change)}</span></div>}
         {(order.refunded ?? 0) > 0 && <div className="flex justify-between text-[14px] text-danger-ink"><span>{t('bill.refunded')}</span><span className="tabular">− $ {formatCop(order.refunded ?? 0)}</span></div>}
       </div>
       <div className="px-4 pb-4 shrink-0 flex flex-col gap-2">

@@ -19,7 +19,10 @@
     "details": "Detalle del pedido",
     "subtotal": "Subtotal",
     "tax": "Impuestos",
+    "tip": "Propina",
     "total": "Total a pagar",
+    "payments": "Pagos",
+    "change": "Cambio",
     "print": "Imprimir",
     "refund": "Devolver",
     "refunded": "Devuelto"
