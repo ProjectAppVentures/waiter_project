@@ -115,10 +115,10 @@ class Mount:
     def save(self):
         publish(self.directory / RECEIPT, self.receipt, self.directory_fd)
 
-    def execute(self, action, prepare):
+    def execute(self, action, prepare, *, frontend=None):
         try:
             with self.phase("total"):
-                return self.up(prepare) if action == "up" else getattr(self, action)()
+                return self.up(prepare, frontend=frontend) if action == "up" else getattr(self, action)()
         finally:
             if self.record_operation:
                 self.receipt["last_operation"] = self.timings.copy()
@@ -408,10 +408,16 @@ class Mount:
             self.check_proxy()
         validate_config(self.config, unassigned_container=True)
 
-    def up(self, prepare):
+    def wait_frontend(self, frontend):
+        if frontend is not None:
+            with self.phase("espera_dependencias_frontend"):
+                frontend.result()
+
+    def up(self, prepare, *, frontend=None):
         self.check_frontend()
         self.check_storage()
         if self.receipt and self.receipt["state"] == "listo":
+            self.wait_frontend(frontend)
             self.verify_running()
             self.record_operation = bool(self.admission)
             return "reutilizado"
@@ -419,7 +425,8 @@ class Mount:
         require(not deferred or self.receipt["state"] == "detenido",
                 "La copia tiene una operación parcial. Se conservan los recursos y el corpus.")
         self.ensure_free(("api", "frontend"))
-        require(os.access(self.config["python"], os.X_OK) and (self.front / "node_modules/.bin/next").is_file(),
+        require(os.access(self.config["python"], os.X_OK)
+                and (frontend is not None or (self.front / "node_modules/.bin/next").is_file()),
                 "Faltan las dependencias de Python o Next de la copia.")
         password = self.credentials()
         new_profile = not deferred and self.config["db"]["container_id"] is None
@@ -462,6 +469,8 @@ class Mount:
                 with self.phase("espera_mysql"):
                     self.wait_mysql(config["db"]["container_id"])
                 self.check_storage(config["db"]["container_id"])
+                if frontend is not None and frontend.done() and frontend.exception() is not None:
+                    self.wait_frontend(frontend)
                 with self.phase("preparacion_datos" if new_profile else "verificacion_datos"):
                     if new_profile:
                         if config["profile"] in RESTORE_PROFILES:
@@ -471,6 +480,7 @@ class Mount:
                     self.profile(config, prepare=new_profile, register=new_profile)
             else:
                 self.data_config(config, register=True)
+            self.wait_frontend(frontend)
             self.services(config, password)
             validate_config(self.config, unassigned_container=True)
         except (Exception, KeyboardInterrupt):

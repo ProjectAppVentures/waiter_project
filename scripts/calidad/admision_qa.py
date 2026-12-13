@@ -277,16 +277,11 @@ def main():
         packet = load_packet(args.reparto.absolute())
         log = private_path(args.registro.absolute()) if args.action != "entregar-accesos" else None
         if args.action == "preparar-copia":
-            from receta_admision_qa import prepare_copy
+            from receta_admision_qa import start_copy
 
             record_event(log, packet, "I", now(), "preparar-copia: comprobación de los recursos reservados")
             resources, digest = load_resources(packet, args.recursos)
-            config_path, preparation = prepare_copy(packet, resources, digest)
-            config = load_mount_config(config_path)
-            with locked(Path(config["state_dir"]), write=True) as fd:
-                mount = Mount(config, fd, config_path)
-                result = {"preparacion": preparation, "config": str(config_path),
-                          "resultado": mount.execute("up", True), "fases": mount.timings}
+            result = start_copy(packet, resources, digest)
         elif args.action == "entregar-accesos":
             from receta_admision_qa import access_handoff
 

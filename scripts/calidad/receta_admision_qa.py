@@ -5,6 +5,7 @@ import os
 import secrets
 import stat
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import quote, urlsplit
@@ -82,10 +83,8 @@ def validate_npm_installation(directory, locked, lock_sha, platform):
     return {"paquetes": len(effective), "opcionales_ausentes": len(absent), "duracion_ns": time.monotonic_ns() - started}
 
 
-def qualified_dependencies(config, inputs):
-    frontend = ROOT / "frontend"
-    npm_lock = frontend / "package-lock.json"
-    require(inputs.get("lock_node") == sha_file(npm_lock)
+def qualified_interpreter(config, inputs):
+    require(inputs.get("lock_node") == sha_file(ROOT / "frontend/package-lock.json")
             and inputs.get("lock_python") == sha_file(ROOT / "experience/requirements.txt"),
             "El paquete cualificado de dependencias difiere de los locks de este SHA.")
     python = config["python"]
@@ -95,12 +94,18 @@ def qualified_dependencies(config, inputs):
     probe = capture([python, "-c",
                      'import sys, django, MySQLdb, rest_framework; print(sys.implementation.cache_tag)'],
                     timeout=remaining(config, 15)).strip()
+    require(probe == inputs.get("abi_python"), "Cambió la ABI de Python del paquete cualificado.")
+
+
+def qualified_dependencies(config, inputs):
+    frontend = ROOT / "frontend"
+    npm_lock = frontend / "package-lock.json"
+    require(inputs.get("lock_node") == sha_file(npm_lock), "Cambió el lock npm del checkout.")
     node = json.loads(capture(["node", "-p",
                                "JSON.stringify({ version: process.version, os: process.platform, cpu: process.arch, "
                                "libc: process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl' })"],
                               timeout=remaining(config, 10)))
-    require(probe == inputs.get("abi_python") and node["version"] == inputs.get("node"),
-            "Cambió la ABI de Python o la versión de Node del paquete cualificado.")
+    require(node["version"] == inputs.get("node"), "Cambió la versión de Node del paquete cualificado.")
 
     locked = json.loads(npm_lock.read_text(encoding="utf-8"))["packages"]
     installed = frontend / "node_modules"
@@ -113,8 +118,11 @@ def qualified_dependencies(config, inputs):
     origin = validate_npm_installation(source, locked, lock_sha, node)
     with TemporaryDirectory(prefix=".qa-node-", dir=frontend) as staging:
         copied = Path(staging) / "node_modules"
+        start = time.monotonic_ns()
         capture(["cp", "-a", "--reflink=auto", "--", str(source), str(copied)], timeout=remaining(config, 120))
+        copy_time = time.monotonic_ns() - start
         destination = validate_npm_installation(copied, locked, lock_sha, node)
+        destination["materializacion_ns"] = copy_time
         os.rename(copied, installed)
     return {"origen": origin, "copia": destination}
 
@@ -225,7 +233,7 @@ def prepare_copy(packet, resources, resource_sha):
                            timeout=remaining(config, 15))
         require(any(item.rsplit("/", 1)[-1] == image for item in json.loads(digests) or []),
                 "El motor privado no tiene la imagen MySQL cualificada en su etiqueta 8.4.")
-        node_evidence = qualified_dependencies(config, resources["dependencias"])
+        qualified_interpreter(config, resources["dependencias"])
         plugin = resources["dependencias"].get("mysql_plugin")
         if plugin is not None:
             private_client(config, plugin)
@@ -245,8 +253,7 @@ def prepare_copy(packet, resources, resource_sha):
             publish(path, config, fd)
         evidence = {**proof, "inicio_utc": started, "fin_utc": now(), "duracion_ns": time.monotonic_ns() - monotonic,
                     "mysql": image, "motor": validated["qualification"]["engine_id"], "paquete_previo": previous,
-                    "paquete_antes_de_R_ns": before_release, "paquete_desde_R_ns": since_release,
-                    "dependencias_node": node_evidence}
+                    "paquete_antes_de_R_ns": before_release, "paquete_desde_R_ns": since_release}
         record = state / "preparacion-recibo.json"
         previous_run = private_json(record, missing_ok=True)
         if previous_run is None:
@@ -255,6 +262,65 @@ def prepare_copy(packet, resources, resource_sha):
             require(all(previous_run.get(key) == value for key, value in proof.items()),
                     "El recibo de preparación pertenece a otro intento.")
     return path, previous_run if previous_run is not None else evidence
+
+
+def prepare_frontend(config, inputs, fd):
+    started = time.monotonic_ns()
+    report = {"sha": config["sha"], "montaje": config["mount_id"], "inicio_utc": now(), "estado": "incompleto"}
+    try:
+        report.update(qualified_dependencies(config, inputs))
+    except Exception as error:
+        report["error"] = type(error).__name__
+        raise
+    else:
+        report["estado"] = "listo"
+    finally:
+        report.update(fin_utc=now(), duracion_ns=time.monotonic_ns() - started)
+        publish(Path(config["state_dir"]) / "dependencias-node.json", report, fd)
+    return report
+
+
+def start_copy(packet, resources, digest):
+    path, preparation = prepare_copy(packet, resources, digest)
+    config = load_mount_config(path)
+    state = Path(config["state_dir"])
+    with locked(state, write=True) as fd, ThreadPoolExecutor(max_workers=1) as worker:
+        mount = Mount(config, fd, path)
+        scheduled = now()
+        frontend = worker.submit(prepare_frontend, config, resources["dependencias"], fd)
+        try:
+            result = mount.execute("up", True, frontend=frontend)
+        except (Exception, KeyboardInterrupt) as error:
+            frontend.cancel()
+            failed_phase = next((phase for phase in reversed(mount.timings) if phase["phase"] != "total"), None)
+            failure = {"tipo": type(error).__name__,
+                       "fase": failed_phase["phase"] if failed_phase else "preparacion_montaje",
+                       "utc": failed_phase["finished_at"] if failed_phase else now()}
+            stop_problem = None
+            if mount.record_operation and mount.receipt["state"] == "incompleto":
+                try:
+                    mount.execute("down", False)
+                except Exception as stop_error:
+                    stop_problem = type(stop_error).__name__
+            try:
+                frontend.result()
+            except Exception:
+                # La rama npm conserva su diagnóstico en el recibo propio.
+                pass
+            node = private_json(state / "dependencias-node.json", missing_ok=True)
+            if (node and node.get("error") and instant(scheduled) <= instant(node["inicio_utc"])
+                    and instant(node["fin_utc"]) <= instant(failure["utc"])):
+                failure = {"tipo": node["error"], "fase": "dependencias_node", "utc": node["fin_utc"]}
+            publish(state / "preparacion-fallo.json", failure, fd)
+            if mount.record_operation:
+                mount.receipt["fallo_arranque"] = failure
+                mount.save()
+            if stop_problem:
+                raise ProfileError(f"Falló el arranque ({failure['tipo']}) y la parada ({stop_problem}). "
+                                   "Revisa el recibo privado.") from None
+            raise
+        preparation["dependencias_node"] = frontend.result()
+        return {"preparacion": preparation, "config": str(path), "resultado": result, "fases": mount.timings}
 
 
 def access_handoff(packet, config_path):

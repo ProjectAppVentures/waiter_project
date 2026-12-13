@@ -394,9 +394,15 @@ Compara el inventario npm cualificado y cada paquete en disco con el
 alias y el ejecutable de Next. Las dependencias opcionales pueden faltar.
 Si están presentes, deben corresponder a la plataforma del montaje.
 Registra cantidad, opcionales ausentes y duración de la comprobación local
-o de las comprobaciones de origen y copia. Copia y verifica el complemento
-del cliente en la copia. El perfil de
-datos conserva esa ruta explícita al fijar su entorno. La conexión de
+o de las comprobaciones de origen y copia. Registra también el tiempo de
+materialización. Verifica y coloca el complemento del cliente en la copia.
+Después de cualificar los recursos, ejecuta una materialización npm privada
+en paralelo con el arranque y los datos de
+MySQL. API y frontend arrancan al completar ambos tramos. El recibo
+`dependencias-node.json` conserva las marcas de esa rama y el del montaje la
+espera residual. Un fallo impide servir la copia y conserva su fase, tiempos
+y resultado de parada. El perfil de datos conserva la ruta del complemento
+al fijar su entorno. La conexión de
 Django acredita MySQL, esquema y permisos antes de F. Se guardan los
 tiempos del preparado y de las fases del lanzador. En frío se crean
 volumen, esquema, semilla, actores, turno, QR y pedido de la copia. El

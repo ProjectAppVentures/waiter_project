@@ -5,6 +5,7 @@ import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -70,7 +71,7 @@ def test_genera_configuracion_repetible_desde_un_reparto_y_recursos(recipe_data,
     stamps = iter(f"2026-12-13T22:01:{second:02}Z" for second in range(5))
     monkeypatch.setattr(recipe, "now", lambda: next(stamps))
     monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: config)
-    monkeypatch.setattr(recipe, "qualified_dependencies", lambda *args: None)
+    monkeypatch.setattr(recipe, "qualified_interpreter", lambda *args: None)
     monkeypatch.setattr(recipe, "docker_command", lambda config: ["docker"])
     monkeypatch.setattr(recipe, "capture", lambda *args, **kwargs: json.dumps([resources["imagen_mysql"]]))
     path, receipt = recipe.prepare_copy(packet, resources, "e" * 64)
@@ -166,8 +167,6 @@ def test_npm_instalado_coincide_con_lock(tmp_path, monkeypatch, present, changed
     capture = recipe.capture
 
     def dependency_command(command, **kwargs):
-        if command[0] == str(python):
-            return sys.implementation.cache_tag
         if command[0] == "node":
             return json.dumps({"version": inputs["node"], "os": "linux", "cpu": "x64", "libc": "glibc"})
         return capture(command, **kwargs)
@@ -227,6 +226,84 @@ def test_tope_de_preparacion_del_perfil(recipe_data, monkeypatch, prepare, with_
         current = datetime(2026, 12, 13, 22, 4, tzinfo=timezone.utc)
         with pytest.raises(ProfileError, match="ventana operativa"):
             lanzador_qa.Mount.profile(mount, config, prepare=prepare, external=True)
+
+
+@pytest.mark.parametrize("failure", (None, "npm", "datos", "ambos"),
+                         ids=("arranque", "fallo-npm", "fallo-datos", "primer-fallo"))
+def test_solapa_npm_y_mysql_y_acredita_ambos_antes_de_servir(recipe_data, monkeypatch, failure):
+    # Ambos tramos se necesitan para servir y sus fallos conservan una parada propia.
+    root, packet, resources = recipe_data
+    config = recipe.generated_config(packet, resources)
+    config_path = root / "montaje-config.json"
+    write_private(config_path, config)
+    npm_started, data_started, npm_finished = Event(), Event(), Event()
+    npm_recorded = Event()
+    events = []
+    mount_type = lanzador_qa.Mount
+    monkeypatch.setattr(recipe, "prepare_copy", lambda *args: (config_path, {}))
+    monkeypatch.setattr(recipe, "load_mount_config", lambda _path: config)
+    monkeypatch.setattr(lanzador_qa, "docker_command", lambda _config: ["docker"])
+    monkeypatch.setattr(lanzador_qa, "validate_config", lambda config, **kwargs: config)
+    publish = recipe.publish
+
+    def npm_report(path, content, fd):
+        publish(path, content, fd)
+        if path.name == "dependencias-node.json":
+            npm_recorded.set()
+
+    monkeypatch.setattr(recipe, "publish", npm_report)
+    for method in ("check_frontend", "check_storage", "ensure_free", "check_new_database", "wait_mysql",
+                   "grant_restore_database"):
+        monkeypatch.setattr(mount_type, method, lambda *args: None)
+    monkeypatch.setattr(mount_type, "credentials", lambda self: "credencial-ficticia")
+    monkeypatch.setattr(mount_type, "services", lambda *args: events.append("servicios"))
+
+    def mysql_start(self, password):
+        assert npm_started.wait(5)
+        events.append("mysql")
+        return config, "root-ficticio"
+
+    def profile(self, supplied, **kwargs):
+        data_started.set()
+        assert npm_finished.wait(5)
+        events.append("datos")
+        if failure in {"datos", "ambos"}:
+            assert npm_recorded.wait(5)
+            raise ProfileError("fallo de los datos")
+
+    def npm(config, inputs):
+        npm_started.set()
+        try:
+            assert data_started.wait(5)
+            if failure in {"npm", "ambos"}:
+                raise ProfileError("fallo de npm")
+            return {"local": {"paquetes": 745}}
+        finally:
+            npm_finished.set()
+
+    def stop(self):
+        events.append("parada")
+        self.receipt["state"] = "detenido"
+
+    monkeypatch.setattr(mount_type, "create_database", mysql_start)
+    monkeypatch.setattr(mount_type, "profile", profile)
+    monkeypatch.setattr(recipe, "qualified_dependencies", npm)
+    monkeypatch.setattr(mount_type, "down", stop)
+    if failure is None:
+        result = recipe.start_copy(packet, resources, "e" * 64)
+        assert events == ["mysql", "datos", "servicios"]
+        phases = [row["phase"] for row in result["fases"]]
+        assert phases.count("espera_dependencias_frontend") == 1
+        npm_receipt = result["preparacion"]["dependencias_node"]
+        assert npm_receipt["estado"] == "listo" and npm_receipt["local"]["paquetes"] == 745
+    else:
+        with pytest.raises(ProfileError, match="fallo"):
+            recipe.start_copy(packet, resources, "e" * 64)
+        assert events == ["mysql", "datos", "parada"]
+        failure_receipt = json.loads((root / "preparacion-fallo.json").read_text(encoding="utf-8"))
+        assert failure_receipt["fase"] == ("preparacion_datos" if failure == "datos" else "dependencias_node")
+        runtime = json.loads((root / "montaje-qa.json").read_text(encoding="utf-8"))
+        assert runtime["state"] == "detenido" and runtime["fallo_arranque"] == failure_receipt
 
 
 def test_migraciones_de_django_preservan_recibo_json(tmp_path):

@@ -117,8 +117,10 @@ def start_from_packet(mount):
     assert started["resultado"] == "creado"
     assert started["preparacion"]["paquete_antes_de_R_ns"] > 0
     assert started["preparacion"]["paquete_desde_R_ns"] == 0
-    node_evidence = started["preparacion"]["dependencias_node"]["local"]
-    assert node_evidence["paquetes"] > 0 and node_evidence["duracion_ns"] > 0
+    frontend = started["preparacion"]["dependencias_node"]
+    assert frontend["estado"] == "listo" and frontend["local"]["paquetes"] > 0
+    assert frontend["local"]["duracion_ns"] > 0
+    assert sum(row["phase"] == "espera_dependencias_frontend" for row in started["fases"]) == 1
     assert Path(started["config"]) == generated_config
     mount.config = json.loads(generated_config.read_text(encoding="utf-8"))
     return packet, started
