@@ -1,0 +1,382 @@
+"""Prepara los recursos propios de WT-124 desde su reparto y su cualificación WSL."""
+import hashlib
+import json
+import os
+import secrets
+import stat
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from urllib.parse import quote, urlsplit
+
+from admision_qa import instant
+from lanzador_qa import (
+    ADMISSION_SEAL, NODE_RECEIPT, PREPARATION_FAILURE, PREPARATION_RECEIPT, Mount, load_mount_config, locked,
+)
+from perfil_caja_cerrada import ACTORS, SITES, validate_passwords
+from recursos_qa import native_storage, now
+from seed_perfil_qa import (
+    ADMISSION_PROFILE, ROOT, SOURCE_DB, ProfileError, capture, docker_command, lock_state, matches,
+    mysql_client_environment, private_json, private_path, publish, remaining, require, validate_config,
+)
+
+
+def sha_file(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def module_directories(directory):
+    for entry in sorted(directory.iterdir()):
+        if entry.name.startswith("."):
+            continue
+        require(not entry.is_symlink(), "Los paquetes npm deben pertenecer a la instalación cualificada.")
+        if not entry.is_dir():
+            continue
+        packages = sorted(entry.iterdir()) if entry.name.startswith("@") else (entry,)
+        for package in packages:
+            require(package.is_dir() and not package.is_symlink(),
+                    "Los paquetes npm deben pertenecer a la instalación cualificada.")
+            yield package
+            children = package / "node_modules"
+            if children.exists() or children.is_symlink():
+                require(children.is_dir() and not children.is_symlink(),
+                        "Las dependencias npm anidadas deben pertenecer a la instalación cualificada.")
+                yield from module_directories(children)
+
+
+def matches_platform(limits, effective):
+    allowed = {value for value in limits if not value.startswith("!")}
+    return "!" + effective not in limits and (not allowed or effective in allowed or "any" in allowed)
+
+
+def validate_npm_installation(directory, locked, lock_sha, platform):
+    started = time.monotonic_ns()
+    installed_lock = directory / ".package-lock.json"
+    require(installed_lock.is_file() and not installed_lock.is_symlink(), "Falta el lock de la instalación npm.")
+    content = installed_lock.read_bytes()
+    require(hashlib.sha256(content).hexdigest() == lock_sha, "Cambió el lock cualificado de la instalación npm.")
+    registered = json.loads(content)["packages"]
+    effective = {f"node_modules/{path.relative_to(directory).as_posix()}": path for path in module_directories(directory)}
+    require(effective.keys() == registered.keys() and registered.keys() <= locked.keys(),
+            "El inventario npm no coincide con los paquetes en disco y el lock del checkout.")
+    absent = locked.keys() - registered.keys() - {""}
+    require(all(locked[key].get("optional") or locked[key].get("devOptional") for key in absent),
+            "Faltan dependencias obligatorias del package-lock.json del checkout.")
+    for name, package in effective.items():
+        expected = locked[name]
+        installed = registered[name]
+        metadata = package / "package.json"
+        require(metadata.is_file() and not metadata.is_symlink(), f"Falta el manifiesto npm de {name}.")
+        actual = json.loads(metadata.read_text(encoding="utf-8"))
+        declared_name = f"{package.parent.name}/{package.name}" if package.parent.name.startswith("@") else package.name
+        require(all(installed.get(key) == expected.get(key) for key in ("version", "name", "resolved", "integrity"))
+                and actual.get("name") == (expected.get("name") or declared_name)
+                and actual.get("version") == expected["version"],
+                f"La versión o procedencia de {name} difiere del package-lock.json del checkout.")
+        require(all(matches_platform(expected.get(key, ()), platform[key]) for key in ("os", "cpu", "libc")),
+                f"El paquete {name} no corresponde a la plataforma del montaje.")
+
+    executable = directory / "next" / locked["node_modules/next"]["bin"]["next"]
+    require(executable.resolve() == executable and executable.is_file()
+            and (directory / ".bin/next").resolve() == executable and os.access(executable, os.X_OK),
+            "El ejecutable de Next difiere del paquete cualificado.")
+    return {"paquetes": len(effective), "opcionales_ausentes": len(absent), "duracion_ns": time.monotonic_ns() - started}
+
+
+def qualified_interpreter(config, inputs):
+    require(inputs.get("lock_node") == sha_file(ROOT / "frontend/package-lock.json")
+            and inputs.get("lock_python") == sha_file(ROOT / "experience/requirements.txt"),
+            "El paquete cualificado de dependencias difiere de los locks de este SHA.")
+    python = config["python"]
+    require(os.path.isabs(python) and os.access(python, os.X_OK)
+            and sha_file(Path(python)) == inputs.get("python_sha256"),
+            "Falta el intérprete cualificado de la copia o cambió su huella.")
+    probe = capture([python, "-c",
+                     'import sys, django, MySQLdb, rest_framework; print(sys.implementation.cache_tag)'],
+                    timeout=remaining(config, 15)).strip()
+    require(probe == inputs.get("abi_python"), "Cambió la ABI de Python del paquete cualificado.")
+
+
+def qualified_dependencies(config, inputs):
+    frontend = ROOT / "frontend"
+    npm_lock = frontend / "package-lock.json"
+    require(inputs.get("lock_node") == sha_file(npm_lock), "Cambió el lock npm del checkout.")
+    node = json.loads(capture(["node", "-p",
+                               "JSON.stringify({ version: process.version, os: process.platform, cpu: process.arch, "
+                               "libc: process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl' })"],
+                              timeout=remaining(config, 10)))
+    require(node["version"] == inputs.get("node"), "Cambió la versión de Node del paquete cualificado.")
+
+    locked = json.loads(npm_lock.read_text(encoding="utf-8"))["packages"]
+    installed = frontend / "node_modules"
+    lock_sha = inputs.get("lock_instalado")
+    require(not installed.is_symlink(), "La copia de Next requiere dependencias en almacenamiento propio.")
+    if installed.exists():
+        return {"local": validate_npm_installation(installed, locked, lock_sha, node)}
+    source = private_path(inputs["node_modules"])
+    native_storage({"dependencias": source}, config["qualification"]["system"])
+    origin = validate_npm_installation(source, locked, lock_sha, node)
+    with TemporaryDirectory(prefix=".qa-node-", dir=frontend) as staging:
+        copied = Path(staging) / "node_modules"
+        start = time.monotonic_ns()
+        capture(["cp", "-a", "--reflink=auto", "--", str(source), str(copied)], timeout=remaining(config, 120))
+        copy_time = time.monotonic_ns() - start
+        destination = validate_npm_installation(copied, locked, lock_sha, node)
+        destination["materializacion_ns"] = copy_time
+        os.rename(copied, installed)
+    return {"origen": origin, "copia": destination}
+
+
+def private_client(config, reference):
+    state = Path(config["state_dir"])
+    folder = state / "cliente-mysql"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    dest = private_path(str(folder / "caching_sha2_password.so"))
+    config["mysql_client"] = {"plugin": str(dest), "sha256": reference.get("sha256")}
+    require(matches(reference.get("sha256"), r"[a-f0-9]{64}", 64), "Falta la huella cualificada del complemento.")
+    if not dest.exists():
+        source = private_path(reference["ruta"])
+        try:
+            code = source.read_bytes()
+        except PermissionError:
+            raise ProfileError("El usuario de la copia no puede recorrer o leer el complemento cualificado.") from None
+        require(hashlib.sha256(code).hexdigest() == reference["sha256"],
+                "Cambió la huella del complemento en el paquete de dependencias.")
+        with NamedTemporaryFile(dir=folder, delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                output.write(code)
+                output.flush()
+                os.fsync(output.fileno())
+                os.replace(temporary, dest)
+            finally:
+                temporary.unlink(missing_ok=True)
+    mysql_client_environment(config)
+
+
+def generated_config(packet, resources):
+    reserve = packet["reserva"]
+    copied = packet["copia"]
+    state = private_path(reserve["raiz_ext4_propuesta"])
+    require(state.name == ".qa-" + copied, "La reserva no corresponde al directorio del intento.")
+    require(resources.get("version") == 1 and resources.get("sha") == packet["sha"],
+            "Los recursos no están cualificados para el SHA del reparto.")
+    holder = state / "owner"
+    fd = os.open(holder, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "r", encoding="utf-8") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode) and stream.read(81).strip() == packet["estabilidad"],
+                "El titular de la copia difiere del reparto.")
+
+    qualification = resources["motor"]
+    native_storage({"checkout": ROOT, "estado": state}, qualification["system"])
+    expected = packet["origenes"]
+    ports = reserve["puertos_propuestos"]
+    namespace = packet["contextos"]["mesero"]["organizacion"].removesuffix("-a")
+    menu = urlsplit(expected["menu"])
+    central = menu.netloc.removeprefix("menu.")
+    orgs = {f"{namespace}-{key}": f"http://{namespace}-{key}.{central}" for key in ("a", "b")}
+    require(menu.scheme == "http" and menu.netloc == "menu." + central and menu.port == ports["FE"]
+            and expected["pos"] == orgs[f"{namespace}-a"] and expected["api"] == f'http://127.0.0.1:{ports["API"]}'
+            and qualification["socket"] == reserve["socket_privado"] and reserve["mysql_privado"] == ports["MySQL"],
+            "Los puertos, orígenes o motor no coinciden con la reserva.")
+    plan = packet["semilla"]
+    require(plan.get("perfil") == ADMISSION_PROFILE and plan.get("modo") in {"frio", "reuso"},
+            "La semilla reservada no corresponde a la admisión de WT-124.")
+    seed = {"mode": plan["modo"], "directory": plan["directorio"]}
+    if seed["mode"] == "reuso":
+        seed["manifest_sha256"] = plan["manifest_sha256"]
+    return {
+        "version": 1, "environment": "development", "mount_id": copied, "owner": packet["estabilidad"],
+        "checkout": str(ROOT), "sha": packet["sha"], "profile": ADMISSION_PROFILE,
+        "profile_version": 1, "namespace": namespace, "state_dir": str(state),
+        "credentials_ref": str(state / "credenciales-montaje.json"), "python": resources["dependencias"]["python"],
+        "origins": {"central": "http://" + central, "platform": "http://platform." + central,
+                    "menu": expected["menu"], "api": expected["api"], "organizations": orgs},
+        "db": {"host": "127.0.0.1", "port": ports["MySQL"], "source": SOURCE_DB,
+               "name": "test_waiter_qa_" + copied.replace("-", "_"), "container_id": None,
+               "volume": "waiter-qa-" + copied, "user": "waiter_qa"},
+        "qualification": qualification,
+        "admission": {"reparto": packet["reparto"], "intento": packet["intento"], "seed": seed,
+                      "operational_deadline_utc": packet["operational_deadline_utc"]},
+    }
+
+
+def prepare_copy(packet, resources, resource_sha):
+    started, monotonic = now(), time.monotonic_ns()
+    previous = resources.get("preparacion_previa")
+    require(isinstance(previous, dict) and previous.get("fuente"),
+            "El paquete cualificado requiere el coste previo y su referencia.")
+    beginning, completed, release = (instant(value) for value in
+                                     (previous.get("inicio_utc"), previous.get("fin_utc"), packet["R"]))
+    require(beginning <= completed <= instant(started), "Las marcas de cualificación del paquete son incoherentes.")
+    before_release = max(0, min(completed, release) - beginning)
+    since_release = completed - beginning - before_release
+    config = generated_config(packet, resources)
+    validate_config(config, unassigned_container=True)
+    state = Path(config["state_dir"])
+    path = state / "montaje-config.json"
+    seal = state / ADMISSION_SEAL
+    proof = {"reparto": packet["reparto"], "intento": packet["intento"], "sha": packet["sha"], "recursos": resource_sha}
+    with lock_state(state, write=True) as fd:
+        previous_proof = private_json(seal, missing_ok=True)
+        if previous_proof is None:
+            require(not path.exists() and not Path(config["credentials_ref"]).exists(),
+                    "La copia ya tiene configuración o accesos sin el recibo de preparación.")
+        else:
+            require(previous_proof == proof, "La preparación pertenece a otro intento o a otros recursos.")
+
+        image = resources["imagen_mysql"]
+        require(matches(image, r"mysql@sha256:[a-f0-9]{64}", 77),
+                "Falta el digest de la imagen MySQL verificada.")
+        docker = docker_command(config)
+        digests = capture([*docker, "image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"],
+                           timeout=remaining(config, 15))
+        require(any(item.rsplit("/", 1)[-1] == image for item in json.loads(digests) or []),
+                "El motor privado no tiene la imagen MySQL cualificada en su etiqueta 8.4.")
+        qualified_interpreter(config, resources["dependencias"])
+        plugin = resources["dependencias"].get("mysql_plugin")
+        if plugin is not None:
+            private_client(config, plugin)
+        validated = validate_config(config, unassigned_container=True)
+        if previous_proof is None:
+            publish(seal, proof, fd)
+        credentials = Path(config["credentials_ref"])
+        if not credentials.exists():
+            publish(credentials, {"db_password": secrets.token_urlsafe(32),
+                                  "accounts": {actor: secrets.token_urlsafe(20) for actor in ACTORS}}, fd)
+        access = private_json(credentials)
+        require(isinstance(access.get("db_password"), str) and access["db_password"] and validate_passwords(access.get("accounts")),
+                "Las credenciales existentes difieren de la receta privada.")
+        existing = private_json(path, missing_ok=True)
+        require(existing is None or existing == config, "La copia ya tiene una configuración diferente.")
+        if existing is None:
+            publish(path, config, fd)
+        evidence = {**proof, "inicio_utc": started, "fin_utc": now(), "duracion_ns": time.monotonic_ns() - monotonic,
+                    "mysql": image, "motor": validated["qualification"]["engine_id"], "paquete_previo": previous,
+                    "paquete_antes_de_R_ns": before_release, "paquete_desde_R_ns": since_release}
+        record = state / PREPARATION_RECEIPT
+        previous_run = private_json(record, missing_ok=True)
+        if previous_run is None:
+            publish(record, evidence, fd)
+        else:
+            require(all(previous_run.get(key) == value for key, value in proof.items()),
+                    "El recibo de preparación pertenece a otro intento.")
+    return path, previous_run if previous_run is not None else evidence
+
+
+def prepare_frontend(config, inputs, digest, fd):
+    started = time.monotonic_ns()
+    path = Path(config["state_dir"]) / NODE_RECEIPT
+    admission = config["admission"]
+    report = {"sha": config["sha"], "montaje": config["mount_id"], "recursos": digest,
+              "reparto": admission["reparto"], "intento": admission["intento"],
+              "inicio_utc": now(), "estado": "verificando"}
+    publish(path, report, fd)
+    try:
+        report.update(qualified_dependencies(config, inputs))
+    except Exception as error:
+        report.update(estado="incompleto", error=type(error).__name__)
+        raise
+    else:
+        report["estado"] = "listo"
+    finally:
+        report.update(fin_utc=now(), duracion_ns=time.monotonic_ns() - started)
+        publish(path, report, fd)
+    return report
+
+
+def start_copy(packet, resources, digest):
+    path, preparation = prepare_copy(packet, resources, digest)
+    config = load_mount_config(path)
+    state = Path(config["state_dir"])
+    with locked(state, write=True) as fd, ThreadPoolExecutor(max_workers=1) as worker:
+        mount = Mount(config, fd, path)
+        scheduled = now()
+        frontend = worker.submit(prepare_frontend, config, resources["dependencias"], digest, fd)
+        try:
+            result = mount.execute("up", True, frontend=frontend)
+        except (Exception, KeyboardInterrupt) as error:
+            frontend.cancel()
+            failed_phase = next((phase for phase in reversed(mount.timings) if phase["phase"] != "total"), None)
+            failure = {"tipo": type(error).__name__,
+                       "fase": failed_phase["phase"] if failed_phase else "preparacion_montaje",
+                       "utc": failed_phase["finished_at"] if failed_phase else now()}
+            stop_problem = None
+            stop = "servicios_en_custodia" if mount.receipt and mount.receipt["state"] == "listo" else "sin_parada"
+            if mount.record_operation and mount.receipt["state"] == "incompleto":
+                try:
+                    mount.execute("down", False)
+                except Exception as stop_error:
+                    stop = "incompleta"
+                    stop_problem = type(stop_error).__name__
+                else:
+                    stop = "detenido"
+            try:
+                frontend.result()
+            except Exception:
+                # La rama npm conserva su diagnóstico en el recibo propio.
+                pass
+            node = private_json(state / NODE_RECEIPT, missing_ok=True)
+            if (node and node.get("error") and instant(scheduled) <= instant(node["inicio_utc"])
+                    and instant(node["fin_utc"]) <= instant(failure["utc"])):
+                failure = {"tipo": node["error"], "fase": "dependencias_node", "utc": node["fin_utc"]}
+            failure["parada"] = stop
+            publish(state / PREPARATION_FAILURE, failure, fd)
+            if mount.record_operation or (mount.receipt and failure["fase"] == "dependencias_node"):
+                mount.receipt["fallo_arranque"] = failure
+                mount.save()
+            if stop_problem:
+                raise ProfileError(f"Falló el arranque ({failure['tipo']}) y la parada ({stop_problem}). "
+                                   "Revisa el recibo privado.") from None
+            raise
+        preparation["dependencias_node"] = frontend.result()
+        return {"preparacion": preparation, "config": str(path), "resultado": result, "fases": mount.timings}
+
+
+def access_handoff(packet, config_path):
+    config = load_mount_config(config_path)
+    state = Path(config["state_dir"])
+    admission = config.get("admission")
+    require(admission and config["owner"] == packet["estabilidad"]
+            and (admission["reparto"], admission["intento"], config["mount_id"], config["sha"])
+            == (packet["reparto"], packet["intento"], packet["copia"], packet["sha"]),
+            "La entrega de accesos requiere la copia exacta del reparto.")
+    with locked(state, write=False) as fd:
+        mount = Mount(config, fd, config_path)
+        technical = mount.precondition()
+        resolved = state / "perfil-config.json"
+        run = capture([config["python"], str(ROOT / "scripts/calidad/restaurar_qa.py"), "--config", str(resolved)],
+                      timeout=remaining(config, 60))
+        visits = private_json(private_path(json.loads(run)["archivo"]))
+        require(visits.get("identity") == technical["entorno"]["identity"] and visits["expires_at"] > time.time(),
+                "Los accesos QR no corresponden al arranque técnico vigente.")
+        credentials = private_json(Path(config["credentials_ref"]))
+        scenario = technical["escenario"]
+        waiter = technical["contextos"]["mesero"]
+        reference = state / "qa-pos-acceso.json"
+        context = {"usuario": scenario["actor"], "password": credentials["accounts"][scenario["actor"]],
+                   "intento": admission["intento"], "expires_at": visits["expires_at"]}
+        with lock_state(state, write=True) as receipt_fd:
+            publish(reference, context, receipt_fd)
+            routes = {}
+            for role, table in scenario["tables"].items():
+                key = visits["entries"][role]
+                qr = config["origins"]["menu"] + "/" + "/".join(
+                    quote(str(x), safe="") for x in (table["organization"], table["site"], "t", key["qr"]))
+                routes[role] = {"qr": qr, "visita": key["visit"], "mesa": table["table_id"]}
+            principal = routes["principal"]
+            principal["entrada"] = principal["qr"] + "/carta"
+            principal["estado"] = principal["qr"] + "/estado/" + quote(scenario["order"], safe="")
+            attestation = state / "qa-recibo-tecnico.json"
+            handoff = state / "qa-navegador.json"
+            publish(attestation, technical, receipt_fd)
+            publish(handoff, {"admision": technical["admision"], "identity": technical["entorno"]["identity"],
+                              "titular": packet["qa"], "expires_at": visits["expires_at"],
+                              "mesero": {"login": config["origins"]["central"] + "/login", "salon": waiter["origen"] + "/salon",
+                                         "actor": scenario["actor"], "referencia_privada": str(reference)},
+                              "comensal": principal, "testigos": {key: val for key, val in routes.items() if key != "principal"},
+                              "recibo_tecnico": str(attestation)}, receipt_fd)
+        return {"paquete_privado": str(handoff), "recibo_tecnico": str(attestation),
+                "sha256_recibo_tecnico": sha_file(attestation), "expires_at": visits["expires_at"]}

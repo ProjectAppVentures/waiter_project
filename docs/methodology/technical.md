@@ -267,3 +267,168 @@ SHA servido y el de importación quedan identificados por separado.
 6. Devuelve únicamente la copia propia con scripts/dev.sh qa down --config
    RUTA. En la retoma autorizada, Estabilidad coteja el paquete y QA
    acredita la primera carga en sus propios contextos antes de DEV LISTO.
+
+## Admisión técnica WT-124
+
+Cada reparto usa un checkout limpio del SHA candidato y una copia nueva con
+ID `wt124-…`, motor Docker privado, tres puertos reservados y directorio de
+estado privado en WSL nativo. Usa el perfil `wt124-admision` con la
+cualificación del motor y una cuenta MySQL limitada al esquema de la copia.
+El campo `owner` identifica al emisor técnico del reparto.
+
+Añade al archivo de configuración `admission` con `reparto`, `intento`,
+`operational_deadline_utc` y `seed`. El límite operativo acuerda cuánto
+tiempo se puede mantener el montaje. Los 300 s se usan para calificar la
+medición y las entregas válidas tardías quedan registradas.
+
+| SEMILLA | CAMPOS DE `seed` | RESULTADO |
+| --- | --- | --- |
+| Frío | `mode: frio` y `directory: <state_dir>/semilla` | Migra el esquema privado y exporta la plantilla anterior a las cuentas. |
+| Reúso | `mode: reuso`, `directory` de la semilla y `manifest_sha256` cotejada del archivo `semilla.json` | Verifica la procedencia, el SHA, la receta y MySQL 8.4. Restaura el volcado en un destino vacío. |
+
+Los dos caminos crean el mesero y las sedes de la copia, turno abierto A1,
+un pedido pendiente de pago y cuatro visitas aisladas. Los datos de acceso se
+crean para cada intento. La semilla se publica con manifiesto al final y se
+conserva como insumo privado. Una incompatibilidad se registra como fallo.
+Para recuperar, Backlog y Estabilidad conservan el reparto original y usan
+un intento con destino propio y modo frío. Ante importación parcial, usa
+`down` para detener sólo la copia y conserva su estado para diagnóstico.
+
+1. Bitácora guarda la orden efectiva y su sello nativo (R). El archivo
+   privado de reparto para el lanzador incluye `reparto`, `intento`,
+   `copia`, `sha`, `R` en UTC, `fuente`, `qa`, `estabilidad`,
+   `pr`, `modalidad` (`frio`, `reuso` o `recuperacion`), `guion`,
+   `criterio`, `datos`, `reserva`, `dependencias`, `primer_acto`
+   y `devolucion`. Coteja los relojes Windows y WSL y registra
+   `reloj_comparable: true` cuando la precisión permite decidir. Usa
+   `origenes` con las URL exactas `pos`, `menu` y `api`.
+   En `contextos.mesero` declara `usuario`, `rol`, `organizacion`
+   y `sede_slug`. En `contextos.comensal` declara `rol`,
+   `organizacion`, `sede_slug` y `mesa_numero`. Los valores esperados
+   se cotejan contra el runtime y los contextos del recibo.
+2. Estabilidad ejecuta `scripts/dev.sh qa up --config RUTA --prepare`.
+   Conserva las fases de MySQL, datos, API, Next.js e identidad. Ejecuta
+   `scripts/dev.sh qa precondition --config RUTA` y guarda su campo
+   `receipt` en un JSON privado para la entrega. Ese recibo acredita I, F,
+   los orígenes, identidad servida, organización, sede, permiso, turno,
+   visita, UID y mesa de ambos contextos. Usa la referencia de sesión de
+   `sesion_qa.py` con caso `WT-124`, intento del reparto y vista `/salon`.
+   `restaurar_qa.py --config PERFIL-CONFIG-RESUELTO` prepara referencias
+   privadas del QR y testigos cuando se requieren.
+3. QA abre Salón y el QR en su navegador titular. Desde Salón lee
+   `GET /experience/api/pos/v1/orders/<pos_id>` con `X-Waiter-Org` del
+   actor y coteja `uuid` y `table_id`. En Carta coteja el mismo UID, mesa, visita y
+   `pendiente_pago`. Verifica los testigos `otra_mesa`, `otra_sede`
+   y `otra_organizacion` con respuestas 404 del pedido principal en sus
+   respectivas visitas. Las lecturas técnicas de esos testigos pueden usar
+   accesos privados preparados. La apertura pública en una mesa de control
+   vacía puede disparar una llamada y debe evitarse. Coteja los efectos MySQL
+   y salidas después de cargar. El JSON de QA tiene `admision` (identidad del
+   intento), `titular`, `navegador` (`integrado` o `chrome-qa`),
+   `fuente` de la evidencia, `identity` de FE/API, `contextos` y sus
+   entradas `mesero` y `comensal` con `contexto` observado y
+   `carga_utc`, `testigos` y `efectos`. El comprobante de Chromium CI
+   acredita la regresión técnica y se identifica como `chromium-ci`.
+4. Estabilidad completa el cotejo y registra la emisión válida con
+   `scripts/dev.sh qa admision certificar --config RUTA --reparto REPARTO --registro REGISTRO --tecnico TECNICO --navegador NAVEGADOR`.
+   Usa archivos privados 0600 y un directorio de registro propio 0700.
+   El comando verifica procesos, datos e identidad servida FE/API en el
+   arranque activo, coteja ambos recibos y conserva sus huellas. Al completar
+   los controles toma L inmediatamente antes de registrar la entrega y
+   calcula L − R con esa marca. Repetir una certificación idéntica en el mismo
+   arranque activo conserva L. Una
+   devolución o cambio de arranque impide repetir la certificación
+   vigente y conserva L en el historial. Una identidad, carga, marca o permiso
+   discrepante deja la admisión pendiente.
+5. El responsable de cada hito añade los registros con
+   `scripts/dev.sh qa admision anotar --reparto REPARTO --registro REGISTRO --evento EVENTO --utc UTC --fuente REF`.
+   Registra D, preparación previa, I desde la primera acción real, fallos,
+   reintentos, primer acto técnico tras L, parada y devolución. Para
+   reintentar indica `reintento_de` con el ID fallido y conserva
+   `reparto`, R, I original y su fuente. `duracion_ns` y
+   `duraciones_ns` expresan tiempos reales sin sumar solapes. La primera
+   acción funcional (A) permanece fuera del ensayo técnico. Al devolver,
+   usa `scripts/dev.sh qa down --config RUTA`. El recibo de parada
+   acredita los PID y sockets registrados y la liberación final de los
+   puertos propios. Conserva la custodia de la copia.
+
+Las pruebas de `montaje-qa` conservan `wt-124.xml` y el recibo técnico de
+frío, reuso y recuperación en `wt-124-admision.json`.
+
+### Arranque desde el reparto y acceso titular
+
+Estabilidad cualifica una vez por versión el motor privado, la imagen
+`mysql:8.4` por digest, Node y las dependencias de frontend por sus locks.
+Para Python reúne el intérprete por huella y ABI, el lock de requisitos, la
+biblioteca cliente y, cuando se usa MariaDB Connector/C extraído, el
+complemento de autenticación por huella. Comprueba importaciones y registra
+el inicio, fin y fuente de la preparación. El recibo cuantifica lo invertido
+antes de R y el tramo de preparación que transcurra a partir de R. Si la
+primera acción del intento antecede al comando de arranque, registra su
+I real con `admision anotar`.
+
+En el espacio privado del motor, guarda el recibo `RECURSOS` en un archivo
+0600. Sus campos son:
+
+| CAMPO | DATOS |
+| --- | --- |
+| `version`, `sha` | Versión de recibo 1 y SHA completo del reparto. |
+| `motor`, `imagen_mysql` | Sistema, socket e ID del motor. Digest `mysql@sha256:…` de la imagen ya cargada. |
+| `dependencias` | `python`, `python_sha256`, `abi_python`, `lock_python`, `node`, `lock_node`, `node_modules` y `lock_instalado` del paquete npm. Las huellas de Python y Node corresponden a `requirements.txt` y `package-lock.json`. `lock_instalado` corresponde a `node_modules/.package-lock.json`. Si aplica, incluir `mysql_plugin` con `ruta` y `sha256`. |
+| `preparacion_previa` | `inicio_utc`, `fin_utc` y `fuente` del paquete cualificado. |
+
+El reparto aporta la raíz ext4 propuesta, el propietario, socket y puertos
+reservados, orígenes, plazo y semilla. `recursos.ruta` indica la ruta absoluta
+en WSL y `recursos.sha256` y `recursos.sha` fijan su huella y el candidato.
+Estabilidad reserva el directorio privado con `owner` y ubica el checkout
+limpio en ext4. Al iniciar la copia,
+ejecuta un solo comando para registrar I, validar los recursos, publicar
+configuración y accesos propios y correr el arranque normal:
+
+```sh
+scripts/dev.sh qa admision preparar-copia --reparto REPARTO --registro REGISTRO
+```
+
+El comando coteja los datos del reparto y la imagen del motor efectivo.
+Compara el inventario npm cualificado y cada paquete en disco con el
+`package-lock.json` del checkout. Valida también los paquetes anidados, los
+alias y el ejecutable de Next. Las dependencias opcionales pueden faltar.
+Si están presentes, deben corresponder a la plataforma del montaje.
+Registra cantidad, opcionales ausentes y duración de la comprobación local
+o de las comprobaciones de origen y copia. Registra también el tiempo de
+materialización. Verifica y coloca el complemento del cliente en la copia.
+Después de cualificar los recursos, ejecuta una materialización npm privada
+en paralelo con el arranque y los datos de
+MySQL. API y frontend arrancan al completar ambos tramos. El recibo
+`dependencias-node.json` conserva las marcas de esa rama y el del montaje la
+espera residual. El expediente de fallo conserva fase, tiempo y resultado
+de parada. Una copia preparada con reparto necesita el sello y sus
+recibos concordantes para acreditar la precondición. Si falla un nuevo
+cotejo npm, la instalación debe volver a acreditarse. El historial
+conserva la L emitida y los servicios quedan bajo custodia. El
+perfil de datos conserva la ruta del complemento
+al fijar su entorno. La conexión de
+Django acredita MySQL, esquema y permisos antes de F. Se guardan los
+tiempos del preparado y de las fases del lanzador. En frío se crean
+volumen, esquema, semilla, actores, turno, QR y pedido de la copia. El
+archivo privado `migraciones-qa.log` conserva el avance, la duración de
+cada migración y los mensajes directos de sus señales. El lanzador recibe
+un solo recibo JSON. La preparación del perfil de WT-124 usa el plazo operativo
+del reparto. El objetivo de 300 s se clasifica con el R y la L efectivos.
+En reutilización se restaura la semilla cualificada a su propio destino.
+
+Para preparar el acceso del navegador titular desde la copia viva:
+
+```sh
+scripts/dev.sh qa admision entregar-accesos --reparto REPARTO --config CONFIG
+```
+
+Estabilidad comparte sólo por referencia privada `qa-navegador.json`. QA
+usa el login del Salón con la referencia de acceso del mesero de su copia.
+En otra pestaña abre primero `comensal.entrada` en Carta. La aplicación abre
+la visita del QR por su flujo normal y la mesa principal ya tiene un
+pedido. A continuación carga `comensal.estado` en la misma pestaña y coteja
+el UID con POS. Los QR de testigo se contrastan por lectura con sus visitas
+preparadas. Estabilidad recibe `qa-recibo-tecnico.json` con su huella y el
+recibo del propio QA antes de certificar L. Ambos comandos conservan el
+reparto efectivo y sus hitos.

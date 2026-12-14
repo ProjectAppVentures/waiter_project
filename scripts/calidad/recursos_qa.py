@@ -14,10 +14,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from seed_perfil_qa import ProfileError, capture, require
+from seed_perfil_qa import ProfileError, capture, remaining, require
 
 PROC = Path("/proc")
 IDENTITY_PATH = "/__waiter_qa/identity"
+STOP_TIMEOUT = 15
 
 
 def now():
@@ -60,7 +61,8 @@ def port_occupied(port):
     # Un puerto publicado por Docker puede estar redirigido por NAT sin un socket en /proc/net/tcp.
     with socket.socket() as probe:
         probe.settimeout(0.3)
-        return probe.connect_ex(("127.0.0.1", port)) == 0
+        connected = probe.connect_ex(("127.0.0.1", port)) == 0
+        return connected and probe.getsockname() != probe.getpeername()
 
 
 def owned_members(service):
@@ -142,8 +144,8 @@ def launch(config, component, port, command, cwd, log, env):
             "runtime": runtime, "leader": leader}
 
 
-def http_json(port, path, *, origin=None, headers=None):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+def http_json(port, path, *, origin=None, headers=None, timeout=10):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     request_headers = {} if origin is None else {"Host": urlsplit(origin).netloc}
     try:
         connection.request("GET", path, headers={**request_headers, **(headers or {}), "Cache-Control": "no-cache"})
@@ -168,41 +170,41 @@ def assert_identity(payload, cache_control, service):
             f"La respuesta de {component} acredita otro SHA, arranque o montaje.")
 
 
-def verify_http(service, origins):
+def verify_http(service, origins, config=None):
     port = service["port"]
     if service["runtime"]["component"] == "api":
-        payload, cache = http_json(port, "/api/health/")
+        payload, cache = http_json(port, "/api/health/", timeout=remaining(config or {}, 10))
         assert_identity(payload.get("qa"), cache, service)
         return
     public = [origins[key] for key in ("central", "platform", "menu")] + list(origins["organizations"].values())
     for origin in public:
-        payload, cache = http_json(port, IDENTITY_PATH, origin=origin)
+        payload, cache = http_json(port, IDENTITY_PATH, origin=origin, timeout=remaining(config or {}, 10))
         assert_identity(payload, cache, service)
 
 
-def await_service(service, origins):
-    deadline = time.monotonic() + 120
+def await_service(service, origins, config=None):
+    deadline = time.monotonic() + remaining(config or {}, 120)
     while time.monotonic() < deadline:
         require(owned_members(service), f"Terminó {service['runtime']['component']}. Revisa su log privado.")
         listener = service_listener(service)
         if listener:
             try:
-                verify_http(service, origins)
+                verify_http(service, origins, config)
             except OSError:
                 pass
             else:
                 require(listener == service_listener(service), "El listener cambió durante la comprobación HTTP.")
                 service["listener"], service["socket_inode"] = listener
                 return
-        time.sleep(0.5)
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     raise ProfileError(f"Se agotó la espera de disponibilidad de {service['runtime']['component']}.")
 
 
-def verify_service(service, origins):
+def verify_service(service, origins, config=None):
     check_anchors(service)
     require(service_listener(service) == (service.get("listener"), service.get("socket_inode")),
             f"El PID, el instante de arranque o el socket de {service['runtime']['component']} cambió.")
-    verify_http(service, origins)
+    verify_http(service, origins, config)
     require(service_listener(service) == (service["listener"], service["socket_inode"]),
             "El listener cambió durante la comprobación HTTP.")
 
@@ -235,8 +237,16 @@ def stop_service(service):
     def still_running():
         return any(process(member["pid"]) == member for member in members) or owned_members(service)
 
-    deadline = time.monotonic() + 15
-    while still_running() and time.monotonic() < deadline:
-        time.sleep(0.25)
-    require(not still_running() and not port_occupied(service["port"]),
-            f"{component} sigue activo o su puerto tiene un listener ajeno.")
+    port = service["port"]
+    deadline = time.monotonic() + STOP_TIMEOUT
+    while True:
+        running = still_running()
+        if not running and not port_occupied(port):
+            registered = service.get("listener") or service["leader"] or {}
+            return {"puerto": port, "pid_registrado": registered.get("pid"),
+                    "socket_inode": service.get("socket_inode"), "estado": "libre"}
+        left = deadline - time.monotonic()
+        if left <= 0:
+            require(not running, f"El proceso acreditado de {component} sigue activo tras SIGTERM.")
+            raise ProfileError(f"El puerto {port} de {component} conserva un listener ajeno al montaje.")
+        time.sleep(min(0.25, left))
