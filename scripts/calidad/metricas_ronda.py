@@ -10,7 +10,7 @@ from servicio_ronda import require_test_database
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.db import connection, transaction
-from accounts.models import Account
+from accounts.models import Account, Session
 from sales.models import CashShift, Order
 from tenancy.models import Organization, PlatformUser, Restaurant
 
@@ -51,7 +51,7 @@ def seed():
         recovery_hashes=[make_password(backup)],
     )
     return {
-        "org": org_a.slug, "name": org_a.name, "other": org_b.slug,
+        "org": org_a.slug, "name": org_a.name, "other": org_b.slug, "otherName": org_b.name,
         "sites": [{"id": venue.pk, "name": venue.name} for venue in (a1, a2, b1)],
         "admin": {"id": admin.pk, "login": admin.username, "password": password, "backup": backup},
     }
@@ -68,7 +68,8 @@ def read_mysql(slug, other):
                 "id": venue.pk, "name": venue.name, "sales": float(net), "orders": len(amounts),
                 "ticket": float((net / len(amounts)).quantize(Decimal("0.01"))) if amounts else 0,
             })
-    return periods
+    sessions = Session.objects.filter(account__organization__slug__in=(slug, other)).count()
+    return {"periods": periods, "pos_sessions": sessions}
 
 
 if __name__ == "__main__":

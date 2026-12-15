@@ -385,9 +385,12 @@ type MetricsFixture = {
   org: string
   name: string
   other: string
+  otherName: string
   sites: Pick<RestaurantMetrics, 'id' | 'name'>[]
   admin: ShiftActor & { backup: string }
 }
+
+type MetricsInventory = { periods: Record<'last' | 'month', RestaurantMetrics[]>; pos_sessions: number }
 
 const metricsFixturePath = resolve(__dirname, '../../../scripts/calidad/metricas_ronda.py')
 
@@ -399,8 +402,11 @@ function metricsFixture<T>(...args: string[]): T {
 test('WT-131 · concilia sede y periodo con Plataforma y MySQL', {
   tag: ['@flow:platform-metrics-location-period', '@outcome:success', '@outcome:display'],
 }, async ({ page, browser, baseURL }, testInfo) => {
+  test.setTimeout(100_000)
   const fixture = metricsFixture<MetricsFixture>('seed')
-  const mysql = metricsFixture<Record<'last' | 'month', RestaurantMetrics[]>>('receipt', fixture.org, fixture.other)
+  const before = metricsFixture<MetricsInventory>('receipt', fixture.org, fixture.other)
+  const mysql = before.periods
+  expect(before.pos_sessions).toBe(0)
   const [centro, norte, externa] = fixture.sites
   expect(mysql).toEqual({
     last: [
@@ -418,7 +424,6 @@ test('WT-131 · concilia sede y periodo con Plataforma y MySQL', {
   const detail = platform + '/organizations/' + fixture.org + '/metrics'
   const href = '/platform/clientes/' + fixture.org + '?period=last&from=2026-11-01&to=2026-11-30'
   const posMe = '/experience/api/pos/v1/auth/me'
-  const posHeaders = { 'X-Waiter-Org': fixture.org }
   const formatter = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2, useGrouping: true })
   const receipts = []
   const isolated = { baseURL, viewport: { width: 1440, height: 900 }, storageState: { cookies: [], origins: [] } }
@@ -484,8 +489,12 @@ test('WT-131 · concilia sede y periodo con Plataforma y MySQL', {
       await site.selectOption('')
       await assertVisibleMetrics({ sales: 90000, orders: 3, ticket: 30000 })
 
-      const posStatus = (await actorPage.request.get(posMe, { headers: posHeaders })).status()
-      expect(posStatus).toBe(401)
+      const posStatus = await Promise.all([fixture.org, fixture.other].map(async (organization) => {
+        const origin = new URL(actorPage.url())
+        origin.hostname = organization + '.localhost'
+        return (await actorPage.request.get(new URL(posMe, origin).href, { headers: { 'X-Waiter-Org': organization } })).status()
+      }))
+      expect(posStatus).toEqual([401, 401])
       expect((await actorPage.context().cookies()).map(({ name }) => name)).toContain('waiter_platform_sid')
       expect((await actorPage.context().cookies()).map(({ name }) => name)).not.toContain('waiter_sid')
       receipts.push({ role, actor: user.id, posStatus, november: novemberApi.by_restaurant, december: decemberApi.by_restaurant })
@@ -493,14 +502,30 @@ test('WT-131 · concilia sede y periodo con Plataforma y MySQL', {
     }
     expect(receipts[0].actor).not.toBe(receipts[1].actor)
 
+    await page.getByRole('link', { name: 'Métricas', exact: true }).click()
+    const search = page.getByPlaceholder('Buscar cliente', { exact: true })
+    const otherClient = page.getByRole('link', { name: fixture.otherName, exact: true })
+    await search.fill('Cliente inexistente WT131')
+    await expect(otherClient).toHaveCount(0)
+    await search.fill(fixture.otherName)
+    await otherClient.click()
+    const otherPanel = page.getByRole('region', { name: 'Métricas del cliente', exact: true })
+    await expect(otherPanel.getByLabel('Sede').locator('option')).toHaveText(['Todas las sedes', externa.name])
+    await expect(otherPanel.locator('dd')).toHaveText(['$ 50.000', '1', '$ 50.000'])
+    await page.goto('/platform/clientes/' + fixture.other + '?period=last&from=2026-02-30&to=2026-02-30')
+    await expect(otherPanel.getByLabel('Periodo')).toHaveValue('month')
+    await expect(otherPanel.locator('dd')).toHaveText(['$ 50.000', '1', '$ 50.000'])
+
     const posPage = await posContext.newPage()
     await signInAsQaOperator(posPage)
     const posMeStatus = (await posPage.request.get(posMe, { headers: { 'X-Waiter-Org': 'qa-x0' } })).status()
     const posToPlatformStatus = (await posPage.request.get(detail + '?from=2026-11-01&to=2026-11-30')).status()
     expect(posMeStatus).toBe(200)
     expect(posToPlatformStatus).toBe(401)
+    const after = metricsFixture<MetricsInventory>('receipt', fixture.org, fixture.other)
+    expect(after).toEqual(before)
     await testInfo.attach('WT-131 · interfaz, API y MySQL', {
-      body: JSON.stringify({ org: fixture.org, other: fixture.other, mysql, receipts, posMeStatus, posToPlatformStatus }),
+      body: JSON.stringify({ org: fixture.org, other: fixture.other, before, after, receipts, posMeStatus, posToPlatformStatus }),
       contentType: 'application/json',
     })
   } finally {

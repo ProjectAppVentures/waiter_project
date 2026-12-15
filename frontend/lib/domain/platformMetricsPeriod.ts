@@ -25,7 +25,7 @@ export function metricsRange(period: MetricsPeriod, today = new Date()): Metrics
 }
 
 function validDate(value: string | null): value is string {
-  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false
   const date = new Date(value + 'T00:00:00Z')
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
@@ -34,5 +34,6 @@ export function readMetricsRange(params: Pick<URLSearchParams, 'get'>): MetricsR
   const period = params.get('period')
   const from = params.get('from')
   const to = params.get('to')
-  return isMetricsPeriod(period) && validDate(from) && validDate(to) && from <= to ? { period, from, to } : null
+  return isMetricsPeriod(period) && validDate(from) && validDate(to) && from <= to && to < '9999-12-31'
+    ? { period, from, to } : null
 }
