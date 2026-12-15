@@ -106,8 +106,12 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Dependencias del API
         run: |
-          sudo apt-get update
-          sudo apt-get install -y default-libmysqlclient-dev pkg-config
+          ubuntu_sources=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+          )
+          sudo apt-get "${ubuntu_sources[@]}" update
+          sudo apt-get "${ubuntu_sources[@]}" install -y default-libmysqlclient-dev pkg-config
           python -m pip install -r experience/requirements.txt
       - name: Dependencias de la app única
         working-directory: frontend
@@ -118,7 +122,24 @@ jobs:
         run: python -m pytest -q -p no:django scripts/calidad/tests/test_lanzador_qa.py
       - name: Chromium para la fixture de sesión
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        run: |
+          apt_scope=$(mktemp)
+          apt_step=/etc/apt/apt.conf.d/99-waiter-montaje-qa
+          cleanup() {
+            rm -f -- "$apt_scope"
+            if [[ "${apt_step_installed:-0}" == 1 ]]; then
+              sudo rm -f -- "$apt_step"
+            fi
+          }
+          trap cleanup EXIT
+          cat > "$apt_scope" <<'APT'
+          Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          APT
+          sudo test ! -e "$apt_step"
+          sudo install -m 0644 "$apt_scope" "$apt_step"
+          apt_step_installed=1
+          npx playwright install --with-deps chromium
       - name: Tipos del runner de sesión
         working-directory: frontend
         run: npx tsc --ignoreConfig --noEmit --target es2022 --module node16 --strict --skipLibCheck --types node e2e/qa-dev/*.ts
