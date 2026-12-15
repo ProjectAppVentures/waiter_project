@@ -1,4 +1,4 @@
-import { fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 
 import { messages } from '@/lib/i18n/messages'
@@ -8,11 +8,13 @@ import { OrganizationSheet } from '@/components/platform/OrganizationSheet'
 import { OrganizationsView } from '@/components/platform/OrganizationsView'
 import { PlatformTeamView } from '@/components/platform/PlatformTeamView'
 import { CoreError } from '@/lib/services/core/http'
-import { createOrganization, getOrganization, invitePlatformUser, listOrganizations, listPlatformTeam, organizationModules, resendOwnerInvite, suspendOrganization, type Organization, type OrganizationDetail } from '@/lib/services/core/platform'
+import { changeOrganizationModules, createOrganization, getOrganization, invitePlatformUser, listOrganizations, listPlatformTeam, organizationModules, resendOwnerInvite, suspendOrganization, type Organization, type OrganizationDetail, type OrganizationModules } from '@/lib/services/core/platform'
 import { usePlatformStore } from '@/lib/stores/platformStore'
 
 // El modal del kit traduce su botón de cerrar: hace falta el proveedor de textos.
-const render = (ui: React.ReactElement) => rtlRender(<NextIntlClientProvider locale="es" messages={messages}>{ui}</NextIntlClientProvider>)
+const render = (ui: React.ReactElement) => rtlRender(ui, {
+  wrapper: ({ children }) => <NextIntlClientProvider locale="es" messages={messages}>{children}</NextIntlClientProvider>,
+})
 const push = jest.fn(), replace = jest.fn()
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push, replace }), usePathname: () => '/platform' }))
 jest.mock('@/lib/services/core/platform', () => ({
@@ -167,6 +169,105 @@ it.each([
   fireEvent.click(panel.getByRole('button', { name: accion }))
   await waitFor(() => expect(resendOwnerInvite).toHaveBeenCalledWith(cliente.slug))
   expect(await screen.findByText('Correo enviado a duena@example.test.')).toBeVisible()
+})
+
+const inventoryModule = { key: 'inventario', active: true, source: 'plan', starts: null, ends: null, limits: null, price: null, notes: '' } as const
+const inventoryModules: OrganizationModules = {
+  plan: 'completo',
+  plans: [{ key: 'completo', name: 'Completo' }],
+  catalog: [{ key: 'inventario', name: 'Inventario', depends: [], units: [], required: false, available: true }],
+  organization: [inventoryModule],
+  restaurants: [{ id: 7, name: 'Poblado', modules: [inventoryModule] }],
+}
+
+const disabledInventory: OrganizationModules = {
+  ...inventoryModules,
+  restaurants: [{ id: 7, name: 'Poblado', modules: [{ ...inventoryModule, active: false, source: 'restaurant' }] }],
+}
+
+it('WT-126 actualiza Historial en la misma ficha tras guardar Módulos', async () => {
+  const customer = org()
+  const detail: OrganizationDetail = { organization: customer, owner: customer.owner ?? null, restaurants: [], audit: [] }
+  const audit = [
+    { id: '4', action: 'module_change', detail: { key: 'inventario', restaurant_id: 7, clear: true }, at: '2026-12-14T23:52:00Z', actor: null },
+    { id: '3', action: 'module_change', detail: { key: 'asistente_menu', restaurant_id: null }, at: '2026-12-14T23:51:00Z', actor: null },
+    { id: '2', action: 'module_change', detail: { key: 'inventario', restaurant_id: 7, active: false }, at: '2026-12-14T23:50:00Z', actor: null },
+  ]
+  const refreshed = Promise.withResolvers<OrganizationDetail>()
+  jest.mocked(getOrganization).mockResolvedValueOnce(detail).mockReturnValueOnce(refreshed.promise)
+  jest.mocked(organizationModules).mockResolvedValueOnce(inventoryModules)
+  jest.mocked(changeOrganizationModules).mockResolvedValueOnce(disabledInventory)
+
+  render(<OrganizationSheet slug={customer.slug} />)
+  const toggle = await screen.findByRole('switch', { name: 'Inventario · Poblado' })
+  expect(screen.getByText('Sin movimientos.')).toBeVisible()
+  fireEvent.click(toggle)
+  expect(await screen.findByText('Inventario: apagado en Poblado.')).toBeVisible()
+  expect(changeOrganizationModules).toHaveBeenCalledWith(customer.slug, { key: 'inventario', active: false, restaurant_id: 7 })
+  await waitFor(() => expect(getOrganization).toHaveBeenNthCalledWith(2, customer.slug))
+  const history = within(screen.getByRole('region', { name: 'Historial' }))
+  expect(history.getByRole('status')).toHaveTextContent('Actualizando historial…')
+  await act(async () => { refreshed.resolve({ ...detail, audit }) })
+
+  const dates = audit.map(({ at }) => new Date(at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' }))
+  expect(history.getAllByRole('listitem').map((row) => row.textContent)).toEqual(dates.map((date) => 'module_change' + date))
+  expect(history.queryByText('Sin movimientos.')).toBeNull()
+})
+
+it('WT-126 acota una respuesta tardía de Historial al cliente que se guardó', async () => {
+  const customer = org()
+  const detail: OrganizationDetail = { organization: customer, owner: customer.owner ?? null, restaurants: [], audit: [] }
+  const witness = org({ id: 'o2', slug: 'cliente-b', name: 'Cliente B', owner: null })
+  const pending = Promise.withResolvers<OrganizationDetail>()
+  jest.mocked(getOrganization)
+    .mockResolvedValueOnce(detail)
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ organization: witness, owner: null, restaurants: [], audit: [] })
+  jest.mocked(organizationModules).mockResolvedValueOnce(inventoryModules)
+  jest.mocked(changeOrganizationModules).mockResolvedValueOnce(disabledInventory)
+
+  const { rerender } = render(<OrganizationSheet slug={customer.slug} />)
+  fireEvent.click(await screen.findByRole('switch', { name: 'Inventario · Poblado' }))
+  await waitFor(() => expect(getOrganization).toHaveBeenNthCalledWith(2, customer.slug))
+  rerender(<OrganizationSheet slug={witness.slug} />)
+  expect(await screen.findByRole('heading', { name: witness.name })).toBeVisible()
+  await act(async () => {
+    pending.resolve({
+      ...detail, audit: [{ id: 'a2', action: 'module_change', at: '2026-12-14T23:50:00Z', detail: {}, actor: null }],
+    })
+  })
+
+  expect(screen.getByRole('heading', { name: witness.name })).toBeVisible()
+  expect(screen.getByText('Sin dueño activo')).toBeVisible()
+  const history = within(screen.getByRole('region', { name: 'Historial' }))
+  expect(history.getByText('Sin movimientos.')).toBeVisible()
+  expect(history.queryByText('module_change')).toBeNull()
+})
+
+it('WT-126 conserva Historial si falla el guardado y avisa si falla la lectura posterior', async () => {
+  const customer = org()
+  jest.mocked(getOrganization)
+    .mockResolvedValueOnce({ organization: customer, owner: customer.owner ?? null, restaurants: [], audit: [] })
+    .mockRejectedValueOnce(new Error('No se pudo actualizar el historial.'))
+  jest.mocked(organizationModules).mockResolvedValueOnce(inventoryModules)
+  jest.mocked(changeOrganizationModules)
+    .mockRejectedValueOnce(new CoreError(409, 'module_dependency', 'Hay módulos activos que dependen de Inventario.'))
+    .mockResolvedValueOnce(disabledInventory)
+
+  render(<OrganizationSheet slug={customer.slug} />)
+  const toggle = await screen.findByRole('switch', { name: 'Inventario · Poblado' })
+  const modules = within(screen.getByRole('region', { name: 'Módulos' }))
+  const history = within(screen.getByRole('region', { name: 'Historial' }))
+  fireEvent.click(toggle)
+  expect(await modules.findByRole('alert')).toHaveTextContent('Hay módulos activos que dependen de Inventario.')
+  expect(toggle).toHaveAttribute('aria-checked', 'true')
+  expect(getOrganization).toHaveBeenCalledTimes(1)
+  expect(history.getByText('Sin movimientos.')).toBeVisible()
+
+  fireEvent.click(toggle)
+  expect(await history.findByRole('alert')).toHaveTextContent('No se pudo actualizar el historial.')
+  expect(toggle).toHaveAttribute('aria-checked', 'false')
+  expect(history.queryByText('Sin movimientos.')).toBeNull()
 })
 
 // Falla si el menú ofrece restablecer una cuenta ausente o pierde el acceso a la ficha desde la lista.

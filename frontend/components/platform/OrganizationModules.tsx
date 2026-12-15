@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 
 import { Modal } from '@/components/kit/Modal'
 import { StatusPill } from '@/components/kit/StatusPill'
@@ -25,7 +25,7 @@ const message = (e: unknown) => {
 // Plan W4: los módulos de un cliente. La plantilla del plan manda; encima, excepciones de la organización y de cada
 // local (la del local gana). Solo los administradores de la plataforma cambian algo; los errores de dependencias se
 // muestran tal como llegan del servidor.
-export function OrganizationModulesPanel({ slug, canEdit }: { slug: string; canEdit: boolean }) {
+export function OrganizationModulesPanel({ slug, canEdit, onSaved }: { slug: string; canEdit: boolean; onSaved?: () => void }) {
   const [data, setData] = useState<Modules | null>(null)
   const [error, setError] = useState(''), [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -37,7 +37,15 @@ export function OrganizationModulesPanel({ slug, canEdit }: { slug: string; canE
   }, [slug])
   async function apply(change: ModuleChange, done: string) {
     setBusy(true); setError(''); setNotice('')
-    try { setData(await changeOrganizationModules(slug, change)); setNotice(done) } catch (e) { setError(message(e)) } finally { setBusy(false) }
+    try {
+      setData(await changeOrganizationModules(slug, change))
+      setNotice(done)
+      onSaved?.()
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy(false)
+    }
   }
   if (!data) return <section aria-label="Módulos" className="rounded-lg border border-border p-5">{error ? <p role="alert" className="text-danger">{error}</p> : <p role="status" className="text-soft">Leyendo los módulos…</p>}</section>
   const stateOf = (list: ModuleState[], key: string) => list.find((m) => m.key === key)
@@ -82,7 +90,7 @@ export function OrganizationModulesPanel({ slug, canEdit }: { slug: string; canE
                 {m.depends.length > 0 && <p className="text-[12px] text-dim">Requiere: {m.depends.map((d) => data.catalog.find((c) => c.key === d)?.name ?? d).join(', ')}</p>}
                 {(m.depends_any?.length ?? 0) > 0 && <p className="text-[12px] text-dim">Requiere uno de: {m.depends_any!.map((d) => data.catalog.find((c) => c.key === d)?.name ?? d).join(' o ')}</p>}</td>
               {cell(m, stateOf(data.organization, m.key), null, 'la organización')}
-              {data.restaurants.map((r) => <td key={r.id} className="p-0">{cell(m, stateOf(r.modules, m.key), r.id, r.name)}</td>)}
+              {data.restaurants.map((r) => <Fragment key={r.id}>{cell(m, stateOf(r.modules, m.key), r.id, r.name)}</Fragment>)}
             </tr>
           ))}</tbody>
         </table>

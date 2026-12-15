@@ -10,6 +10,7 @@ import { FilterPanel } from '@/components/pantry/FilterPanel'
 import { IngredientRow } from '@/components/pantry/IngredientRow'
 import type { Dish, Ingredient, RecipeLine } from '@/lib/domain/pantry'
 import { messages } from '@/lib/i18n/messages'
+import { toIngredient } from '@/lib/services/core/catalogBridge'
 import { createDish, createIngredient } from '@/lib/services/pantry'
 
 jest.mock('@/lib/services/pantry', () => ({ createDish: jest.fn(async () => 99), createIngredient: jest.fn(async () => 60), updateIngredient: jest.fn(), imageUrl: (id: number) => `/experience/api/pos/v1/photos/${id}?org=null&size=dish&v=` }))
@@ -60,6 +61,32 @@ it('ingredient row shows stock, supplier, status and the more menu actions', asy
   expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Editar ingrediente', 'Solicitar ingrediente', 'Eliminar ingrediente'])
   await userEvent.click(screen.getByRole('menuitem', { name: 'Solicitar ingrediente' }))
   expect(onRequest).toHaveBeenCalled()
+})
+
+it('WT-126 muestra Otros para una categoría vacía y conserva el stock de cada sede', () => {
+  const onError = jest.fn()
+  const view = (qty: number, category: string) => {
+    const payload = JSON.stringify({
+      id: 37, name: 'Harina de trigo', pantry_category: category, unit: { id: 16, name: 'kg' },
+      qty, min: 5, max: 25, level: 'medium', status: 'normal', supplier: null, has_image: false, cost: 0,
+    })
+    const ingredient = toIngredient(JSON.parse(payload))
+    return (
+      <NextIntlClientProvider locale="es" messages={messages} onError={onError}>
+        <ul><IngredientRow ingredient={ingredient} onEdit={() => undefined} onRequest={() => undefined} onDelete={() => undefined} /></ul>
+      </NextIntlClientProvider>
+    )
+  }
+
+  const { rerender } = render(view(10, ''))
+  expect(screen.getByRole('listitem')).toHaveTextContent('Otros')
+  expect(screen.getByText('Stock: 10 kg')).toBeVisible()
+  rerender(view(20, ''))
+  expect(screen.getByRole('listitem')).toHaveTextContent('Otros')
+  expect(screen.getByText('Stock: 20 kg')).toBeVisible()
+  rerender(view(20, 'dry'))
+  expect(screen.getByRole('listitem')).toHaveTextContent('Secos y granos')
+  expect(onError).not.toHaveBeenCalled()
 })
 
 // Falla si el panel de filtros no pinta los chips con conteo o si "Restablecer filtros" no avisa.

@@ -16,6 +16,7 @@ const TONE: Record<IngredientStatus, PillTone> = { request: 'danger', normal: 'p
 // no cambiar el inventario, y quien ve que algo se acaba suele ser el de la sala.
 export function IngredientRow({ ingredient, onEdit, onRequest, onDelete, onControl, mayEdit = true }: { ingredient: Ingredient; onEdit: () => void; onRequest: () => void; onDelete: () => void; mayEdit?: boolean; onControl?:()=>void }) {
   const t = useTranslations('pantry')
+  const category = ingredient.category || null
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -31,7 +32,7 @@ export function IngredientRow({ ingredient, onEdit, onRequest, onDelete, onContr
       <div className="flex-1 min-w-0 flex flex-col gap-0.5">
         <p className="text-[15px] font-semibold text-ink truncate">{ingredient.name}</p>
         <p className="text-[13px] text-soft flex items-center gap-1.5 truncate">
-          <span>{categoryEmoji(ingredient.category)} {t(`categories.${ingredient.category ?? 'other'}`)}</span><span aria-hidden>•</span>
+          <span>{categoryEmoji(category)} {t(`categories.${category ?? 'other'}`)}</span><span aria-hidden>•</span>
           <span>{t('ingredients.stock')} {formatStock(ingredient.qty, ingredient.uomName)}</span>
           <LevelBadge level={ingredient.level} />
         </p>

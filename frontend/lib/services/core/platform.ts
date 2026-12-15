@@ -54,7 +54,7 @@ const withServerPricing = <T extends { pricing?: ClientPricing }>(body: T): T =>
 
 export const listOrganizations = () => platform<{ organizations: Organization[] }>('organizations').then((r) => r.organizations)
 export const createOrganization = (input: OrganizationInput) => platform<{ organization: Organization }>('organizations', { method: 'POST', body: withServerPricing(input) }).then((r) => r.organization)
-export const getOrganization = (slug: string) => platform<OrganizationDetail>(`organizations/${slug}`)
+export const getOrganization = (slug: string) => platform<OrganizationDetail>(`organizations/${slug}`, { offlineFallback: false })
 export const updateOrganization = (slug: string, patch: Partial<Omit<OrganizationInput, 'slug' | 'owner'>>) =>
   platform<{ organization: Organization }>(`organizations/${slug}`, { method: 'PATCH', body: withServerPricing(patch) }).then((r) => r.organization)
 export const suspendOrganization = (slug: string, reason: string) => platform<{ organization: Organization }>(`organizations/${slug}/suspend`, { method: 'POST', body: { reason } }).then((r) => r.organization)
