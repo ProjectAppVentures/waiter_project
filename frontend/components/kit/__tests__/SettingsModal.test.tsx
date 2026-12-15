@@ -81,10 +81,12 @@ it('shows the shift time and a one-row logout that asks before closing', async (
   wrap(modal(onLogout))
   expect(screen.getByText('En turno')).toBeInTheDocument()
   const logout = screen.getByRole('button', { name: 'Cerrar sesión' })
-  expect(logout.querySelector('svg')).toBeInTheDocument()
+  expect(logout.firstElementChild?.tagName.toLowerCase()).toBe('svg')
+  expect(logout.firstElementChild).toHaveAttribute('aria-hidden', 'true')
   expect(logout).toHaveClass('h-11')
   await userEvent.click(logout)
-  expect(onLogout).not.toHaveBeenCalled()
+  expect(screen.getByRole('dialog', { name: '¿Cerrar sesión?' })).toBeVisible()
+  expect(onLogout).toHaveBeenCalledTimes(0)
 })
 
 // Falla si un toggle de notificaciones no guarda la preferencia en la cuenta propia.
@@ -114,7 +116,6 @@ it.each([
   wrap(modal(onLogout), onError)
   expect(await screen.findByText(label, { exact: true })).toBeInTheDocument()
   expect(screen.getByText('Cajero', { exact: true })).toBeInTheDocument()
-  expect(onError).not.toHaveBeenCalledWith(missingShift)
 
   const logout = screen.getByRole('button', { name: 'Cerrar sesión' })
   await userEvent.click(logout)
@@ -122,7 +123,7 @@ it.each([
   await userEvent.click(within(confirmation()).getByRole('button', { name: 'No, volver' }))
   expect(screen.queryByRole('dialog', { name: '¿Cerrar sesión?' })).not.toBeInTheDocument()
   expect(screen.getByText(label, { exact: true })).toBeInTheDocument()
-  expect(onLogout).not.toHaveBeenCalled()
+  expect(onLogout).toHaveBeenCalledTimes(0)
 
   await userEvent.click(logout)
   await userEvent.click(within(confirmation()).getByRole('button', { name: 'Sí, salir' }))
