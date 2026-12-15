@@ -346,8 +346,10 @@ test('WT-130 · Caja conserva el estado de cocina y habilita sólo el cobro apli
   const seed = resolve(__dirname, '../../../scripts/calidad/servicio_ronda.py')
   const python = process.env.PYTHON ?? 'python'
   const data = JSON.parse(execFileSync(python, [seed, 'seed-wt130'], { encoding: 'utf8' })) as Wt130Fixture
-  const cashierContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
-  const readerContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
+  const isolated = { viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' as const,
+    storageState: { cookies: [], origins: [] } }
+  const cashierContext = await browser.newContext(isolated)
+  const readerContext = await browser.newContext(isolated)
 
   try {
     const cashier = await cashierContext.newPage()
