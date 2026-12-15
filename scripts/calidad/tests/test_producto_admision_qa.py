@@ -1,0 +1,149 @@
+"""Admisión de producto con MySQL privado y primera carga real en Chromium CI."""
+
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from test_contrato_admision_qa import copy_prefix, product_packet
+from test_lanzador_qa import Fixture, ROOT, docker, write_private
+from test_retoma_qa import receipt_from_chromium
+from test_semilla_admision_qa import cli
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def product_copy(tmp_path, case, slot, *, prior=None):
+    name = copy_prefix(case) + "-" + secrets.token_hex(4)
+    state = tmp_path / (".qa-" + name)
+    state.mkdir(mode=0o700)
+    mount = Fixture(state, slot=slot)
+    mount.mount = name
+    mount.volume = "waiter-qa-" + name
+    port, api, mysql = mount.ports
+    engine = {"system": "wsl2" if "wsl2" in os.uname().release.lower() else "linux-ci",
+              "socket": os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+              "engine_id": docker("info", "--format", "{{.ID}}")}
+    packet, resources = product_packet(
+        state, case, sha=mount.config["sha"], mode="reuso" if prior else "frio",
+        engine=engine, port=port, api=api, mysql=mysql,
+    )
+    digests = json.loads(docker("image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"))
+    resources["imagen_mysql"] = next(value for value in digests if value.rsplit("/", 1)[-1].startswith("mysql@sha256:"))
+    resources["dependencias"] = {
+        "python": sys.executable, "python_sha256": sha256(sys.executable),
+        "abi_python": sys.implementation.cache_tag,
+        "node": subprocess.check_output(["node", "--version"], text=True).strip(),
+        "node_modules": str(ROOT / "frontend/node_modules"),
+        "lock_instalado": sha256(ROOT / "frontend/node_modules/.package-lock.json"),
+        "lock_node": sha256(ROOT / "frontend/package-lock.json"),
+        "lock_python": sha256(ROOT / "experience/requirements.txt"),
+    }
+    if prior:
+        template = prior.directory / "semilla"
+        packet["semilla"].update(directorio=str(template), manifest_sha256=sha256(template / "semilla.json"))
+
+    resource_path = state / "recursos-ci.json"
+    write_private(resource_path, resources)
+    packet["recursos"].update(ruta=str(resource_path), sha256=sha256(resource_path))
+    (state / "owner").write_text(packet["estabilidad"] + "\n", encoding="utf-8")
+    packet_path = state / "reparto-ci.json"
+    write_private(packet_path, packet)
+    return mount, packet_path, packet
+
+
+def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
+    # Usa el punto de entrada que cotejará Estabilidad antes del puente Windows.
+    preview = subprocess.run(
+        ["bash", "scripts/calidad/entrada_windows_qa.sh", "validar", "--reparto", str(packet_path)],
+        cwd=ROOT, text=True, capture_output=True, timeout=50, check=False,
+    )
+    assert preview.returncode == 0, preview.stderr
+    assert json.loads(preview.stdout)["estado"] == "compatible"
+    assert not mount.resources() and not mount.receipt_path.exists()
+    log = mount.directory / "reloj-ci.json"
+    try:
+        runtime = cli("preparar-copia", "--reparto", packet_path, "--registro", log)
+    finally:
+        config = mount.directory / "montaje-config.json"
+        if config.is_file():
+            mount.config_path = config
+    assert runtime["resultado"] == "creado"
+    delivered = cli("entregar-accesos", "--reparto", packet_path, "--config", mount.config_path)
+    path = Path(delivered["recibo_tecnico"])
+    technical = json.loads(path.read_text(encoding="utf-8"))
+    assert technical["admision"]["caso"] == packet["caso"]
+    assert technical["semilla"]["modo"] == packet["modalidad"]
+    assert delivered["sha256_recibo_tecnico"] == sha256(path)
+    assert "password" not in path.read_text(encoding="utf-8")
+
+    if run_browser:
+        receipt, = receipt_from_chromium(
+            "producto", {"recibo": technical, "handoff": delivered["paquete_privado"]},
+            mount.directory, "wt-127-navegador.json",
+        )
+        browser = mount.directory / "navegador-ci.json"
+        write_private(browser, receipt)
+        certified = cli("certificar", "--reparto", packet_path, "--registro", log, "--config", mount.config_path,
+                        "--tecnico", path, "--navegador", browser)
+        assert certified["origen_evidencia"] == "ci"
+        assert set(certified["cargas_utc"]) == set(packet["contextos"])
+        assert certified["R"] == packet["R"] and certified["sha"] == packet["sha"]
+        assert certified["duraciones_ns"]["ultima_carga_L"] >= 0
+
+    stopped = mount.result("down", "detenido")
+    assert stopped["state"] == "detenido" and not stopped["stop_issues"]
+    assert docker("inspect", "--format", "{{.State.Running}}", stopped["database"]["container_id"]) == "false"
+    assert docker("volume", "inspect", "--format", "{{.Name}}", mount.volume) == mount.volume
+    mount.result("status", "detenido")
+    event = cli("anotar", "--reparto", packet_path, "--registro", log, "--evento", "devolucion",
+                "--utc", stopped["stopped_at"], "--fuente", "recibo-propio-de-parada-ci")
+    assert event["evento"] == "devolucion"
+    if os.environ.get("CI"):
+        results = ROOT / "test-results"
+        results.mkdir(exist_ok=True)
+        evidence = {"caso": packet["caso"], "sha": packet["sha"], "modo": packet["modalidad"],
+                    "copia": packet["copia"], "validacion_entrada": "compatible",
+                    "recibo_tecnico_sha256": sha256(path), "navegador": receipt if run_browser else None,
+                    "certificacion": certified if run_browser else None,
+                    "devolucion": {"evento": event["evento"], "utc": event["hecho_utc"],
+                                   "puertos": stopped["ports"], "volumen_en_custodia": True}}
+        (results / f'wt-127-{packet["caso"].lower()}-{packet["modalidad"]}.json').write_text(
+            json.dumps(evidence, ensure_ascii=False) + "\n", encoding="utf-8")
+    return technical
+
+
+@pytest.mark.skipif(os.name != "posix", reason="La admisión técnica requiere un motor Docker en Linux.")
+def test_producto_pagado_frio_y_reuso_mantienen_el_corpus(tmp_path):
+    # Falla si el pedido pagado comparte datos entre copias o el retorno deja viva su pila.
+    cold, packet, release = product_copy(tmp_path, "WT-022-C01", "cold")
+    reuse = None
+    try:
+        initial = prepare_and_exercise(cold, packet, release, run_browser=True)
+        reuse, packet, release = product_copy(tmp_path, "WT-022-C01", "reuso", prior=cold)
+        reused = prepare_and_exercise(reuse, packet, release, run_browser=False)
+        assert initial["contextos"]["cajero"]["estado"] == reused["contextos"]["cajero"]["estado"] == "paid"
+        assert initial["contextos"]["cajero"]["pedido_uuid"] != reused["contextos"]["cajero"]["pedido_uuid"]
+        assert reused["semilla"]["origen"] == cold.mount
+    finally:
+        if reuse:
+            reuse.close()
+        cold.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="La admisión técnica requiere un motor Docker en Linux.")
+def test_producto_modulos_carga_dos_actores_en_una_copia(tmp_path):
+    # Falla si un único actor acredita el caso abierto para Opera y Administra.
+    mount, packet, release = product_copy(tmp_path, "WT-084-C01", "modulos")
+    try:
+        technical = prepare_and_exercise(mount, packet, release, run_browser=True)
+        assert {row["rol"] for row in technical["contextos"].values()} == {"operator", "admin"}
+    finally:
+        mount.close()

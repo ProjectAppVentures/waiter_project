@@ -1,0 +1,199 @@
+"""Contrato previo al montaje y certificación de los nuevos casos de producto."""
+
+import hashlib
+import os
+import sys
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from test_lanzador_qa import ROOT, write_private
+
+sys.path.insert(0, str(ROOT / "scripts/calidad"))
+import admision_qa as admission
+import receta_admision_qa as recipe
+from contrato_admision_qa import CASES, case_contexts, copy_prefix, digest, windows_route
+from entrega_admision_qa import OBSERVED_FIELDS
+from seed_perfil_qa import PRODUCT_PROFILE, ProfileError, validate_config
+
+SHA = "a" * 40
+RESOURCES_SHA = "b" * 64
+
+
+def origin_map(namespace, port, api):
+    central = f"qa-test.waiter.localhost:{port}"
+    return {"central": "http://" + central, "api": f"http://127.0.0.1:{api}",
+            "platform": "http://platform." + central, "menu": "http://menu." + central,
+            "organizations": {f"{namespace}-{key}": f"http://{namespace}-{key}.{central}" for key in ("a", "b")}}
+
+
+def product_packet(path, case, *, sha=SHA, mode="frio", engine=None, port=14379, api=18379, mysql=13379):
+    state = Path(path)
+    namespace = f"qa{case[3:6]}"
+    origins = origin_map(namespace, port, api)
+    clock = datetime.now(timezone.utc)
+    resources = {
+        "version": 1, "sha": sha, "motor": engine or {
+            "system": "wsl2" if "wsl2" in os.uname().release.lower() else "linux-ci",
+            "socket": "unix:///var/run/docker.sock", "engine_id": "engine-QA"},
+        "imagen_mysql": "mysql@sha256:" + "e" * 64,
+        "dependencias": {"python": sys.executable},
+        "preparacion_previa": {"inicio_utc": (clock - timedelta(seconds=2)).isoformat(),
+                              "fin_utc": (clock - timedelta(seconds=1)).isoformat(), "fuente": "prueba"},
+    }
+    packet = {
+        "version": 2, "caso": case, "sha": sha, "namespace": namespace, "reparto": "turno-wt127",
+        "intento": state.name.removeprefix(".qa-"), "copia": state.name.removeprefix(".qa-"),
+        "R": clock.isoformat(), "operational_deadline_utc": (clock + timedelta(minutes=25)).isoformat(),
+        "fuente": "fixture", "qa": "QA-CI", "estabilidad": "CI", "pr": "WT-127-ci", "modalidad": mode,
+        "guion": "Caso sintético", "criterio": "Compatibilidad previa", "dependencias": "copias aisladas",
+        "primer_acto": "cotejo", "devolucion": "recibo de parada propia", "reloj_comparable": True,
+        "recursos": {"ruta": str(state.parent / "recursos.json"), "sha": sha, "sha256": RESOURCES_SHA},
+        "semilla": {"perfil": PRODUCT_PROFILE, "modo": mode, "directorio": str(state / "semilla")},
+        "origenes": origins, "windows": windows_route(origins), "contextos": case_contexts(case, namespace, origins),
+        "datos": deepcopy(CASES[case]),
+        "reserva": {"raiz_ext4_propuesta": str(state), "socket_privado": resources["motor"]["socket"],
+                    "mysql_privado": mysql, "puertos_propuestos": {"FE": port, "API": api, "MySQL": mysql}},
+    }
+    return packet, resources
+
+
+@pytest.mark.parametrize("case", ("WT-022-C01", "WT-084-C01"))
+def test_el_cotejo_de_producto_no_crea_la_copia(tmp_path, monkeypatch, case):
+    # Falla si validar materializa la copia o conserva los campos de WT-124.
+    state = tmp_path / f".qa-{copy_prefix(case)}-a01"
+    packet, resources = product_packet(state, case)
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: validate_config(
+        config, check_checkout=False, **kwargs))
+    config = recipe.preflight_config(packet, resources, RESOURCES_SHA)
+    assert config["admission"]["reparto_sha256"] == digest(packet)
+    assert config["admission"]["windows"] == packet["windows"]
+    assert config["admission"]["contextos"] == packet["contextos"]
+    assert config["profile"] == PRODUCT_PROFILE
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("mismatch", ("caso", "actor", "puerto", "estado", "sha", "origen", "huella"))
+def test_corte_temprano_antes_de_recursos_y_accesos(tmp_path, monkeypatch, mismatch):
+    # Falla si una incompatibilidad alcanza la preparación protegida o crea recursos.
+    state = tmp_path / ".qa-wt022-c01-a01"
+    packet, resources = product_packet(state, "WT-022-C01")
+    inputs = {
+        "caso": (packet, "caso", "WT-005-C02"),
+        "actor": (packet["contextos"]["cajero"], "rol", "owner"),
+        "puerto": (packet["windows"]["puertos"], "api", 18380),
+        "estado": (packet["datos"], "caja", "cerrada"),
+        "sha": (resources, "sha", "c" * 40),
+        "origen": (packet["contextos"]["cajero"], "origen", packet["origenes"]["platform"]),
+        "huella": (packet["recursos"], "sha256", "c" * 64),
+    }
+    row, key, value = inputs[mismatch]
+    row[key] = value
+    inspect = Mock(side_effect=AssertionError("La validación intentó usar Docker."))
+    publish = Mock(side_effect=AssertionError("La validación escribió en la copia."))
+    monkeypatch.setattr(recipe, "capture", inspect)
+    monkeypatch.setattr(recipe, "publish", publish)
+    with pytest.raises(ProfileError):
+        recipe.prepare_copy(packet, resources, RESOURCES_SHA)
+    inspect.assert_not_called()
+    publish.assert_not_called()
+    assert not state.exists()
+
+
+def test_reuso_verifica_la_huella_del_volcado_antes_de_montar(tmp_path, monkeypatch):
+    # Falla si preparar-copia acepta el manifiesto y omite comprobar el volcado antes de Docker.
+    state = tmp_path / ".qa-wt022-c01-a02"
+    previous = tmp_path / ".qa-wt022-c01-a01" / "semilla"
+    previous.mkdir(parents=True, mode=0o700)
+    packet, resources = product_packet(state, "WT-022-C01", mode="reuso")
+    write_private(previous / "semilla.json", {"fixture": True})
+    packet["semilla"].update(directorio=str(previous), manifest_sha256=hashlib.sha256(
+        (previous / "semilla.json").read_bytes()).hexdigest())
+    dump = previous / "snapshot.sql"
+    dump.touch(mode=0o600)
+    dump.write_text("-- plantilla alterada", encoding="utf-8")
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: validate_config(
+        config, check_checkout=False, **kwargs))
+    monkeypatch.setattr("semilla_qa.read_seed", lambda config: {"dump_sha256": "e" * 64})
+    with pytest.raises(ProfileError, match="huella"):
+        recipe.prepare_copy(packet, resources, RESOURCES_SHA)
+    assert not state.exists()
+
+
+def observed_receipts(tmp_path):
+    packet, _ = product_packet(tmp_path / ".qa-wt084-c01-a01", "WT-084-C01")
+    start = datetime.fromisoformat(packet["R"])
+
+    def at(seconds):
+        return (start + timedelta(seconds=seconds)).isoformat()
+
+    binding = admission.binding(packet)
+    identity = {part: {"component": part, "mount_id": packet["copia"], "sha": packet["sha"],
+                       "boot_id": "boot-" + part, "checkout_digest": "tree-fixture"} for part in ("api", "frontend")}
+    contexts = {key: {**fields, "actor_id": i + 1, "org_id": "org-test", "sede_testigo_id": 2,
+                      "inventario": True, "excepcion_a2": False}
+                for i, (key, fields) in enumerate(packet["contextos"].items())}
+    technical = {"version": 2, "admision": binding, "emisor": packet["estabilidad"], "reparto_sha256": digest(packet),
+                 "contextos": contexts, "estado": "pendiente_de_lectura_en_cliente",
+                 "windows": packet["windows"], "efectos": {"pagos": 0}, "semilla": {},
+                 "entorno": {"copia": packet["copia"], "sha": packet["sha"], "identity": identity, "system": "linux-ci"},
+                 "I": at(1), "F": at(2), "entrega_utc": at(3), "vence_utc": at(35),
+                 "perfil": {"phase": "preparacion_datos", "started_at": at(1), "finished_at": at(2)}, "fases": []}
+    browser = {"version": 2, "admision": binding, "titular": packet["qa"], "navegador": "chromium-ci",
+               "reparto_sha256": digest(packet), "fuente": "cargas de prueba", "contextos": {}}
+    for i, (name, row) in enumerate(contexts.items()):
+        browser["contextos"][name] = {"contexto": {field: row[field] for field in OBSERVED_FIELDS[name]},
+                                      "identity": deepcopy(identity), "sesion_navegador": f"ventana-{i}",
+                                      "solicitud_utc": at(4 + i), "primera_respuesta_utc": at(5 + i),
+                                      "carga_utc": at(6 + i), "fuente": "captura saneada"}
+    return packet, technical, browser, at
+
+
+@pytest.mark.parametrize("mismatch", ("parcial", "actor", "arranque", "contexto", "vencido", "peticion"))
+def test_no_certificar_una_entrega_de_producto_incompatible(tmp_path, mismatch):
+    # Falla si un contexto ausente, cruzado, vencido o anterior al arranque habilita L.
+    packet, technical, browser, at = observed_receipts(tmp_path)
+    rows = browser["contextos"]
+    if mismatch == "parcial":
+        rows.pop("administra")
+    elif mismatch == "actor":
+        rows["administra"]["contexto"]["rol"] = "operator"
+    elif mismatch == "arranque":
+        rows["opera"]["identity"]["api"]["boot_id"] = "viejo"
+    elif mismatch == "contexto":
+        rows["administra"]["sesion_navegador"] = rows["opera"]["sesion_navegador"]
+    elif mismatch == "peticion":
+        rows["administra"]["solicitud_utc"] = at(8)
+    with pytest.raises(ProfileError):
+        admission.validate_receipts(packet, technical, browser, at(36 if mismatch == "vencido" else 9))
+
+
+def test_mide_publicacion_peticion_ultima_carga_y_certificacion(tmp_path):
+    # Falla si las marcas por contexto sustituyen el R original o se suman tiempos paralelos.
+    packet, technical, browser, at = observed_receipts(tmp_path)
+    result = admission.validate_receipts(packet, technical, browser, at(9))
+    admission.mark_delivery(result, at(10))
+    assert result["R"] == packet["R"]
+    assert result["ultima_carga_utc"] == at(7)
+    assert result["contextos_cargados"]["opera"]["solicitud_carga_ns"] == 2_000_000_000
+    assert result["duraciones_ns"]["publicacion_ultima_carga"] == 4_000_000_000
+    assert result["duraciones_ns"]["ultima_carga_L"] == 3_000_000_000
+    assert result["origen_evidencia"] == "ci"
+
+
+def test_entrada_windows_usa_el_cotejo_de_id_antes_del_puente(tmp_path):
+    # Falla si el adaptador admite el ID pausado o requiere tocar el puente para descartarlo.
+    import subprocess
+
+    packet, _ = product_packet(tmp_path / ".qa-wt022-c01-a01", "WT-022-C01")
+    packet["caso"] = "WT-005-C02"
+    path = tmp_path / "reparto-privado.json"
+    write_private(path, packet)
+    result = subprocess.run(["bash", "scripts/calidad/entrada_windows_qa.sh", "validar", "--reparto", str(path)],
+                            cwd=ROOT, capture_output=True, text=True, timeout=20, check=False)
+    assert result.returncode == 2 and not result.stdout
+    assert "El ID real requiere" in result.stderr
+    assert not Path(packet["reserva"]["raiz_ext4_propuesta"]).exists()

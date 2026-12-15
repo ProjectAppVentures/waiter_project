@@ -11,7 +11,7 @@ from perfil_caja_cerrada import create, validate_passwords
 from recursos_qa import now
 from restaurar_qa import compatible_schema, import_dump, inventory, mysql_version, verified_dump, verify_writer
 from seed_perfil_qa import (
-    ADMISSION_PROFILE, MANIFEST, ROOT, configure_django, docker_command, inspect_mysql,
+    ADMISSION_PROFILE, PRODUCT_PROFILE, MANIFEST, ROOT, configure_django, docker_command, inspect_mysql,
     lock_state, matches, mysql_identity, private_json, publish, remaining, require, schema_identity,
 )
 
@@ -21,10 +21,14 @@ INPUTS = (
 )
 
 
-def recipe_sha():
+def recipe_sha(*, product=False):
+    inputs = INPUTS
+    if product:
+        inputs += ("scripts/calidad/contrato_admision_qa.py", "scripts/calidad/perfil_caso_qa.py",
+                   "scripts/calidad/historial_ronda.py")
     migrations = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "experience").glob("**/migrations/*.py"))
     sha = hashlib.sha256()
-    for name in (*INPUTS, *migrations):
+    for name in (*inputs, *migrations):
         sha.update(name.encode() + b"\0" + hashlib.sha256((ROOT / name).read_bytes()).digest())
     return sha.hexdigest()
 
@@ -38,11 +42,18 @@ def read_seed(config):
     directory = seed_root(config)
     with lock_state(directory, write=False):
         manifest = private_json(directory / "semilla.json", expected_sha256=expected)
-        require(manifest.get("version") == 1 and manifest.get("profile") == ADMISSION_PROFILE
-                and manifest.get("synthetic") is True and manifest.get("sha") == config["sha"]
-                and manifest.get("recipe_sha256") == recipe_sha()
+        case = config["admission"].get("caso")
+        profile = config.get("profile", ADMISSION_PROFILE)
+        product = profile == PRODUCT_PROFILE
+        from contrato_admision_qa import copy_prefix
+        prefix = copy_prefix(case) if product else "wt124"
+        require(manifest.get("version") == 1 and manifest.get("profile") == profile
+                and manifest.get("case") == case and manifest.get("synthetic") is True
+                and manifest.get("sha") == config["sha"]
+                and manifest.get("recipe_sha256") == (recipe_sha(product=True) if product else recipe_sha())
                 and manifest.get("copy") != config["mount_id"]
-                and matches(manifest.get("copy"), r"wt124-[a-z0-9-]+", 32)
+                and matches(manifest.get("copy"), prefix + r"-[a-z0-9-]+", 32)
+                and (not product or directory.parent.name == ".qa-" + manifest["copy"])
                 and all(matches(manifest.get(key), r"[a-f0-9]{64}", 64)
                         for key in ("dump_sha256", "origin_sha256", "schema")),
                 "Semilla incompatible con el SHA, la receta o la procedencia del ensayo.")
@@ -94,8 +105,12 @@ def write_seed(config, docker, password, schema, engine):
             os.fsync(stream.fileno())
             stream.seek(0)
             dump_sha = hashlib.file_digest(stream, "sha256").hexdigest()
-        origin = {"version": 1, "profile": ADMISSION_PROFILE, "synthetic": True, "copy": config["mount_id"],
-                  "sha": config["sha"], "recipe_sha256": recipe_sha(), "schema": schema, "engine": engine}
+        product = config["profile"] == PRODUCT_PROFILE
+        origin = {"version": 1, "profile": config["profile"], "synthetic": True, "copy": config["mount_id"],
+                  "sha": config["sha"], "recipe_sha256": recipe_sha(product=True) if product else recipe_sha(),
+                  "schema": schema, "engine": engine}
+        if product:
+            origin["case"] = config["admission"]["caso"]
         origin_path = directory / "origen.json"
         publish(origin_path, origin, fd)
         manifest = {**origin, "origin_sha256": hashlib.sha256(origin_path.read_bytes()).hexdigest(), "dump_sha256": dump_sha}
@@ -210,17 +225,24 @@ def run_profile(config, command, saved, fd):
             clean_template()
             manifest, manifest_sha = write_seed(config, docker, password, schema_identity(connection), engine)
         remaining(config, 90)
-        scenario = create_scenario(config, accounts)
+        if config["profile"] == PRODUCT_PROFILE:
+            from perfil_caso_qa import create_product_fixture
+            scenario = create_product_fixture(config, access)
+        else:
+            scenario = create_scenario(config, accounts)
     else:
         scenario = saved["scenario"]
         manifest, manifest_sha = saved["seed"], saved["seed_sha256"]
 
     schema = schema_identity(connection)
-    data = inventory(config, scenario, accounts, number=scenario["number"])
-    from experience_app.models import TableSession
-
-    require({str(pk) for pk in TableSession.objects.values_list("pk", flat=True)} == set(scenario["visits"].values()),
-            "El ensayo agregó visitas o perdió uno de los ámbitos previstos.")
+    if config["profile"] == PRODUCT_PROFILE:
+        from perfil_caso_qa import product_inventory
+        data = product_inventory(config, scenario)
+    else:
+        from experience_app.models import TableSession
+        data = inventory(config, scenario, accounts, number=scenario["number"])
+        require({str(pk) for pk in TableSession.objects.values_list("pk", flat=True)} == set(scenario["visits"].values()),
+                "El ensayo agregó visitas o perdió uno de los ámbitos previstos.")
     receipt = {"version": 1, "state": "listo", "config": config, "scenario": scenario, "seed": manifest,
                "seed_sha256": manifest_sha, "schema_version": schema, "database": identity,
                "inventory": data, "engine": engine}

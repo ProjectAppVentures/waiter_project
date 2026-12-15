@@ -27,3 +27,7 @@ el reporte de ronda del toolkit, junto con los rojos previos. La devolución
 se comprueba como display; no se confirma ni se acredita su resultado success.
 El recorte de navegación en Dashboard y el desborde de Pedidos quedan como
 observaciones abiertas fuera de los tres candidatos aplicados.
+
+## WT-127 · Admisión técnica de producto
+
+Validar el reparto real antes del montaje y de la entrega Windows. Acreditar Historial pagado, los dos contextos de Plataforma, frío, reúso y devolución. Revisar el candidato por SHA en el PR acumulativo de la ronda.

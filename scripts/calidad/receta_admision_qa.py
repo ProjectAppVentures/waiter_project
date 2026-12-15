@@ -156,7 +156,14 @@ def private_client(config, reference):
     mysql_client_environment(config)
 
 
-def generated_config(packet, resources):
+def generated_config(packet, resources, resource_sha=None):
+    from contrato_admision_qa import product_fields, product_packet
+    if product_packet(packet):
+        from seed_perfil_qa import PRODUCT_PROFILE
+        state, namespace, origins, ports, admission = product_fields(packet, resources, resource_sha)
+        native_storage({"estado": state if state.exists() else state.parent}, resources["motor"]["system"])
+        return mount_config(packet, resources, state, namespace, origins, ports, PRODUCT_PROFILE, admission)
+    require(packet.get("caso", "WT-124") == "WT-124", "La receta heredada corresponde al caso WT-124.")
     reserve = packet["reserva"]
     copied = packet["copia"]
     state = private_path(reserve["raiz_ext4_propuesta"])
@@ -187,20 +194,44 @@ def generated_config(packet, resources):
     seed = {"mode": plan["modo"], "directory": plan["directorio"]}
     if seed["mode"] == "reuso":
         seed["manifest_sha256"] = plan["manifest_sha256"]
+    origins = {"central": "http://" + central, "platform": "http://platform." + central,
+               "menu": expected["menu"], "api": expected["api"], "organizations": orgs}
+    admission = {"reparto": packet["reparto"], "intento": packet["intento"], "seed": seed,
+                 "operational_deadline_utc": packet["operational_deadline_utc"]}
+    return mount_config(packet, resources, state, namespace, origins, ports, ADMISSION_PROFILE, admission)
+
+
+def mount_config(packet, resources, state, namespace, origins, ports, profile, admission):
+    copied = packet["copia"]
     return {
         "version": 1, "environment": "development", "mount_id": copied, "owner": packet["estabilidad"],
-        "checkout": str(ROOT), "sha": packet["sha"], "profile": ADMISSION_PROFILE,
+        "checkout": str(ROOT), "sha": packet["sha"], "profile": profile,
         "profile_version": 1, "namespace": namespace, "state_dir": str(state),
         "credentials_ref": str(state / "credenciales-montaje.json"), "python": resources["dependencias"]["python"],
-        "origins": {"central": "http://" + central, "platform": "http://platform." + central,
-                    "menu": expected["menu"], "api": expected["api"], "organizations": orgs},
+        "origins": origins,
         "db": {"host": "127.0.0.1", "port": ports["MySQL"], "source": SOURCE_DB,
                "name": "test_waiter_qa_" + copied.replace("-", "_"), "container_id": None,
                "volume": "waiter-qa-" + copied, "user": "waiter_qa"},
-        "qualification": qualification,
-        "admission": {"reparto": packet["reparto"], "intento": packet["intento"], "seed": seed,
-                      "operational_deadline_utc": packet["operational_deadline_utc"]},
+        "qualification": resources["motor"], "admission": admission,
     }
+
+
+def preflight_config(packet, resources, resource_sha):
+    from contrato_admision_qa import product_packet
+    if product_packet(packet):
+        config = generated_config(packet, resources, resource_sha)
+        validate_config(config, unassigned_container=True)
+        seed = config["admission"]["seed"]
+        if seed["mode"] == "reuso":
+            from restaurar_qa import verified_dump
+            from semilla_qa import read_seed
+            manifest = read_seed(config)
+            with verified_dump(Path(seed["directory"]) / "snapshot.sql", manifest["dump_sha256"]):
+                pass
+    else:
+        config = generated_config(packet, resources)
+        validate_config(config, unassigned_container=True)
+    return config
 
 
 def prepare_copy(packet, resources, resource_sha):
@@ -213,12 +244,16 @@ def prepare_copy(packet, resources, resource_sha):
     require(beginning <= completed <= instant(started), "Las marcas de cualificación del paquete son incoherentes.")
     before_release = max(0, min(completed, release) - beginning)
     since_release = completed - beginning - before_release
-    config = generated_config(packet, resources)
-    validate_config(config, unassigned_container=True)
+    from contrato_admision_qa import check_owner, product_packet, product_seal
+    config = preflight_config(packet, resources, resource_sha)
     state = Path(config["state_dir"])
+    if product_packet(packet):
+        check_owner(state, config["owner"])
+        native_storage({"checkout": ROOT, "estado": state}, config["qualification"]["system"])
     path = state / "montaje-config.json"
     seal = state / ADMISSION_SEAL
-    proof = {"reparto": packet["reparto"], "intento": packet["intento"], "sha": packet["sha"], "recursos": resource_sha}
+    proof = (product_seal(config) if product_packet(packet) else
+             {"reparto": packet["reparto"], "intento": packet["intento"], "sha": packet["sha"], "recursos": resource_sha})
     with lock_state(state, write=True) as fd:
         previous_proof = private_json(seal, missing_ok=True)
         if previous_proof is None:
@@ -244,8 +279,12 @@ def prepare_copy(packet, resources, resource_sha):
             publish(seal, proof, fd)
         credentials = Path(config["credentials_ref"])
         if not credentials.exists():
-            publish(credentials, {"db_password": secrets.token_urlsafe(32),
-                                  "accounts": {actor: secrets.token_urlsafe(20) for actor in ACTORS}}, fd)
+            access = {"db_password": secrets.token_urlsafe(32),
+                      "accounts": {actor: secrets.token_urlsafe(20) for actor in ACTORS}}
+            if config["admission"].get("caso") == "WT-084-C01":
+                from perfil_caso_qa import PLATFORM_ACTORS
+                access["platform"] = {actor: secrets.token_urlsafe(20) for actor in PLATFORM_ACTORS}
+            publish(credentials, access, fd)
         access = private_json(credentials)
         require(isinstance(access.get("db_password"), str) and access["db_password"] and validate_passwords(access.get("accounts")),
                 "Las credenciales existentes difieren de la receta privada.")
@@ -338,6 +377,10 @@ def start_copy(packet, resources, digest):
 def access_handoff(packet, config_path):
     config = load_mount_config(config_path)
     state = Path(config["state_dir"])
+    from contrato_admision_qa import product_packet
+    if product_packet(packet):
+        from entrega_admision_qa import publish_access
+        return publish_access(packet, config, config_path)
     admission = config.get("admission")
     require(admission and config["owner"] == packet["estabilidad"]
             and (admission["reparto"], admission["intento"], config["mount_id"], config["sha"])

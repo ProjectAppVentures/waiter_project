@@ -18,3 +18,7 @@ El modo QA del lanzador consume el perfil de WT-001, acredita la identidad
 de Next y Django y limita arranque, reuso y parada al montaje propio. La
 ronda de CI comprueba el ciclo de vida con recursos desechables. El montaje
 de DevQA y la aceptación M-01 siguen reservados al encargo autorizado.
+
+## WT-127 · QA Waiter del 15 DIC, 2026
+
+El lanzador conserva WT-124 y usa el contrato de producto para los dos casos técnicos nominados. Los recibos separan la entrega de accesos y las cargas. QA Windows y Estabilidad acreditan la primera carga y el retorno en la copia técnica acordada.

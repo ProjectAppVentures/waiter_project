@@ -31,10 +31,11 @@ from recursos_qa import (
 )
 from seed_perfil_qa import (
     ADMISSION_PROFILE,
+    ISOLATED_SCHEMA_PROFILES,
     MANIFEST,
     MOUNT_LABEL,
+    PRODUCT_PROFILE,
     RESTORE_PROFILE,
-    RESTORE_PROFILES,
     ROOT,
     ProfileError,
     capture,
@@ -250,7 +251,7 @@ class Mount:
                 "Otro proceso reservó el volumen. Se conserva intacto.")
         self.ensure_free(("mysql",))
         root_password = password if db["user"] == "root" else secrets.token_urlsafe(32)
-        restoring = self.config["profile"] in RESTORE_PROFILES
+        restoring = self.config["profile"] in ISOLATED_SCHEMA_PROFILES
         database = db["name"] if restoring else db["source"]
         variables = {"MYSQL_DATABASE": database, "MYSQL_ROOT_PASSWORD": root_password}
         if restoring:
@@ -436,6 +437,12 @@ class Mount:
         self.check_frontend_proof()
 
     def up(self, prepare, *, frontend=None):
+        if self.config["profile"] == PRODUCT_PROFILE:
+            from contrato_admision_qa import check_owner, product_seal
+            check_owner(self.directory, self.config["owner"])
+            require(private_json(self.directory / ADMISSION_SEAL) == product_seal(self.config),
+                    "La preparación no corresponde al reparto de producto aprobado.")
+            remaining(self.config, None)
         self.check_frontend()
         self.check_storage()
         if self.receipt and self.receipt["state"] == "listo":
@@ -499,7 +506,7 @@ class Mount:
                     self.wait_frontend(frontend)
                 with self.phase("preparacion_datos" if new_profile else "verificacion_datos"):
                     if new_profile:
-                        if config["profile"] in RESTORE_PROFILES:
+                        if config["profile"] in ISOLATED_SCHEMA_PROFILES:
                             self.grant_restore_database(config, root_password, password)
                         else:
                             self.grant_profile_database(config, root_password)
@@ -540,9 +547,12 @@ class Mount:
         }
 
     def precondition(self):
-        require(self.config["profile"] in RESTORE_PROFILES, "Se requiere el perfil restaurable del caso.")
+        require(self.config["profile"] in ISOLATED_SCHEMA_PROFILES, "Se requiere el perfil aislado del caso.")
         qualification = self.qualify()
         data = private_json(self.directory / MANIFEST)
+        if self.config["profile"] == PRODUCT_PROFILE:
+            from entrega_admision_qa import product_technical
+            return product_technical(self, qualification, data)
         if self.config["profile"] == ADMISSION_PROFILE:
             return self.admission_receipt(qualification, data)
         return {"version": 1, "estado": "pendiente_de_lectura_en_cliente", "caso": data["snapshot"]["case"],

@@ -160,6 +160,20 @@ jobs:
             test-results/wt-124-migraciones.log
           if-no-files-found: error
 
+      - name: WT-127 · Contrato previo, producto pagado, contextos y devolución
+        id: producto
+        timeout-minutes: 25
+        run: |
+          python -m pytest -q -p no:django scripts/calidad/tests/test_contrato_admision_qa.py scripts/calidad/tests/test_producto_admision_qa.py --junitxml=test-results/wt-127.xml
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.producto.outcome == 'success' || steps.producto.outcome == 'failure') }}
+        with:
+          name: wt-127-admision
+          path: |
+            test-results/wt-127.xml
+            test-results/wt-127-wt-*.json
+          if-no-files-found: error
+
   pos:
     name: Frontend · tipos, pruebas y calidad
     runs-on: ubuntu-24.04

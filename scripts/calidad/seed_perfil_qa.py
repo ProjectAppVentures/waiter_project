@@ -25,7 +25,10 @@ SOURCE_DB = "waiter_qa_source"
 PROFILE = "caja-cerrada"
 RESTORE_PROFILE = "wt005-c02-restaurado"
 ADMISSION_PROFILE = "wt124-admision"
+PRODUCT_PROFILE = "caso-producto-qa"
 RESTORE_PROFILES = (RESTORE_PROFILE, ADMISSION_PROFILE)
+SEED_PROFILES = (ADMISSION_PROFILE, PRODUCT_PROFILE)
+ISOLATED_SCHEMA_PROFILES = (*RESTORE_PROFILES, PRODUCT_PROFILE)
 MOUNT_LABEL = "io.waiter.qa.mount"
 MANIFEST = "perfil-datos.json"
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -138,7 +141,7 @@ def load_config(path):
 def validate_config(raw, *, check_checkout=True, unassigned_container=False):
     require(
         type(raw.get("version")) is int and raw["version"] == 1
-        and raw.get("profile") in (PROFILE, *RESTORE_PROFILES)
+        and raw.get("profile") in (PROFILE, *ISOLATED_SCHEMA_PROFILES)
         and type(raw.get("profile_version")) is int and raw["profile_version"] == 1,
         "Versión de configuración o perfil incompatible.",
     )
@@ -201,14 +204,20 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
                     for key in ("snapshot_sha256", "origin_receipt_sha256")),
                 "Faltan las huellas esperadas del manifiesto y del recibo de custodia.")
         keys += ("snapshot_ref", "snapshot_sha256", "origin_receipt_sha256")
-    if raw["profile"] == ADMISSION_PROFILE:
+    if raw["profile"] in SEED_PROFILES:
         admission = raw.get("admission")
-        require(qualification and db["user"] != "root" and mount.startswith("wt124-")
-                and isinstance(admission, dict)
-                and set(admission) == {"reparto", "intento", "seed", "operational_deadline_utc"}
+        require(qualification and db["user"] != "root" and isinstance(admission, dict)
+                and {"reparto", "intento", "seed", "operational_deadline_utc"} <= admission.keys()
                 and all(matches(admission.get(key), r"[A-Za-z0-9][A-Za-z0-9._-]*", 80)
                         for key in ("reparto", "intento")),
-                "La admisión exige motor privado, cuenta de esquema y copia, reparto e intento de WT-124.")
+                "La admisión exige motor privado, cuenta de esquema, copia, reparto e intento.")
+        if raw["profile"] == ADMISSION_PROFILE:
+            require(mount.startswith("wt124-")
+                    and set(admission) == {"reparto", "intento", "seed", "operational_deadline_utc"},
+                    "La receta de WT-124 requiere sus propios campos y nombre de copia.")
+        else:
+            from contrato_admision_qa import validate_product_config
+            validate_product_config(raw)
         seed = admission["seed"]
         require(isinstance(seed, dict) and seed.get("mode") in {"frio", "reuso"}
                 and isinstance(seed.get("directory"), str), "Falta el modo y directorio privado de la semilla.")
@@ -224,8 +233,8 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
         deadline_utc(admission["operational_deadline_utc"])
         keys += ("admission",)
     if "mysql_client" in raw:
-        require(raw["profile"] == ADMISSION_PROFILE and raw["mysql_client"] is not None,
-                "El cliente MySQL cualificado se admite en la copia sintética de WT-124.")
+        require(raw["profile"] in SEED_PROFILES and raw["mysql_client"] is not None,
+                "El cliente MySQL cualificado requiere una copia sintética de admisión.")
         mysql_client_environment(raw)
         keys += ("mysql_client",)
     return {key: raw[key] for key in keys}
@@ -394,7 +403,7 @@ def run_profile(config, command):
         if config["profile"] == RESTORE_PROFILE:
             from restaurar_qa import run_profile as restore
             return restore(config, command, saved, fd)
-        if config["profile"] == ADMISSION_PROFILE:
+        if config["profile"] in SEED_PROFILES:
             from semilla_qa import run_profile as admit
             return admit(config, command, saved, fd)
         if saved is None:
