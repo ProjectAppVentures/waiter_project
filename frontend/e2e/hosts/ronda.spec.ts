@@ -138,18 +138,25 @@ test('el service worker ya instalado en el teléfono sigue en /sw.js con scope /
     const activo = await navigator.serviceWorker.ready
     return { scope: activo.scope, script: activo.active?.scriptURL, registros: (await navigator.serviceWorker.getRegistrations()).length }
   })
-  await comensal.goto(`${MENU}/${QA_ORG}/${SEDE.slug}/t/${token}`)
-  expect(await registro()).toEqual(instalado)
-  // El teléfono vuelve a la carta con el service worker ya instalado: la controla el mismo y no aparece otro registro.
-  await comensal.reload()
-  await comensal.getByRole('button', { name: 'Omitir introducción', exact: true }).click()
-  await expect(comensal.getByText(CABECERA, { exact: true })).toBeVisible()
-  expect(await comensal.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(instalado.script)
-  expect(await registro()).toEqual(instalado)
-  // El archivo es el del comensal (public/diner/sw.js), no el del POS (public/sw.js), y el manifiesto es el de la carta.
-  expect(await (await comensal.request.get(instalado.script)).text()).toBe(readFileSync(join(PUBLICO, 'diner', 'sw.js'), 'utf8'))
-  expect(await (await comensal.request.get(`${MENU}/manifest.webmanifest`)).json()).toMatchObject({ name: 'Carta del restaurante', start_url: '/' })
-  await comensal.context().close()
+  try {
+    const direccion = `${MENU}/${QA_ORG}/${SEDE.slug}/t/${token}`
+    const cabecera = comensal.getByText(CABECERA, { exact: true })
+    await comensal.goto(direccion)
+    // Completa la primera visita antes de recargar. El regreso conserva tanto el service worker como la carta.
+    await verCarta(comensal, CABECERA, new RegExp(PLATO))
+    expect(await registro()).toEqual(instalado)
+
+    await comensal.reload()
+    await expect(comensal).toHaveURL(direccion)
+    await expect(cabecera).toBeVisible()
+    await expect(comensal.getByRole('button', { name: 'Omitir introducción', exact: true })).toBeHidden()
+    await expect.poll(() => comensal.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(instalado.script)
+    expect(await registro()).toEqual(instalado)
+    expect(await (await comensal.request.get(instalado.script)).text()).toBe(readFileSync(join(PUBLICO, 'diner', 'sw.js'), 'utf8'))
+    expect(await (await comensal.request.get(`${MENU}/manifest.webmanifest`)).json()).toMatchObject({ name: 'Carta del restaurante', start_url: '/' })
+  } finally {
+    await comensal.context().close()
+  }
 })
 
 // Falla si el dominio central deja de mostrar la landing, si su navegación interna (Condiciones → Privacidad) se sale de
