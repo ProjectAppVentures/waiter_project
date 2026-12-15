@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from seed_perfil_qa import PRODUCT_PROFILE, SLUG, matches, private_path, remaining, require, validate_origins
 
 VERSION = 2
+WINDOWS_QA_ROOT = Path("/home/dev-env/webapps/.wt/waiter_project")
 CASES = {
     "WT-022-C01": {"perfil": "historial-pagado", "caja": "abierta", "pedido": "pagado", "salidas": "simuladas"},
     "WT-084-C01": {"perfil": "modulos-plataforma", "inventario": True, "excepcion_a2": False, "salidas": "simuladas"},
@@ -62,6 +63,15 @@ def validate_case(case, namespace, origins, contexts, data):
             "El actor, rol, sede, vista u origen difiere de los contextos del caso.")
 
 
+def validate_product_state(value, mount, system):
+    state = private_path(value)
+    name = ".qa-" + mount
+    require(state.name == name, "El directorio de estado no corresponde al ID de la copia.")
+    require(system != "wsl2" or state == WINDOWS_QA_ROOT / name,
+            "La copia WSL debe estar en la raíz reservada para el acceso de Windows.")
+    return state
+
+
 def validate_product_config(config):
     admission = config.get("admission")
     require(isinstance(admission, dict) and set(admission) == {
@@ -73,6 +83,7 @@ def validate_product_config(config):
     require(config["mount_id"].startswith(copy_prefix(case) + "-")
             and config["db"]["volume"] == "waiter-qa-" + config["mount_id"],
             "La copia o el volumen no corresponden al caso.")
+    validate_product_state(config["state_dir"], config["mount_id"], config["qualification"]["system"])
     route = admission["windows"]
     require(isinstance(route, dict) and digest(route) == digest(windows_route(config["origins"])),
             "La ruta que consume Windows no coincide con la reserva.")
@@ -93,9 +104,9 @@ def product_fields(packet, resources, resource_sha):
     case, mount = packet.get("caso"), packet["copia"]
     require(product_packet(packet) and case in CASES, "El ID real no tiene una receta de producto acreditada.")
     reserve = packet["reserva"]
-    state = private_path(reserve["raiz_ext4_propuesta"])
-    require(matches(mount, SLUG, 32) and mount.startswith(copy_prefix(case) + "-") and state.name == ".qa-" + mount,
-            "El ID de la copia no corresponde al caso real o al directorio del intento.")
+    require(matches(mount, SLUG, 32) and mount.startswith(copy_prefix(case) + "-"),
+            "El ID de la copia no corresponde al caso real.")
+    state = validate_product_state(reserve["raiz_ext4_propuesta"], mount, resources["motor"]["system"])
     if state.exists():
         require(state.is_dir(), "El estado de la copia debe ser un directorio.")
         check_owner(state, packet["estabilidad"])

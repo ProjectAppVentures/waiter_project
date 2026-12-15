@@ -6,6 +6,7 @@ import os
 import secrets
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,12 @@ import pytest
 from test_contrato_admision_qa import copy_prefix, product_packet
 from test_lanzador_qa import Fixture, ROOT, docker, write_private
 from test_semilla_admision_qa import cli
+
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux" or "wsl2" in os.uname().release.lower(),
+    reason="La fixture de CI requiere Linux nativo. El ensayo WSL usa la reserva Windows.",
+)
 
 
 def sha256(path):
@@ -27,8 +34,7 @@ def product_copy(tmp_path, case, slot, *, prior=None):
     mount.mount = name
     mount.volume = "waiter-qa-" + name
     port, api, mysql = mount.ports
-    engine = {"system": "wsl2" if "wsl2" in os.uname().release.lower() else "linux-ci",
-              "socket": os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+    engine = {"system": "linux-ci", "socket": os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
               "engine_id": docker("info", "--format", "{{.ID}}")}
     packet, resources = product_packet(
         state, case, sha=mount.config["sha"], mode="reuso" if prior else "frio",
@@ -83,6 +89,19 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
     assert delivered["sha256_recibo_tecnico"] == sha256(path)
     assert "password" not in path.read_text(encoding="utf-8")
 
+    # Falla si POS o Plataforma muestran otra identidad desde la entrada de producto.
+    origins = packet["origenes"]
+    product_origins = {"pos": origins["organizations"][packet["namespace"] + "-a"], "plataforma": origins["platform"]}
+    verified_origins = {}
+    for role, origin in product_origins.items():
+        front_status, _, front = mount.get(origin, "/__waiter_qa/identity")
+        api_status, _, api = mount.get(origin, "/experience/api/health/")
+        assert (front_status, api_status) == (200, 200)
+        identity = {"frontend": json.loads(front), "api": json.loads(api)["qa"]}
+        assert identity == technical["entorno"]["identity"]
+        verified_origins[role] = {"origen": origin, "identity": identity,
+                                  "checked_at_utc": datetime.now(timezone.utc).isoformat()}
+
     if run_browser:
         from test_retoma_qa import receipt_from_chromium
 
@@ -112,6 +131,7 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
         results.mkdir(exist_ok=True)
         evidence = {"caso": packet["caso"], "sha": packet["sha"], "modo": packet["modalidad"],
                     "copia": packet["copia"], "validacion_entrada": "compatible",
+                    "origenes_verificados": verified_origins,
                     "recibo_tecnico_sha256": sha256(path), "navegador": receipt if run_browser else None,
                     "certificacion": certified if run_browser else None,
                     "devolucion": {"evento": event["evento"], "utc": event["hecho_utc"],
@@ -121,7 +141,6 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
     return technical
 
 
-@pytest.mark.skipif(os.name != "posix", reason="La admisión técnica requiere un motor Docker en Linux.")
 def test_producto_pagado_frio_y_reuso_mantienen_el_corpus(tmp_path):
     # Falla si el pedido pagado comparte datos entre copias o el retorno deja viva su pila.
     cold, packet, release = product_copy(tmp_path, "WT-022-C01", "cold")
@@ -139,7 +158,6 @@ def test_producto_pagado_frio_y_reuso_mantienen_el_corpus(tmp_path):
         cold.close()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="La admisión técnica requiere un motor Docker en Linux.")
 def test_producto_modulos_carga_dos_actores_en_una_copia(tmp_path):
     # Falla si un único actor acredita el caso abierto para Opera y Administra.
     mount, packet, release = product_copy(tmp_path, "WT-084-C01", "modulos")

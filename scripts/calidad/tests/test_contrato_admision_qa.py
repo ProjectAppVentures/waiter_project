@@ -1,7 +1,10 @@
 """Contrato previo al montaje y certificación de los nuevos casos de producto."""
 
 import hashlib
+import json
 import os
+import shlex
+import subprocess
 import sys
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -14,6 +17,7 @@ from test_lanzador_qa import ROOT, write_private
 
 sys.path.insert(0, str(ROOT / "scripts/calidad"))
 import admision_qa as admission
+import contrato_admision_qa as contract
 import receta_admision_qa as recipe
 from contrato_admision_qa import CASES, case_contexts, copy_prefix, digest, windows_route
 from entrega_admision_qa import OBSERVED_FIELDS
@@ -61,10 +65,16 @@ def product_packet(path, case, *, sha=SHA, mode="frio", engine=None, port=14379,
     return packet, resources
 
 
+@pytest.fixture
+def state_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(contract, "WINDOWS_QA_ROOT", tmp_path)
+    return tmp_path
+
+
 @pytest.mark.parametrize("case", ("WT-022-C01", "WT-084-C01"))
-def test_el_cotejo_de_producto_no_crea_la_copia(tmp_path, monkeypatch, case):
-    # Falla si validar materializa la copia o conserva los campos de WT-124.
-    state = tmp_path / f".qa-{copy_prefix(case)}-a01"
+def test_el_cotejo_de_producto_no_crea_la_copia(state_root, monkeypatch, case):
+    # Falla si validar materializa la copia o acepta un directorio ajeno al caso.
+    state = state_root / f".qa-{copy_prefix(case)}-a01"
     packet, resources = product_packet(state, case)
     monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: validate_config(
         config, check_checkout=False, **kwargs))
@@ -73,13 +83,14 @@ def test_el_cotejo_de_producto_no_crea_la_copia(tmp_path, monkeypatch, case):
     assert config["admission"]["windows"] == packet["windows"]
     assert config["admission"]["contextos"] == packet["contextos"]
     assert config["profile"] == PRODUCT_PROFILE
+    assert contract.validate_product_state(str(state), packet["copia"], "wsl2") == state
     assert not state.exists()
 
 
 @pytest.mark.parametrize("mismatch", ("caso", "actor", "puerto", "estado", "sha", "origen", "huella"))
-def test_corte_temprano_antes_de_recursos_y_accesos(tmp_path, monkeypatch, mismatch):
+def test_corte_temprano_antes_de_recursos_y_accesos(state_root, monkeypatch, mismatch):
     # Falla si una incompatibilidad alcanza la preparación protegida o crea recursos.
-    state = tmp_path / ".qa-wt022-c01-a01"
+    state = state_root / ".qa-wt022-c01-a01"
     packet, resources = product_packet(state, "WT-022-C01")
     inputs = {
         "caso": (packet, "caso", "WT-005-C02"),
@@ -103,10 +114,10 @@ def test_corte_temprano_antes_de_recursos_y_accesos(tmp_path, monkeypatch, misma
     assert not state.exists()
 
 
-def test_reuso_verifica_la_huella_del_volcado_antes_de_montar(tmp_path, monkeypatch):
+def test_reuso_verifica_la_huella_del_volcado_antes_de_montar(state_root, monkeypatch):
     # Falla si preparar-copia acepta el manifiesto y omite comprobar el volcado antes de Docker.
-    state = tmp_path / ".qa-wt022-c01-a02"
-    previous = tmp_path / ".qa-wt022-c01-a01" / "semilla"
+    state = state_root / ".qa-wt022-c01-a02"
+    previous = state_root / ".qa-wt022-c01-a01" / "semilla"
     previous.mkdir(parents=True, mode=0o700)
     packet, resources = product_packet(state, "WT-022-C01", mode="reuso")
     write_private(previous / "semilla.json", {"fixture": True})
@@ -188,8 +199,6 @@ def test_mide_publicacion_peticion_ultima_carga_y_certificacion(tmp_path):
 
 def test_entrada_windows_usa_el_cotejo_de_id_antes_del_puente(tmp_path):
     # Falla si el adaptador admite el ID pausado o requiere tocar el puente para descartarlo.
-    import subprocess
-
     packet, _ = product_packet(tmp_path / ".qa-wt022-c01-a01", "WT-022-C01")
     packet["caso"] = "WT-005-C02"
     path = tmp_path / "reparto-privado.json"
@@ -199,6 +208,55 @@ def test_entrada_windows_usa_el_cotejo_de_id_antes_del_puente(tmp_path):
     assert result.returncode == 2 and not result.stdout
     assert "El ID real requiere" in result.stderr
     assert not Path(packet["reserva"]["raiz_ext4_propuesta"]).exists()
+
+
+def test_wt127_r01_el_relay_recibe_sus_dependencias_bajo_la_cuenta_privada():
+    # Falla si la unidad privilegiada hereda la ruta privada de bibliotecas.
+    source = (ROOT / "scripts/calidad/entrada_windows_qa.sh").read_text(encoding="utf-8")
+    inner = source.split('systemd-run --quiet --unit "$inside"', 1)[1].split("\ninside_started=true", 1)[0]
+    continuation = "\\\n"
+    args = shlex.split(inner.replace(continuation, " "))
+    nsenter = args.index("/usr/bin/nsenter")
+    relay = args.index("/usr/bin/env", nsenter + 1)
+    assert "--property=UnsetEnvironment=LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT" in args[:nsenter]
+    assert args[nsenter - 2:nsenter] == ["/usr/bin/env", "-i"]
+    assert args[nsenter + 1:relay] == [
+        "-t", "$pid", "-n", "-m", "--setuid", "$relay_uid", "--setgid", "$relay_gid",
+    ]
+    assert not any(arg.startswith("--setenv") or "$library" in arg for arg in args[:relay])
+    assert args[relay:relay + 5] == ["/usr/bin/env", "-i", "LD_LIBRARY_PATH=$library", "/bin/bash", "-c"]
+
+    outer = source.split('systemd-run --quiet --unit "$outside"', 1)[1].split("\noutside_started=true", 1)[0]
+    args = shlex.split(outer.replace(continuation, " "))
+    relay = args.index("/usr/bin/env")
+    assert {'--uid=$operator', '--gid=$operator'} <= set(args[:relay])
+    assert args[relay:relay + 3] == ["/usr/bin/env", "-i", "LD_LIBRARY_PATH=$library"]
+
+
+def test_wt127_r02_ambas_entradas_rechazan_una_raiz_wsl_ajena(tmp_path):
+    # Falla si una reserva con nombre válido llega al montaje desde una raíz ajena a Windows.
+    state = tmp_path / ".qa-wt022-c01-a01"
+    engine = {"system": "wsl2", "socket": "unix:///var/run/docker.sock", "engine_id": "engine-QA"}
+    packet, resources = product_packet(state, "WT-022-C01", engine=engine)
+    resource_path = tmp_path / "recursos.json"
+    write_private(resource_path, resources)
+    packet["recursos"]["sha256"] = hashlib.sha256(resource_path.read_bytes()).hexdigest()
+    packet_path = tmp_path / "reparto.json"
+    write_private(packet_path, packet)
+    log = tmp_path / "reloj.json"
+    commands = [
+        ["bash", "scripts/calidad/entrada_windows_qa.sh", "validar"],
+        ["bash", "scripts/dev.sh", "qa", "admision", "preparar-copia", "--registro", str(log)],
+    ]
+    for command in commands:
+        result = subprocess.run(
+            [*command, "--reparto", str(packet_path)], cwd=ROOT, capture_output=True,
+            text=True, timeout=20, check=False,
+        )
+        assert result.returncode == 2 and not result.stdout
+        assert "La copia WSL debe estar en la raíz reservada para el acceso de Windows." in result.stderr
+        assert not state.exists()
+    assert [row["evento"] for row in json.loads(log.read_text(encoding="utf-8"))["eventos"]] == ["R", "I"]
 
 
 def test_el_perfil_y_el_api_reciben_solo_la_llave_de_la_copia(tmp_path, monkeypatch):

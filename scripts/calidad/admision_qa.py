@@ -315,6 +315,7 @@ def main():
             result = {"estado": "compatible", "admision": binding(packet), "perfil": config["profile"],
                       "reparto_sha256": digest(packet), "recursos_sha256": resources_sha,
                       "estado_copia": config["state_dir"], "titular": config["owner"],
+                      "sistema": config["qualification"]["system"],
                       "origen_central": config["origins"]["central"], "windows": config["admission"].get("windows")}
         elif args.action == "preparar-copia":
             from receta_admision_qa import start_copy

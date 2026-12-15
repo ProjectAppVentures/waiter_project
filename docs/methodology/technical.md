@@ -447,6 +447,10 @@ En el checkout del SHA nominado usa
 Es la misma comprobación de `scripts/dev.sh qa admision validar`.
 Lee la ficha y los recursos privados, devuelve el motivo de un
 rechazo antes de preparar una copia y permite cotejar una alternativa.
+En WSL acepta la copia sólo en
+`/home/dev-env/webapps/.wt/waiter_project/.qa-<copia>`, como ruta real
+sin enlaces. El cotejo previo, el lanzador y la publicación usan esa
+validación. CI Linux verifica sus copias temporales en almacenamiento nativo.
 
 La ficha de producto añade al reparto común estos campos.
 
@@ -476,8 +480,10 @@ desde el checkout candidato, con el titular del mount acreditado
 también en la reserva de /run. La publicación valida el reparto y
 comprueba el namespace del motor, el presupuesto de la pila, la
 identidad de FE/API servida y el destino loopback de los puertos.
-Mantiene dos unidades propias del puente. Bitácora conserva la hora
-de publicación y el responsable del turno.
+Mantiene dos unidades propias del puente. El ingreso al namespace usa
+las bibliotecas del sistema. Las bibliotecas privadas llegan al relay
+después de que el proceso cambia a la cuenta de la copia. Bitácora
+conserva la hora de publicación y el responsable del turno.
 
 `scripts/dev.sh qa admision entregar-accesos --reparto REPARTO --config CONFIG`
 entrega el paquete privado y el recibo técnico. La referencia de
@@ -500,7 +506,8 @@ Una carga parcial no permite emitir L. Registra L con todas las
 cargas verificadas y antes del preflight y la primera acción
 funcional. Los operadores conservan R, I original, I del reintento,
 F, intervalos del perfil, publicación, cargas y L. Una certificación
-de Chromium de CI se identifica como evidencia de CI.
+de Chromium de CI se identifica como evidencia de CI. Los recibos de CI
+incluyen el cotejo de FE y API desde los orígenes de POS y Plataforma.
 
 Al regresar, QA cierra sus contextos. Estabilidad detiene primero el
 puente propio mediante `bash scripts/calidad/entrada_windows_qa.sh retirar COPIA`

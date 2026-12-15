@@ -21,4 +21,4 @@ de DevQA y la aceptación M-01 siguen reservados al encargo autorizado.
 
 ## WT-127 · QA Waiter del 15 DIC, 2026
 
-El lanzador conserva WT-124 y usa el contrato de producto para los dos casos técnicos nominados. Los recibos separan la entrega de accesos y las cargas. QA Windows y Estabilidad acreditan la primera carga y el retorno en la copia técnica acordada.
+El lanzador conserva WT-124 y usa el contrato de producto para los dos casos técnicos nominados. El cotejo previo de WSL exige la ruta real de la reserva. El proceso que entra al namespace usa bibliotecas del sistema y el relay carga las de su copia bajo su propia cuenta. QA Windows y Estabilidad acreditan la primera carga y el retorno en el turno técnico acordado.

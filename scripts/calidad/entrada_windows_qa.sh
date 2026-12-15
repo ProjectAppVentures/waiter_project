@@ -24,6 +24,9 @@ fi
 [[ "$mode" == publicar || "$mode" == retirar ]] || fallar 'Usa validar, publicar o retirar.'
 [[ "$EUID" == 0 ]] || fallar 'Estabilidad debe operar el puente con su turno y la copia ya reservados.'
 operator=dev-env
+relay_uid=$(id -u "$operator")
+relay_gid=$(id -g "$operator")
+[[ "$relay_uid" != 0 && "$relay_gid" != 0 ]] || fallar 'El relay requiere su cuenta sin privilegios.'
 
 if [[ "$mode" == publicar ]]; then
   plan=$(runuser -u "$operator" -- bash "$root/scripts/dev.sh" qa admision validar "$@")
@@ -33,6 +36,8 @@ import sys
 plan = json.load(sys.stdin)
 if plan["estado"] != "compatible" or plan["perfil"] != "caso-producto-qa":
     raise SystemExit("El puente requiere el contrato aprobado de un caso de producto.")
+if plan["sistema"] != "wsl2":
+    raise SystemExit("La publicación del puente requiere una copia WSL admitida.")
 binding = plan["admision"]
 ports = plan["windows"]["puertos"]
 for value in (binding["copia"], plan["titular"], plan["estado_copia"], ports["frontend"], ports["api"], binding["sha"],
@@ -51,13 +56,14 @@ for value in (binding["copia"], plan["titular"], plan["estado_copia"], ports["fr
 else
   [[ "$#" == 1 ]] || fallar 'Indica la copia exacta a retirar.'
   mount_id="$1"
-  state="/home/$operator/webapps/.wt/waiter_project/.qa-$mount_id"
 fi
 
 [[ "$mount_id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && "${#mount_id}" -le 32 ]] ||
   fallar 'La copia requiere un identificador propio.'
-[[ "$state" == "/home/$operator/webapps/.wt/waiter_project/.qa-$mount_id" &&
-   -d "$state" && "$(realpath -- "$state")" == "$state" ]] || fallar 'La copia debe usar su almacenamiento nativo.'
+reserved_state="/home/$operator/webapps/.wt/waiter_project/.qa-$mount_id"
+if [[ "$mode" == retirar ]]; then state="$reserved_state"; fi
+[[ "$state" == "$reserved_state" && -d "$state" && "$(realpath -- "$state")" == "$state" ]] ||
+  fallar 'La copia admitida debe seguir en su directorio real.'
 unit="waiter-$mount_id"
 run="/run/$unit"
 [[ -d "$run" && ! -L "$run" && "$(stat -c '%u' "$run")" == 0 &&
@@ -104,8 +110,8 @@ pid=$(systemctl show "$unit-engine.service" -p MainPID --value)
 [[ -z "$(nsenter -t "$pid" -n -- ip -4 route show default)" &&
    -z "$(nsenter -t "$pid" -n -- ip -6 route show default)" ]] || fallar 'La red privada tiene una ruta por defecto.'
 [[ -z "$(ss -ltnH "( sport = :$front or sport = :$api )")" ]] || fallar 'Un puerto Windows ya está ocupado.'
-probe=(/usr/bin/nsenter -t "$pid" -n --setuid "$(id -u "$operator")" --setgid "$(id -g "$operator")"
-       curl --noproxy '*' --fail --silent --max-time 5 --max-filesize 65536)
+probe=(/usr/bin/nsenter -t "$pid" -n --setuid "$relay_uid" --setgid "$relay_gid"
+       /usr/bin/curl --noproxy '*' --fail --silent --max-time 5 --max-filesize 65536)
 front_identity=$("${probe[@]}" -H "Host: ${central#http://}" "http://127.0.0.1:$front/__waiter_qa/identity")
 api_identity=$("${probe[@]}" "http://127.0.0.1:$api/api/health/")
 printf '%s\n%s\n' "$front_identity" "$api_identity" | python3 -c '
@@ -135,9 +141,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# El cambio de cuenta ocurre antes de que el relay reciba las bibliotecas de la copia.
 systemd-run --quiet --unit "$inside" --slice="$slice" --property=TimeoutStopSec=6s \
-  --setenv="LD_LIBRARY_PATH=$library" \
-  /usr/bin/nsenter -t "$pid" -n -m --setuid "$(id -u "$operator")" --setgid "$(id -g "$operator")" /bin/bash -c '
+  --property='UnsetEnvironment=LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT' \
+  /usr/bin/env -i /usr/bin/nsenter -t "$pid" -n -m --setuid "$relay_uid" --setgid "$relay_gid" \
+  /usr/bin/env -i "LD_LIBRARY_PATH=$library" /bin/bash -c '
   set -eu
   "$1" "UNIX-LISTEN:$2/frontend.sock,mode=0600,unlink-close=1,fork" "TCP4:127.0.0.1:$3" &
   "$1" "UNIX-LISTEN:$2/api.sock,mode=0600,unlink-close=1,fork" "TCP4:127.0.0.1:$4" &
@@ -152,7 +160,7 @@ done
    -z "$(ss -ltnH "( sport = :$front or sport = :$api )")" ]] ||
   fallar 'El relay interno quedó incompleto o apareció otro listener.'
 systemd-run --quiet --unit "$outside" --slice="$slice" --uid="$operator" --gid="$operator" \
-  --property=TimeoutStopSec=6s --setenv="LD_LIBRARY_PATH=$library" /bin/bash -c '
+  --property=TimeoutStopSec=6s /usr/bin/env -i "LD_LIBRARY_PATH=$library" /bin/bash -c '
   set -eu
   "$1" "TCP4-LISTEN:$3,bind=127.0.0.1,reuseaddr,fork" "UNIX-CONNECT:$2/frontend.sock" &
   "$1" "TCP4-LISTEN:$4,bind=127.0.0.1,reuseaddr,fork" "UNIX-CONNECT:$2/api.sock" &
