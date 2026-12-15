@@ -14,9 +14,9 @@ OBSERVED_FIELDS = {
     "cajero": ("usuario", "rol", "actor_id", "organizacion", "sede_id", "origen", "vista",
                "pedido_uuid", "estado", "caja_id"),
     "opera": ("usuario", "rol", "actor_id", "org_id", "sede_testigo_id", "origen", "vista",
-              "inventario", "excepcion_a2"),
+              "inventario", "excepcion_a2", "segundo_factor"),
     "administra": ("usuario", "rol", "actor_id", "org_id", "sede_testigo_id", "origen", "vista",
-                   "inventario", "excepcion_a2"),
+                   "inventario", "excepcion_a2", "segundo_factor"),
 }
 
 
@@ -76,7 +76,13 @@ def publish_access(packet, config, config_path):
                 require(isinstance(password, str) and 8 <= len(password) <= 128,
                         "Falta el acceso privado del actor nominado.")
                 protected.setdefault(section, {})[user] = password
+                if row.get("segundo_factor"):
+                    seed = source.get("totp", {}).get(user)
+                    require(matches(seed, r"[A-Z2-7]{32}", 32), "Falta el factor ficticio del actor nominado.")
+                    protected.setdefault("totp", {})[user] = seed
                 contexts[name] = {key: row[key] for key in ("usuario", "rol", "origen", "vista", "ingreso")}
+                if "segundo_factor" in row:
+                    contexts[name]["segundo_factor"] = row["segundo_factor"]
             technical.update(entrega_utc=now(), vence_utc=expiry)
             publish(access_path, protected, fd)
             publish(technical_path, technical, fd)

@@ -40,7 +40,7 @@ def case_contexts(case, namespace, origins):
     view = f"/platform/clientes/{organization}"
     return {
         key: {"usuario": f"{key}.qa", "rol": role, "organizacion": organization,
-              "origen": origins["platform"], "vista": view, "ingreso": login}
+              "origen": origins["platform"], "vista": view, "ingreso": login, "segundo_factor": role == "admin"}
         for key, role in (("opera", "operator"), ("administra", "admin"))
     }
 

@@ -3,11 +3,13 @@ import { constants, closeSync, fstatSync, openSync, readFileSync } from 'node:fs
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { codeAt } from '../helpers/totp'
+
 type Identity = Record<string, string>
 type Selection = {
   usuario: string; rol: string; organizacion: string; origen: string; vista: string; ingreso: string
   actor_id: number; org_id: string; sede_id?: number; pedido_id?: number; pedido_uuid?: string; caja_id?: number
-  numero?: string; total?: string; pago_id?: number; sede_testigo_id?: number
+  numero?: string; total?: string; pago_id?: number; sede_testigo_id?: number; segundo_factor?: boolean
   testigos?: { pedido_id: number }[]
 }
 type Control = {
@@ -84,11 +86,12 @@ async function modules(page: Page, selected: Selection) {
   const organization = base + '/organizations/' + selected.organizacion
   type Module = { key: string; active: boolean; source: string }
   const [me, org, scope] = await Promise.all([
-    getJson<{ user: Actor; two_factor_required: boolean }>(page, base + '/auth/me'),
+    getJson<{ user: Actor; two_factor: boolean; two_factor_required: boolean }>(page, base + '/auth/me'),
     getJson<{ organization: { id: string } }>(page, organization),
     getJson<{ organization: Module[]; restaurants: { id: number; modules: Module[] }[] }>(page, organization + '/modules'),
   ])
-  expect(me.two_factor_required).toBe(false)
+  expect(me.two_factor_required).toBe(selected.segundo_factor)
+  expect(me.two_factor).toBe(selected.segundo_factor)
   const a2 = scope.restaurants.find(site => site.id === selected.sede_testigo_id)
   const exception = a2?.modules.find(module => module.key === 'inventario')
   expect(exception).toMatchObject({ active: false, source: 'restaurant' })
@@ -100,7 +103,7 @@ async function modules(page: Page, selected: Selection) {
   else await expect(plan).toBeEnabled()
   return { usuario: me.user.username, rol: me.user.role, actor_id: me.user.id, org_id: org.organization.id,
     sede_testigo_id: a2?.id, inventario: scope.organization.find(module => module.key === 'inventario')?.active,
-    excepcion_a2: exception?.active }
+    excepcion_a2: exception?.active, segundo_factor: me.two_factor }
 }
 
 // Falla si el ingreso ordinario, el pedido pagado o los dos contextos de Plataforma cambian de copia, actor o ámbito.
@@ -139,14 +142,35 @@ test('WT-127 acredita las cargas independientes del caso de producto', async ({ 
         throw new Error('No se pudo introducir el acceso privado en el formulario.')
       }
       const pass = pos ? '/pos/v1/auth/pass' : '/platform/v1/auth/pass'
-      const [authenticated, arrived] = await Promise.all([
-        page.waitForResponse(response => response.url() === login.origin + API + '/access/v1/login'
-          && response.request().method() === 'POST'),
+      const [arrived] = await Promise.all([
         page.waitForResponse(response => response.url() === selected.origen + API + pass
           && response.request().method() === 'POST'),
-        page.getByRole('button', { name: 'Entrar', exact: true }).click(),
+        (async () => {
+          const [authenticated] = await Promise.all([
+            page.waitForResponse(response => response.url() === login.origin + API + '/access/v1/login'
+              && response.request().method() === 'POST'),
+            page.getByRole('button', { name: 'Entrar', exact: true }).click(),
+          ])
+          expect(authenticated.ok()).toBe(true)
+          if (!selected.segundo_factor) return
+          const seed = access.totp?.[selected.usuario]
+          if (!seed || Date.now() >= Date.parse(handoff.vence_utc)) throw new Error('Falta el factor ficticio vigente.')
+          const input = page.getByLabel('Código de 6 dígitos', { exact: true })
+          await expect(input).toBeVisible()
+          try {
+            await input.fill(codeAt(seed, Math.floor(Date.now() / 30_000)))
+          } catch {
+            throw new Error('No se pudo introducir el factor ficticio en el formulario.')
+          }
+          const [verified] = await Promise.all([
+            page.waitForResponse(response => response.url() === login.origin + API + '/access/v1/2fa'
+              && response.request().method() === 'POST'),
+            page.getByRole('button', { name: 'Verificar y entrar', exact: true }).click(),
+          ])
+          expect(verified.ok()).toBe(true)
+        })(),
       ])
-      expect(authenticated.ok() && arrived.ok()).toBe(true)
+      expect(arrived.ok()).toBe(true)
       await page.waitForURL(url => url.origin === selected.origen && !url.pathname.includes('login'))
       await page.goto(selected.origen + selected.vista)
       await page.waitForURL(selected.origen + selected.vista)

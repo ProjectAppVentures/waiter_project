@@ -152,7 +152,7 @@ def observed_receipts(tmp_path):
     return packet, technical, browser, at
 
 
-@pytest.mark.parametrize("mismatch", ("parcial", "actor", "arranque", "contexto", "vencido", "peticion"))
+@pytest.mark.parametrize("mismatch", ("parcial", "actor", "arranque", "contexto", "vencido", "peticion", "segundo_factor"))
 def test_no_certificar_una_entrega_de_producto_incompatible(tmp_path, mismatch):
     # Falla si un contexto ausente, cruzado, vencido o anterior al arranque habilita L.
     packet, technical, browser, at = observed_receipts(tmp_path)
@@ -167,6 +167,8 @@ def test_no_certificar_una_entrega_de_producto_incompatible(tmp_path, mismatch):
         rows["administra"]["sesion_navegador"] = rows["opera"]["sesion_navegador"]
     elif mismatch == "peticion":
         rows["administra"]["solicitud_utc"] = at(8)
+    elif mismatch == "segundo_factor":
+        rows["administra"]["contexto"]["segundo_factor"] = False
     with pytest.raises(ProfileError):
         admission.validate_receipts(packet, technical, browser, at(36 if mismatch == "vencido" else 9))
 

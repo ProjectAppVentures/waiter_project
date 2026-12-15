@@ -282,8 +282,8 @@ def prepare_copy(packet, resources, resource_sha):
             access = {"db_password": secrets.token_urlsafe(32),
                       "accounts": {actor: secrets.token_urlsafe(20) for actor in ACTORS}}
             if config["admission"].get("caso") == "WT-084-C01":
-                from perfil_caso_qa import PLATFORM_ACTORS
-                access["platform"] = {actor: secrets.token_urlsafe(20) for actor in PLATFORM_ACTORS}
+                from perfil_caso_qa import platform_credentials
+                access.update(platform_credentials())
             publish(credentials, access, fd)
         access = private_json(credentials)
         require(isinstance(access.get("db_password"), str) and access["db_password"] and validate_passwords(access.get("accounts")),

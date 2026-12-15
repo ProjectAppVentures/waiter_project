@@ -345,6 +345,9 @@ class Mount:
             "EMAIL_BACKEND": "django.core.mail.backends.filebased.EmailBackend",
             "DINER_DEMO_ENABLED": "false", "DINER_EMAIL_ENABLED": "false",
         }
+        if config.get("admission", {}).get("caso") == "WT-084-C01":
+            from perfil_caso_qa import mfa_environment
+            api_env.update(mfa_environment(private_json(Path(config["credentials_ref"]))))
         front_env = {
             **system, "NODE_ENV": "development", "NEXT_TELEMETRY_DISABLED": "1",
             "NEXT_PUBLIC_WAITER_QA_CENTRAL_HOST": urlsplit(origins["central"]).hostname,

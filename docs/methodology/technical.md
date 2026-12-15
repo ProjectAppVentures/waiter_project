@@ -484,7 +484,9 @@ entrega el paquete privado y el recibo técnico. La referencia de
 acceso contiene sólo los actores del caso. QA abre el `/login`
 ordinario en su navegador titular y acredita cada contexto por
 separado. Opera y Administra usan sesiones distintas del mismo
-origen de Plataforma. Para Historial coteja el pago del corpus en
+origen de Plataforma. Administra completa el segundo factor con
+material ficticio privado de la copia. El recibo comparte su estado.
+Para Historial coteja el pago del corpus en
 el POS del cajero y en MySQL. Los recibos y revisiones compartidas
 usan evidencias saneadas, sin credenciales ni cookies.
 

@@ -1,11 +1,26 @@
 """Datos ficticios y lecturas de admisión de los casos de producto autorizados."""
 
+import base64
+import secrets
 from pathlib import Path
 
 from perfil_caja_cerrada import create
-from seed_perfil_qa import require
+from seed_perfil_qa import matches, require
 
 PLATFORM_ACTORS = {"opera.qa": "operator", "administra.qa": "admin"}
+
+
+def platform_credentials():
+    key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    return {"platform": {actor: secrets.token_urlsafe(20) for actor in PLATFORM_ACTORS},
+            "totp": {"administra.qa": base64.b32encode(secrets.token_bytes(20)).decode()},
+            "master_key_qa": "wt127:" + key}
+
+
+def mfa_environment(access):
+    key = access.get("master_key_qa")
+    require(matches(key, r"wt127:[A-Za-z0-9_-]{43}", 49), "Falta la llave de la copia ficticia de Plataforma.")
+    return {"PAYMENTS_MASTER_KEYS": key, "PAYMENTS_LIVE_ENABLED": "false"}
 
 
 def paid_history(config):
@@ -51,16 +66,21 @@ def paid_history(config):
 
 def platform_modules(config, credentials):
     from django.contrib.auth.hashers import make_password
+    from experience_app.payments.crypto import encrypt
     from tenancy.models import Organization, OrganizationModule, PlatformUser, Restaurant
 
     passwords = credentials.get("platform", {})
     require(set(passwords) == set(PLATFORM_ACTORS) and all(
         isinstance(password, str) and 8 <= len(password) <= 128 for password in passwords.values()),
         "Faltan accesos privados de los dos actores ficticios de Plataforma.")
+    seed = credentials.get("totp", {}).get("administra.qa")
+    require(matches(seed, r"[A-Z2-7]{32}", 32), "Falta el segundo factor ficticio del administrador.")
     for user, role in PLATFORM_ACTORS.items():
+        admin = role == "admin"
         PlatformUser.objects.create(
             username=user, name=f"WT-127 {role}", email=f"{user}@example.test", role=role,
             active=True, activated=True, password=make_password(passwords[user]),
+            two_factor=admin, totp_secret=encrypt({"secret": seed}) if admin else "",
         )
     org = Organization.objects.get(slug=f'{config["namespace"]}-a')
     site = Restaurant.objects.get(organization=org, slug="sede-dos")
@@ -119,7 +139,7 @@ def module_contexts(selectors, scenario):
     for key, selector in selectors.items():
         actor = PlatformUser.objects.get(username=selector["usuario"])
         require(actor.active and actor.activated and actor.role == selector["rol"]
-                and org.slug == selector["organizacion"], "El rol de Plataforma difiere del caso.")
+                and actor.two_factor is selector["segundo_factor"] and org.slug == selector["organizacion"], "El rol de Plataforma difiere del caso.")
         contexts[key] = {**selector, "actor_id": actor.pk, "org_id": str(org.pk), "sede_testigo_id": site.pk,
                          "inventario": True, "excepcion_a2": False}
     require(len({context["actor_id"] for context in contexts.values()}) == len(contexts),

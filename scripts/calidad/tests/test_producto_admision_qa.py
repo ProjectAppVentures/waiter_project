@@ -12,7 +12,6 @@ import pytest
 
 from test_contrato_admision_qa import copy_prefix, product_packet
 from test_lanzador_qa import Fixture, ROOT, docker, write_private
-from test_retoma_qa import receipt_from_chromium
 from test_semilla_admision_qa import cli
 
 
@@ -85,6 +84,8 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
     assert "password" not in path.read_text(encoding="utf-8")
 
     if run_browser:
+        from test_retoma_qa import receipt_from_chromium
+
         receipt, = receipt_from_chromium(
             "producto", {"recibo": technical, "handoff": delivered["paquete_privado"]},
             mount.directory, "wt-127-navegador.json",
