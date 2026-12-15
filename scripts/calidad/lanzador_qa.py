@@ -340,6 +340,7 @@ class Mount:
 
     def services(self, config, password):
         origins = config["origins"]
+        manifest = (config.get("admission") or {}).get("manifest")
         public = [origins[key] for key in ("central", "platform", "menu")] + list(origins["organizations"].values())
         db = config["db"]
         system = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TZ") if key in os.environ}
@@ -355,8 +356,8 @@ class Mount:
             "EMAIL_BACKEND": "django.core.mail.backends.filebased.EmailBackend",
             "DINER_DEMO_ENABLED": "false", "DINER_EMAIL_ENABLED": "false",
         }
-        if self.manifest:
-            api_env.update(self.manifest["destinos"]["entorno"])
+        if manifest:
+            api_env.update(manifest["destinos"]["entorno"])
         front_env = {
             **system, "NODE_ENV": "development", "NEXT_TELEMETRY_DISABLED": "1",
             "NEXT_PUBLIC_WAITER_QA_CENTRAL_HOST": urlsplit(origins["central"]).hostname,
@@ -372,7 +373,7 @@ class Mount:
         for name, argv, cwd, env in versions:
             with self.phase(f"arranque_{name}"):
                 remaining(config, 120)
-                log = Path(self.manifest["logs"][name]) if self.manifest else self.directory / "logs" / f"{name}.log"
+                log = Path(manifest["logs"][name]) if manifest else self.directory / "logs" / f"{name}.log"
                 service = launch(config, name, self.ports[name], argv, cwd, log, env)
                 self.receipt["services"][name] = service
                 self.save()
