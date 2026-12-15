@@ -192,7 +192,7 @@ def validate_product_receipts(packet, technical, browser, checked_at, *, partial
                 and (first_ns is None or (sent if requested is None else requested) <= first_ns <= useful),
                 "Las marcas de petición y carga del navegador difieren de la entrega.")
         measurements[name] = {"solicitud_utc": start, "primera_respuesta_utc": first,
-                              "carga_utc": observed["carga_utc"],
+                              "carga_utc": observed["carga_utc"], "sesion_navegador": session,
                               "solicitud_carga_ns": None if requested is None else useful - requested}
     last = max((row["carga_utc"] for row in measurements.values()), key=instant)
     return {**expected, "R": packet["R"], "I": technical["I"], "F": technical["F"],

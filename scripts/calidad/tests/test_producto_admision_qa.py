@@ -6,12 +6,13 @@ import os
 import secrets
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from test_contrato_admision_qa import copy_prefix, product_packet
+from test_contrato_admision_qa import copy_prefix, digest, product_packet
+from devolucion_admision_qa import measurement_id
 from test_lanzador_qa import Fixture, ROOT, docker, write_private
 from test_semilla_admision_qa import cli
 
@@ -147,13 +148,46 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
         assert certified["R"] == packet["R"] and certified["sha"] == packet["sha"]
         assert certified["duraciones_ns"]["ultima_carga_L"] >= 0
 
-    stopped = mount.result("down", "detenido")
+        usage = mount.directory / "fin-uso-ci.json"
+        returned_at = datetime.now(timezone.utc)
+        used = {"version": 1, "estado": "fin_de_uso", "admision": technical["admision"],
+                "qa": packet["qa"], "R": packet["R"], "utc": returned_at.isoformat(),
+                "manifiesto_sha256": manifest["sha256"], "entrega_sha256": digest(certified),
+                "punto_seguro": "Chromium CI cerró los contextos de la prueba dirigida.",
+                "efectos": {"estado": "conciliados", "evidencia_sha256": "3" * 64},
+                "contextos": {name: {"utc": returned_at.isoformat(), "cerrado": True, "evidencia_sha256": "4" * 64,
+                                     "sesion_navegador": row["sesion_navegador"]}
+                              for name, row in certified["contextos_cargados"].items()}}
+        write_private(usage, used)
+        args = ["devolver", *common, "--recibo", usage]
+        pending = cli(*args)
+        assert pending["estado"] == "pendiente" and "medición" in pending["pendiente"]
+        assert mount.result("status", "listo")["state"] == "listo"
+        measurement = mount.directory / "medicion-ci.json"
+        before = {"admision": technical["admision"], "estabilidad": packet["estabilidad"],
+                  "medicion_previa_id": measurement_id(packet), "evidencia_sha256": "5" * 64,
+                  "utc": datetime.now(timezone.utc).isoformat()}
+        volume_hold = {"recurso": "volumen", "id": mount.volume, "custodio": packet["estabilidad"],
+                       "autorizacion_sha256": "6" * 64, "vence_utc": (returned_at + timedelta(minutes=5)).isoformat()}
+        write_private(measurement, {**before, "retenciones": [volume_hold]})
+        returned = cli(*args, "--medicion-previa", measurement)
+        assert returned["estado"] == "devuelto" and returned["devolucion"]["volumen_en_custodia"] is True
+        assert returned["devolucion"]["retenciones"] == [volume_hold]
+        assert cli(*args) == returned
+        assert cli("recibir-carga", *common, "--recibo", browser) == result
+        stopped = mount.result("status", "detenido")
+    else:
+        stopped = mount.result("down", "detenido")
     assert stopped["state"] == "detenido" and not stopped["stop_issues"]
     assert docker("inspect", "--format", "{{.State.Running}}", stopped["database"]["container_id"]) == "false"
     assert docker("volume", "inspect", "--format", "{{.Name}}", mount.volume) == mount.volume
     mount.result("status", "detenido")
-    event = cli("anotar", "--reparto", packet_path, "--registro", log, "--evento", "devolucion",
-                "--utc", stopped["stopped_at"], "--fuente", "recibo-propio-de-parada-ci")
+    if run_browser:
+        events = json.loads(log.read_text(encoding="utf-8"))["eventos"]
+        event, = (row for row in events if row["evento"] == "devolucion")
+    else:
+        event = cli("anotar", "--reparto", packet_path, "--registro", log, "--evento", "devolucion",
+                    "--utc", stopped["stopped_at"], "--fuente", "recibo-propio-de-parada-ci")
     assert event["evento"] == "devolucion"
     if os.environ.get("CI"):
         results = ROOT / "test-results"
@@ -163,6 +197,7 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
                     "origenes_verificados": verified_origins,
                     "recibo_tecnico_sha256": sha256(path), "navegador": receipt if run_browser else None,
                     "certificacion": certified if run_browser else None,
+                    "recibo_devolucion": returned if run_browser else None,
                     "devolucion": {"evento": event["evento"], "utc": event["hecho_utc"],
                                    "puertos": stopped["ports"], "volumen_en_custodia": True}}
         (results / f'wt-127-{packet["caso"].lower()}-{packet["modalidad"]}.json').write_text(

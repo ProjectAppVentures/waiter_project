@@ -269,6 +269,54 @@ def test_mide_publicacion_peticion_ultima_carga_y_certificacion(tmp_path):
     assert result["origen_evidencia"] == "ci"
 
 
+@pytest.mark.parametrize("mismatch", ("windows", "wsl", "motor", "unidad", "copia", "previo"))
+def test_la_devolucion_windows_exige_saldo_del_mismo_intento(tmp_path, mismatch):
+    # Falla si se ofrece el turno con un listener, una unidad activa o evidencia de otra copia.
+    from devolucion_admision_qa import WINDOWS_UNITS, verify_windows_balance
+
+    packet, _, _, at = observed_receipts(tmp_path)
+    fingerprint = "2" * 64
+    ports = {"frontend": 14379, "api": 18379, "mysql": 13379}
+    manifest = {"sha256": fingerprint, "puertos": ports}
+    unit = "waiter-" + packet["copia"]
+    stage = {"utc": at(10)}
+    balance = {"admision": admission.binding(packet), "estabilidad": packet["estabilidad"],
+               "manifiesto_sha256": fingerprint, "puertos": ports, "utc": at(14), "evidencia_sha256": "3" * 64,
+               "wsl_utc": at(12), "windows_utc": at(13), "listeners_windows": [], "listeners_wsl": [],
+               "cgroup_populated": False, "docker_socket_present": False,
+               "unidades": {name: {"Id": f"{unit}-{name}.service", "ActiveState": "inactive", "MainPID": "0"}
+                            for name in WINDOWS_UNITS},
+               "puente": {"estado": "detenido", "copia": packet["copia"], "sha": packet["sha"],
+                          "manifiesto_sha256": fingerprint, "puertos": [ports["frontend"], ports["api"]],
+                          "utc": at(11)}}
+    verify_windows_balance(packet, manifest, stage, balance, at(15))
+    edits = {"windows": (balance, "listeners_windows", [14379]), "wsl": (balance, "listeners_wsl", [18379]),
+             "motor": (balance, "docker_socket_present", True), "copia": (balance["puente"], "copia", "wt-otra"),
+             "unidad": (balance["unidades"]["engine"], "MainPID", "785"), "previo": (balance, "windows_utc", at(9))}
+    row, key, value = edits[mismatch]
+    row[key] = value
+    with pytest.raises(ProfileError):
+        verify_windows_balance(packet, manifest, stage, balance, at(15))
+
+
+def test_retencion_identifica_custodia_vigencia_y_recurso_propio(tmp_path):
+    # Falla si se adopta un recurso de otra copia o se confunde la vigencia de la reserva.
+    from devolucion_admision_qa import active_retentions
+
+    packet, _, _, at = observed_receipts(tmp_path)
+    config = {"mount_id": packet["copia"], "qualification": {"socket": "unix:///propio.sock"},
+              "admission": {"manifest": {"selectores": {"puente_windows": {"unidad": "waiter-propio"}}}},
+              "db": {"volume": "volumen-propio"}}
+    entry = {"recurso": "copia", "id": packet["copia"], "custodio": packet["estabilidad"],
+             "autorizacion_sha256": "6" * 64, "vence_utc": at(20)}
+    measurement = {"retenciones": [entry]}
+    assert active_retentions(config, measurement, at(19)) == [entry]
+    assert active_retentions(config, measurement, at(20)) == []
+    entry["id"] = "wt-otra-copia"
+    with pytest.raises(ProfileError, match="recurso propio"):
+        active_retentions(config, measurement, at(19))
+
+
 def test_entrada_windows_usa_el_cotejo_de_id_antes_del_puente(tmp_path):
     # Falla si el adaptador admite el ID pausado o requiere tocar el puente para descartarlo.
     packet, _ = product_packet(tmp_path / ".qa-wt022-c01-a01", "WT-022-C01")

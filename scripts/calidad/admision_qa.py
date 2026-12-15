@@ -16,7 +16,7 @@ CONTEXTS = ("mesero", "comensal")
 TESTIGOS = ("otra_mesa", "otra_sede", "otra_organizacion")
 EFECTOS = {"calls", "payments", "payment_attempts", "courses", "mail"}
 EVENTOS = ("D", "I", "F", "preparacion_inicio", "preparacion_fin", "fallo", "reintento",
-           "primer_acto_tecnico", "parada", "devolucion")
+           "primer_acto_tecnico", "fin_uso", "parada", "devolucion")
 ATTACHMENTS = ("tecnico", "navegador")
 TERMINALES = {"fallo", "parada", "devolucion"}
 CONTEXT_FIELDS = {"mesero": ("usuario", "rol", "organizacion", "sede_slug"),
@@ -292,7 +292,8 @@ def load_resources(packet, requested):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("anotar", "certificar", "preparar-copia", "preparar-base", "entregar-accesos", "recibir-carga", "validar"):
+    for action in ("anotar", "certificar", "devolver", "preparar-copia", "preparar-base", "entregar-accesos",
+                   "recibir-carga", "validar"):
         sub = commands.add_parser(action)
         sub.add_argument("--reparto", required=True, type=Path)
         if action not in {"entregar-accesos", "validar"}:
@@ -302,9 +303,12 @@ def main():
         elif action == "entregar-accesos":
             sub.add_argument("--config", required=True, type=Path)
             sub.add_argument("--puente", type=Path)
-        elif action == "recibir-carga":
+        elif action in {"devolver", "recibir-carga"}:
             sub.add_argument("--config", required=True, type=Path)
             sub.add_argument("--recibo", required=True, type=Path)
+            if action == "devolver":
+                sub.add_argument("--medicion-previa", type=Path)
+                sub.add_argument("--saldo", type=Path)
         elif action == "anotar":
             sub.add_argument("--evento", choices=EVENTOS, required=True)
             sub.add_argument("--utc", required=True)
@@ -348,6 +352,15 @@ def main():
 
             config_path = private_path(args.config.absolute())
             result = receive_load(packet, load_mount_config(config_path), config_path, log, args.recibo.absolute())
+        elif args.action == "devolver":
+            from devolucion_admision_qa import return_product
+
+            config_path = private_path(args.config.absolute())
+            measurement = private_path(args.medicion_previa.absolute()) if args.medicion_previa else None
+            balance = private_path(args.saldo.absolute()) if args.saldo else None
+            result = return_product(packet, load_mount_config(config_path, check_runtime=False), config_path, log,
+                                    private_path(args.recibo.absolute()), measurement_path=measurement,
+                                    balance_path=balance)
         elif args.action == "anotar":
             result = record_event(log, packet, args.evento, args.utc, args.fuente)
         else:

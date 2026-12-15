@@ -88,9 +88,11 @@ channel="$state/ingreso-wt127"
 
 if [[ "$mode" == retirar ]]; then
   [[ -f "$receipt" && ! -L "$receipt" ]] || fallar 'Falta la constancia de publicación propia.'
-  read -r saved_owner front api saved_manifest < "$receipt"
+  read -r saved_owner front api saved_manifest saved_candidate < "$receipt"
   [[ "$saved_owner" == "$mount_owner" && "$front" =~ ^[0-9]+$ && "$api" =~ ^[0-9]+$ ]] ||
     fallar 'El recibo difiere de la reserva vigente.'
+  [[ -z "$saved_manifest" || "$saved_manifest" =~ ^[a-f0-9]{64}$ ]] || fallar 'La huella de publicación difiere.'
+  [[ -z "$saved_candidate" || "$saved_candidate" =~ ^[a-f0-9]{40}$ ]] || fallar 'El SHA de publicación difiere.'
   for service in "$outside" "$inside"; do
     if [[ "$(systemctl show "$service" -p LoadState --value)" == loaded ]]; then
       systemctl stop "$service"
@@ -99,8 +101,8 @@ if [[ "$mode" == retirar ]]; then
   done
   [[ -z "$(ss -ltnH "( sport = :$front or sport = :$api )")" ]] || fallar 'Un puerto sigue ocupado.'
   [[ ! -S "$channel/frontend.sock" && ! -S "$channel/api.sock" ]] || fallar 'Quedan sockets sin devolver.'
-  printf '{"estado":"detenido","copia":"%s","utc":"%s","puertos":[%s,%s]}\n' \
-    "$mount_id" "$(date -u +%FT%T.%NZ)" "$front" "$api"
+  printf '{"estado":"detenido","copia":"%s","utc":"%s","puertos":[%s,%s],"manifiesto_sha256":"%s","sha":"%s"}\n' \
+    "$mount_id" "$(date -u +%FT%T.%NZ)" "$front" "$api" "$saved_manifest" "$saved_candidate"
   exit
 fi
 
@@ -182,7 +184,7 @@ loopback_ready "$front" && loopback_ready "$api" ||
   fallar 'Faltan los listeners loopback de la copia.'
 systemctl is-active --quiet "$inside"
 systemctl is-active --quiet "$outside"
-printf '%s %s %s %s\n' "$owner" "$front" "$api" "$manifest_sha" > "$receipt"
+printf '%s %s %s %s %s\n' "$owner" "$front" "$api" "$manifest_sha" "$candidate" > "$receipt"
 trap - EXIT
 printf '{"estado":"publicado","copia":"%s","sha":"%s","utc":"%s","puertos":[%s,%s],"manifiesto_sha256":"%s"}\n' \
   "$mount_id" "$candidate" "$(date -u +%FT%T.%NZ)" "$front" "$api" "$manifest_sha"
