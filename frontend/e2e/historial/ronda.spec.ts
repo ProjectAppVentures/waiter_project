@@ -5,7 +5,7 @@ import { expect, test as browserTest, type Locator, type Page, type Response } f
 
 import type { CoreOrder } from '@/lib/services/core/sales'
 
-import { createPaidHistory, expectNoHorizontalDocumentOverflow, expectReachable } from '../helpers/ronda'
+import { createPaidHistory, expectNoHorizontalDocumentOverflow, expectReachable, signInPosFixture } from '../helpers/ronda'
 import { test } from '../helpers/rondaFixture'
 import { RONDA_VIEWPORTS } from '../helpers/viewports'
 
@@ -87,22 +87,8 @@ function urlDeAPI(page: Page, path: string) {
   return new URL(PREFIJO_POS + path, page.url()).href
 }
 
-// La fixture obtiene una sesión real en el ámbito de la organización sintética de esta ejecución.
-async function autenticar(page: Page, org: string, actor: ActorHistorial, destino: string) {
-  const origin = new URL(process.env.POS_URL ?? 'http://127.0.0.1:3117')
-  origin.hostname = org + '.localhost'
-  const session = await page.request.post(new URL(PREFIJO_POS + 'auth/login', origin).href, {
-    headers: { 'X-Waiter-Org': org },
-    data: { login: actor.login, password: actor.password },
-  })
-  expect(session.status()).toBe(200)
-  expect(await session.json()).toMatchObject({ account: { id: actor.id } })
-  await page.goto(new URL('/login', origin).href)
-  await expect(page).toHaveURL(new URL(destino, origin).href, { timeout: 30_000 })
-}
-
 async function entrarCajero(page: Page, data: FixtureHistorial) {
-  await autenticar(page, data.org, data.cashier, '/pedidos')
+  await signInPosFixture(page, data.org, data.cashier, '/pedidos')
   const sesion = await page.request.get(urlDeAPI(page, 'auth/me'), { headers: { 'X-Waiter-Org': data.org } })
   expect(sesion.status()).toBe(200)
   expect(await sesion.json()).toMatchObject({
@@ -111,7 +97,7 @@ async function entrarCajero(page: Page, data: FixtureHistorial) {
 }
 
 async function delegarHistorial(page: Page, data: FixtureHistorial) {
-  await autenticar(page, data.org, data.owner, '/organizacion')
+  await signInPosFixture(page, data.org, data.owner, '/organizacion')
   const headers = { 'X-Waiter-Org': data.org }
   const configuracion = await page.request.get(urlDeAPI(page, 'settings?restaurant_id=' + data.restaurant), { headers })
   expect(configuracion.status()).toBe(200)
