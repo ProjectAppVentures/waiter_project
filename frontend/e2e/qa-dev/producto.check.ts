@@ -153,9 +153,16 @@ test('WT-127 acredita las cargas independientes del caso de producto', async ({ 
           ])
           expect(authenticated.ok()).toBe(true)
           if (!selected.segundo_factor) return
+          const challenge = await authenticated.json() as {
+            destinations: { kind: string; role: string; two_factor?: boolean; challenge?: string }[]
+          }
+          expect(challenge.destinations.map(destination => ({
+            kind: destination.kind, role: destination.role, factor: destination.two_factor === true,
+            challenge: Boolean(destination.challenge),
+          }))).toEqual([{ kind: 'platform', role: selected.rol, factor: true, challenge: true }])
           const seed = access.totp?.[selected.usuario]
           if (!seed || Date.now() >= Date.parse(handoff.vence_utc)) throw new Error('Falta el factor ficticio vigente.')
-          const input = page.getByLabel('Código de 6 dígitos', { exact: true })
+          const input = page.getByLabel('Código de verificación', { exact: true })
           await expect(input).toBeVisible()
           try {
             await input.fill(codeAt(seed, Math.floor(Date.now() / 30_000)))
