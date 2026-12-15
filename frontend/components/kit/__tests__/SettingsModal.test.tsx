@@ -1,10 +1,11 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { NextIntlClientProvider } from 'next-intl'
+import type { ComponentProps } from 'react'
 
 import { SettingsModal } from '@/components/kit/SettingsModal'
 import { messages } from '@/lib/i18n/messages'
-import { getEmployeeProfile, getNotifyPrefs, setNotifyPrefs } from '@/lib/services/employees'
+import { getEmployeeProfile, getNotifyPrefs, setNotifyPrefs, type EmployeeProfile } from '@/lib/services/employees'
 import { changePassword } from '@/lib/services/session'
 import { useAuthStore } from '@/lib/stores/authStore'
 
@@ -15,7 +16,14 @@ jest.mock('@/lib/services/employees', () => ({
 jest.mock('@/lib/services/session', () => ({ currentUser: jest.fn(), getOpenSession: jest.fn(), login: jest.fn(), logout: jest.fn(), changePassword: jest.fn(async () => true) }))
 jest.mock('@/lib/services/cashRegister', () => ({ openRegister: jest.fn() }))
 
-const wrap = (ui: React.ReactElement) => render(<NextIntlClientProvider locale="es" messages={messages}>{ui}</NextIntlClientProvider>)
+const wrap = (ui: React.ReactElement, onError?: ComponentProps<typeof NextIntlClientProvider>['onError']) =>
+  render(<NextIntlClientProvider locale="es" messages={messages} onError={onError}>{ui}</NextIntlClientProvider>)
+
+const employeeProfile: EmployeeProfile = {
+  id: 2, name: 'Sofía Mesera', code: 'WT-0001', phone: '300', email: null, address: 'Calle 10',
+  joiningDate: '2025-01-01', accessRole: 'waiter', employmentStatus: 'full_time', manager: 'Administrator',
+  jobTitle: null, shift: { from: 10, to: 14 },
+}
 const modal = (onLogout = async () => undefined) => <SettingsModal open onClose={() => undefined} user={{ name: 'Ana', role: 'admin' }} restaurant="" onLogout={onLogout} />
 beforeEach(() => {
   localStorage.clear(); delete document.documentElement.dataset.theme
@@ -23,7 +31,7 @@ beforeEach(() => {
     user: { uid: 7, name: 'Ana', companyId: 1, role: 'admin' },
     employee: { id: 2, name: 'Sofía Mesera', code: 'WT-0001', role: 'waiter', shift: { from: 10, to: 14 }, userId: null, checkIn: new Date(Date.now() - 65_000).toISOString(), attendanceId: 9, sessionEnds: null },
   })
-  ;(getEmployeeProfile as jest.Mock).mockResolvedValue({ id: 2, name: 'Sofía Mesera', code: 'WT-0001', phone: '300', email: null, address: 'Calle 10', joiningDate: '2025-01-01', accessRole: 'waiter', employmentStatus: 'full_time', manager: 'Administrator', jobTitle: null, shift: { from: 10, to: 14 } })
+  jest.mocked(getEmployeeProfile).mockResolvedValue(employeeProfile)
   ;(getNotifyPrefs as jest.Mock).mockResolvedValue({ kitchen_popup: true, kitchen_sound: true, inventory_popup: true, inventory_sound: true, system_popup: true, system_sound: true })
 })
 
@@ -73,10 +81,12 @@ it('shows the shift time and a one-row logout that asks before closing', async (
   wrap(modal(onLogout))
   expect(screen.getByText('En turno')).toBeInTheDocument()
   const logout = screen.getByRole('button', { name: 'Cerrar sesión' })
-  expect(logout.querySelector('svg')).toBeInTheDocument()
+  expect(logout.firstElementChild?.tagName.toLowerCase()).toBe('svg')
+  expect(logout.firstElementChild).toHaveAttribute('aria-hidden', 'true')
   expect(logout).toHaveClass('h-11')
   await userEvent.click(logout)
-  expect(onLogout).not.toHaveBeenCalled()
+  expect(screen.getByRole('dialog', { name: '¿Cerrar sesión?' })).toBeVisible()
+  expect(onLogout).toHaveBeenCalledTimes(0)
 })
 
 // Falla si un toggle de notificaciones no guarda la preferencia en la cuenta propia.
@@ -90,12 +100,33 @@ it('notification toggles are saved on the el servidor user', async () => {
   expect(sound).not.toBeChecked()
 })
 
-// Falla si "Cerrar sesión" sale sin confirmar o si la confirmación no llama a onLogout.
-it('logout asks for confirmation before calling onLogout', async () => {
+// Falla si el perfil del cajero pierde el texto del turno o si cancelar o confirmar altera el cierre de sesión.
+it.each([
+  { escenario: 'con turno', shift: { from: 10, to: 14 }, label: '10:00 a. m. – 2:00 p. m.' },
+  { escenario: 'sin turno', shift: null, label: 'Sin horario' },
+])('muestra el perfil del cajero $escenario y pide confirmación al salir', async ({ shift, label }) => {
+  jest.mocked(getEmployeeProfile).mockResolvedValueOnce({ ...employeeProfile, accessRole: 'cashier', shift })
+  const onError = jest.fn()
   const onLogout = jest.fn(async () => undefined)
-  wrap(modal(onLogout))
-  await userEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }))
-  expect(onLogout).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', { name: 'Sí, salir' }))
-  expect(onLogout).toHaveBeenCalled()
+  const missingShift = expect.objectContaining({
+    code: 'MISSING_MESSAGE',
+    message: expect.stringContaining('account.employee.noShift'),
+  })
+
+  wrap(modal(onLogout), onError)
+  expect(await screen.findByText(label, { exact: true })).toBeInTheDocument()
+  expect(screen.getByText('Cajero', { exact: true })).toBeInTheDocument()
+
+  const logout = screen.getByRole('button', { name: 'Cerrar sesión' })
+  await userEvent.click(logout)
+  const confirmation = () => screen.getByRole('dialog', { name: '¿Cerrar sesión?' })
+  await userEvent.click(within(confirmation()).getByRole('button', { name: 'No, volver' }))
+  expect(screen.queryByRole('dialog', { name: '¿Cerrar sesión?' })).not.toBeInTheDocument()
+  expect(screen.getByText(label, { exact: true })).toBeInTheDocument()
+  expect(onLogout).toHaveBeenCalledTimes(0)
+
+  await userEvent.click(logout)
+  await userEvent.click(within(confirmation()).getByRole('button', { name: 'Sí, salir' }))
+  expect(onLogout).toHaveBeenCalledTimes(1)
+  expect(onError).not.toHaveBeenCalledWith(missingShift)
 })

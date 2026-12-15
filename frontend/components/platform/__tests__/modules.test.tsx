@@ -45,6 +45,31 @@ it('módulos por organización y por local, con su origen y sus dependencias', a
   await waitFor(() => expect(changeOrganizationModules).toHaveBeenLastCalledWith('burger-house', { key: 'asistente_menu', restaurant_id: null, clear: true }))
 })
 
+it.each([
+  ['burger-house', ['Poblado', 'Laureles']],
+  ['cliente-b', ['B1']],
+] as const)('WT-126 alinea cada celda de Módulos con la sede en %s', async (slug, names) => {
+  const restaurants = names.map((name, i) => ({
+    id: 7 + i, name, modules: i === 0 ? data.restaurants[0].modules : [],
+  }))
+  jest.mocked(organizationModules).mockResolvedValueOnce({ ...data, restaurants } as never)
+  render(<OrganizationModulesPanel slug={slug} canEdit />)
+
+  const table = within(await screen.findByRole('table', { name: 'Módulos por local' }))
+  const columns = ['Módulo', 'Organización', ...names]
+  const cellsByRow = table.getAllByRole('row').slice(1).map((row) => ({
+    row, cells: within(row).getAllByRole('cell'),
+  }))
+
+  expect(table.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(columns)
+  expect(cellsByRow.map(({ cells }) => cells.length)).toEqual(data.catalog.map(() => columns.length))
+  expect(cellsByRow.flatMap(({ row, cells }) => cells.filter((cell) => cell.parentElement !== row))).toEqual([])
+  const assistant = table.getByRole('row', { name: /Asistente en el menú/ })
+  const assistantCells = within(assistant).getAllByRole('cell')
+  expect(within(assistantCells[2]).getByRole('switch', { name: /Asistente en el menú ·/ })).toHaveAccessibleName('Asistente en el menú · ' + names[0])
+  expect(assistantCells.slice(3).map((cell) => cell.textContent)).toEqual(names.slice(1).map(() => '—'))
+})
+
 // Falla si quien solo opera la plataforma puede cambiar módulos.
 it('solo lectura para quien opera', async () => {
   render(<OrganizationModulesPanel slug="burger-house" canEdit={false} />)

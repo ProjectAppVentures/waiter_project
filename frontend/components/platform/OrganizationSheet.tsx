@@ -23,22 +23,36 @@ const when = (iso: string) => new Date(iso).toLocaleString('es-CO', { dateStyle:
 
 // Plan T0: la ficha de un cliente. Plan y datos, suspender o reactivar, reenviar la invitación al dueño, sus restaurantes
 // y lo que ha pasado con la cuenta.
-export function OrganizationSheet({ slug, justCreated = false }: { slug: string; justCreated?: boolean }) {
+interface OrganizationSheetProps { slug: string; justCreated?: boolean }
+
+export function OrganizationSheet(props: OrganizationSheetProps) {
+  return <OrganizationSheetContent key={props.slug} {...props} />
+}
+
+function OrganizationSheetContent({ slug, justCreated = false }: OrganizationSheetProps) {
   const role = usePlatformStore((s) => s.user?.role)
-  const [data, setData] = useState<OrganizationDetail | null>(null)
+  const [loaded, setLoaded] = useState<{ data: OrganizationDetail; version: number } | null>(null)
+  const [readError, setReadError] = useState<{ message: string; version: number } | null>(null)
   const [editing, setEditing] = useState(false), [suspending, setSuspending] = useState(false), [reason, setReason] = useState('')
   const [error, setError] = useState(''), [notice, setNotice] = useState(justCreated ? 'Cliente creado. Al dueño le enviamos su invitación por correo.' : '')
   const [version, setVersion] = useState(0)
   useEffect(() => {
     let alive = true
-    getOrganization(slug).then((d) => { if (alive) setData(d) }).catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : 'No se pudo leer el cliente.') })
+    getOrganization(slug).then((data) => {
+      if (alive) setLoaded({ data, version })
+    }).catch((e: unknown) => {
+      if (alive) setReadError({ message: e instanceof Error ? e.message : 'No se pudo leer el cliente.', version })
+    })
     return () => { alive = false }
   }, [slug, version])
+  const refresh = () => setVersion((v) => v + 1)
   const act = async (run: () => Promise<unknown>, done: string) => {
     setError(''); setNotice('')
-    try { await run(); setNotice(done); setVersion((v) => v + 1) } catch (e) { setError(e instanceof Error ? e.message : 'No se pudo completar.') }
+    try { await run(); setNotice(done); refresh() } catch (e) { setError(e instanceof Error ? e.message : 'No se pudo completar.') }
   }
-  if (!data) return error ? <p role="alert" className="text-danger">{error}</p> : <p role="status" className="text-soft">Cargando…</p>
+  const readFailure = readError?.version === version ? readError.message : ''
+  if (!loaded) return readFailure ? <p role="alert" className="text-danger">{readFailure}</p> : <p role="status" className="text-soft">Cargando…</p>
+  const { data } = loaded
   const { organization: o, owner, restaurants, audit } = data
   const item = (label: string, value: React.ReactNode) => <div><dt className="text-[13px] text-soft">{label}</dt><dd className="text-[15px] font-medium">{value || '—'}</dd></div>
   return (
@@ -90,13 +104,19 @@ export function OrganizationSheet({ slug, justCreated = false }: { slug: string;
           {restaurants.length === 0 ? <p className="text-soft">El dueño todavía no ha creado ninguno.</p>
             : <ul className="flex flex-col gap-1">{restaurants.map((r) => <li key={r.id} className="flex justify-between text-[15px]"><span className="font-medium">{r.name}</span><span className="text-dim">{r.slug}</span></li>)}</ul>}</section>
       </div>
-      <OrganizationModulesPanel slug={o.slug} canEdit={role === 'admin'} />
+      <OrganizationModulesPanel slug={o.slug} canEdit={role === 'admin'} onSaved={refresh} />
       <OrganizationUsagePanel slug={o.slug} />
       <OrganizationCreditsPanel slug={o.slug} canEdit={role === 'admin'} />
       <OrganizationSupportPanel slug={o.slug} />
-      <section className="rounded-lg border border-border p-5"><h2 className="text-[17px] font-semibold mb-3">Historial</h2>
-        {audit.length === 0 ? <p className="text-soft">Sin movimientos.</p> : <ul className="flex flex-col gap-2">{audit.map((a) => (
-          <li key={a.id} className="flex flex-wrap justify-between gap-x-4 text-[14px]"><span>{ACTION[a.action] ?? a.action}{a.actor && <span className="text-soft"> · {a.actor.name}</span>}</span><span className="text-dim">{when(a.at)}</span></li>))}</ul>}</section>
+      <section aria-label="Historial" className="rounded-lg border border-border p-5">
+        <h2 className="text-[17px] font-semibold mb-3">Historial</h2>
+        {readFailure ? <p role="alert" className="text-danger">{readFailure}</p>
+          : loaded.version !== version ? <p role="status" className="text-soft">Actualizando historial…</p>
+          : audit.length === 0 ? <p className="text-soft">Sin movimientos.</p>
+          : <ul className="flex flex-col gap-2">{audit.map((a) => (
+            <li key={a.id} className="flex flex-wrap justify-between gap-x-4 text-[14px]"><span>{ACTION[a.action] ?? a.action}{a.actor && <span className="text-soft"> · {a.actor.name}</span>}</span><span className="text-dim">{when(a.at)}</span></li>
+          ))}</ul>}
+      </section>
       {editing && <EditModal detail={data} admin={role === 'admin'} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); void act(async () => undefined, 'Cambios guardados.') }} />}
       {/* Suspender pide el motivo: queda en el historial y se lo mostramos al dueño si escribe a ProjectApp. */}
       {suspending && (

@@ -160,24 +160,69 @@ def test_segundo_local_requiere_multisucursal():
 # Falla si el operador escribe módulos, un local ajeno entra en la excepción o quitarla pierde el origen.
 def test_contrato_plataforma_y_permisos():
     from .helpers import platform_client, platform_user
+
     org = organization()
-    local = restaurant(org)
-    ajeno = restaurant(organization('ajena'))
-    ruta = f'/api/platform/v1/organizations/{org.slug}/modules'
+    poblado = restaurant(org, 'poblado')
+    laureles = restaurant(org, 'laureles')
+    ajena = organization('ajena')
+    ajeno = restaurant(ajena, 'testigo')
+    ficha = f'/api/platform/v1/organizations/{org.slug}'
+    ficha_ajena = f'/api/platform/v1/organizations/{ajena.slug}'
+    ruta = f'{ficha}/modules'
+
+    def inventario(response, sede):
+        assert response.status_code == 200
+        local = next(row for row in response.json()['restaurants'] if row['id'] == sede.pk)
+        return next(modulo for modulo in local['modules'] if modulo['key'] == 'inventario')
+
     operador = platform_client(platform_user('operator'))
     assert operador.get(ruta).status_code == 200
+    assert operador.get(ficha).status_code == 200
     assert operador.patch(ruta, {'key': 'inventario', 'active': False}, format='json').status_code == 403
-    cliente = platform_client(platform_user(username='administrador'))
-    assert cliente.patch(ruta, {'key': 'inventario', 'active': False, 'restaurant_id': ajeno.pk}, format='json').status_code == 404
-    body = {'key': 'inventario', 'active': False, 'restaurant_id': local.pk, 'notes': 'Piloto'}
+
+    admin = platform_user(username='administrador')
+    cliente = platform_client(admin)
+    intento_ajeno = {'key': 'inventario', 'active': False, 'restaurant_id': ajeno.pk}
+    assert cliente.patch(ruta, intento_ajeno, format='json').status_code == 404
+    rechazo = cliente.patch(ruta, {'key': 'menu_comensal', 'active': False}, format='json')
+    assert rechazo.status_code == 409 and rechazo.json()['error'] == 'module_dependency'
+
+    body = {'key': 'inventario', 'active': False, 'restaurant_id': poblado.pk, 'notes': 'Piloto'}
     resultado = cliente.patch(ruta, body, format='json')
-    assert resultado.status_code == 200
-    fila = next(r for r in resultado.json()['restaurants'][0]['modules'] if r['key'] == 'inventario')
+    fila = inventario(resultado, poblado)
     assert fila['source'] == 'restaurant' and not fila['active'] and fila['notes'] == 'Piloto'
-    resultado = cliente.patch(ruta, {'key': 'inventario', 'restaurant_id': local.pk, 'clear': True}, format='json')
-    fila = next(r for r in resultado.json()['restaurants'][0]['modules'] if r['key'] == 'inventario')
+    assert inventario(resultado, laureles)['active']
+    assert inventario(cliente.get(f'{ficha_ajena}/modules'), ajeno)['active']
+
+    vencimiento = timezone.now() - timedelta(days=1)
+    asistente = {'key': 'asistente_menu', 'active': True, 'restaurant_id': None, 'ends': vencimiento.isoformat()}
+    assert cliente.patch(ruta, asistente, format='json').status_code == 200
+    assert OrganizationModule.objects.get(organization=org, restaurant=None, key='asistente_menu').ends == vencimiento
+
+    retiro = {'key': 'inventario', 'restaurant_id': poblado.pk, 'clear': True}
+    resultado = cliente.patch(ruta, retiro, format='json')
+    fila = inventario(resultado, poblado)
     assert fila['source'] == 'plan' and fila['active']
-    assert PlatformAudit.objects.filter(action='module_change').count() == 2
+    assert inventario(resultado, laureles)['active']
+    assert inventario(cliente.get(f'{ficha_ajena}/modules'), ajeno)['active']
+
+    movimientos = list(PlatformAudit.objects.filter(action='module_change').order_by('-at', '-id'))
+    assert [(row.organization_id, row.actor_id, row.detail['key'], row.detail['restaurant_id']) for row in movimientos] == [
+        (org.pk, admin.pk, 'inventario', poblado.pk),
+        (org.pk, admin.pk, 'asistente_menu', None),
+        (org.pk, admin.pk, 'inventario', poblado.pk),
+    ]
+    assert movimientos[0].detail == retiro
+    assert movimientos[1].detail['ends'] == vencimiento.isoformat()
+    assert movimientos[2].detail['active'] is False
+
+    detalle = cliente.get(ficha)
+    assert detalle.status_code == 200
+    assert [(row['id'], row['actor'], row['detail']) for row in detalle.json()['audit']] == [
+        (row.pk, admin.pk, row.detail) for row in movimientos
+    ]
+    testigo = cliente.get(ficha_ajena)
+    assert testigo.status_code == 200 and testigo.json()['audit'] == []
 
 
 # Falla si una app que no usa can devuelve datos de un módulo apagado.

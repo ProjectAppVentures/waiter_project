@@ -18,7 +18,8 @@
     "here": "Este dispositivo: {name}"
   },
   "employee": {
-    "loading": "Cargando…"
+    "loading": "Cargando…",
+    "noShift": "Sin horario"
   },
   "mockup": {
     "greeting": "Buenos días",
