@@ -166,8 +166,11 @@ def receipt_wt130(venue_id):
 
 @transaction.atomic
 def seed_layout():
-    org = Organization.objects.get(slug='qa-x0')
+    from kitchen.services import transition
+
     suffix = uuid4().hex[:8]
+    org = Organization.objects.create(slug=f'wt119-{suffix}', name='Salón de prueba WT-119', status='active')
+    owner = Account.objects.create(organization=org, username='dueno', name='Dueño QA WT-119', role='owner', activated=True)
     venue = Restaurant.objects.create(organization=org, slug=f'wt119-poblado-{suffix}', name='Poblado WT-119')
     seed_restaurant(venue)
     first = venue.floors.get()
@@ -186,12 +189,26 @@ def seed_layout():
         row.categories.add(category)
         return {'id': row.pk, 'name': row.name}
 
+    free, occupied = mesa(first, 1, 40), mesa(first, 2, 220)
+    plated, billing = mesa(second, 3, 40), mesa(second, 4, 220)
+    arepa = product('Arepa de prueba M-02', 16000)
+    bowl = product('Bowl de prueba M-02', 19000)
+    waiter = waiter_at(venue, f'sofia.wt119.{suffix}', 'Sofía WT-119')
+    shift = CashShift.objects.create(restaurant=venue, opened_by=owner, opening_cash=50_000, opening_notes='QA WT-119')
+    draft = draft_layout(venue.pk, waiter['id'], occupied['tableId'], arepa['id'])
+    cooked, _ = create_order(owner, {
+        'restaurant_id': venue.pk, 'uuid': str(uuid4()), 'service': 'dine_in',
+        'table_id': plated['tableId'], 'fire': True,
+        'lines': [{'uuid': str(uuid4()), 'product_id': bowl['id'], 'qty': 1, 'note': 'Listo en el otro piso'}],
+    })
+    transition(list(cooked.lines.select_related('order').all()), 'ready')
+    Table.objects.filter(pk=billing['tableId']).update(call='bill', call_at=timezone.now())
     return {
+        'organization': org.slug, 'shift': shift.pk, 'draft': draft,
+        'ready': {'id': cooked.pk, 'course': cooked.courses.get().pk},
         'floors': [{'id': f.pk, 'name': f.name} for f in (first, second)],
-        'free': mesa(first, 1, 40), 'occupied': mesa(first, 2, 220),
-        'plated': mesa(second, 3, 40), 'billing': mesa(second, 4, 220),
-        'arepa': product('Arepa de prueba M-02', 16000), 'bowl': product('Bowl de prueba M-02', 19000),
-        'waiter': waiter_at(venue, f'sofia.wt119.{suffix}', 'Sofía WT-119'),
+        'free': free, 'occupied': occupied, 'plated': plated, 'billing': billing,
+        'arepa': arepa, 'bowl': bowl, 'waiter': waiter,
     }
 
 
