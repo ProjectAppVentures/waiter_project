@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
+    'qa/wt-qa-20261214': ['frontend/components/kit/__tests__/SettingsModal.test.tsx'],
     'test/wt-004-c01-cobertura-qa-dev': [
         'experience/sales/tests/views/test_wt121_customer_create.py',
         'frontend/components/orders/__tests__/OrderWizard.test.tsx',
