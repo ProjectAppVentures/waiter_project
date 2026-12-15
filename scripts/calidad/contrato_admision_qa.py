@@ -7,10 +7,16 @@ import stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from seed_perfil_qa import PRODUCT_PROFILE, SLUG, matches, private_path, remaining, require, validate_origins
+from seed_perfil_qa import (PRODUCT_PROFILE, SLUG, deadline_utc, matches, private_path, remaining, require,
+                            validate_origins)
 
 VERSION = 2
 WINDOWS_QA_ROOT = Path("/home/dev-env/webapps/.wt/waiter_project")
+MYSQL_DIGEST = r"mysql@sha256:[a-f0-9]{64}"
+PRODUCT_IO = {
+    "PAYMENTS_LIVE_ENABLED": "false", "DINER_EMAIL_ENABLED": "false", "DINER_DEMO_ENABLED": "false",
+    "EMAIL_BACKEND": "django.core.mail.backends.filebased.EmailBackend",
+}
 CASES = {
     "WT-022-C01": {"perfil": "historial-pagado", "caja": "abierta", "pedido": "pagado", "salidas": "simuladas"},
     "WT-084-C01": {"perfil": "modulos-plataforma", "inventario": True, "excepcion_a2": False, "salidas": "simuladas"},
@@ -72,9 +78,41 @@ def validate_product_state(value, mount, system):
     return state
 
 
+def product_manifest(config, *, release, qa, image):
+    """Proyección única de los selectores de esta copia, sin credenciales."""
+    admission = config["admission"]
+    state = Path(config["state_dir"])
+    copy = config["mount_id"]
+    route = admission["windows"]
+    require(deadline_utc(release) <= deadline_utc(admission["operational_deadline_utc"])
+            and matches(qa, r"[A-Za-z0-9][A-Za-z0-9._-]*", 80)
+            and matches(image, MYSQL_DIGEST, 77), "El manifiesto requiere R, titular QA e imagen nominada.")
+    selectors = {
+        "lanzador": {"copia": copy, "sha": config["sha"], "checkout": config["checkout"], "estado": str(state)},
+        "verificador_imagen": {"copia": copy, "imagen": image, **config["qualification"]},
+        "puente_windows": {"copia": copy, "unidad": f"waiter-{copy}", "estado": str(state),
+                           "central": config["origins"]["central"], **route},
+    }
+    body = {
+        "version": 1, "proyecto": "Waiter", "R": release, "qa": qa, "titular": config["owner"],
+        "admision": {**{key: admission[key] for key in ("caso", "reparto", "intento")},
+                     "copia": copy, "sha": config["sha"]},
+        "reparto_sha256": admission["reparto_sha256"], "recursos_sha256": admission["recursos_sha256"],
+        "vence_utc": admission["operational_deadline_utc"], "namespace": config["namespace"],
+        "perfil": {"nombre": config["profile"], "version": config["profile_version"], "datos": admission["datos"]},
+        "origenes": config["origins"], "contextos": admission["contextos"], "semilla": admission["seed"],
+        "puertos": {**route["puertos"], "mysql": config["db"]["port"]},
+        "mysql": {key: value for key, value in config["db"].items() if key != "container_id"},
+        "logs": {key: str(state / "logs" / f"{key}.log") for key in ("api", "frontend")},
+        "destinos": {"entorno": PRODUCT_IO, "mail": str(state / "mail"), "media": str(state / "media")},
+        "selectores": selectors,
+    }
+    return {**body, "sha256": digest(body)}
+
+
 def validate_product_config(config):
     admission = config.get("admission")
-    require(isinstance(admission, dict) and set(admission) == {
+    require(isinstance(admission, dict) and admission.keys() - {"manifest"} == {
         "reparto", "intento", "seed", "operational_deadline_utc", "caso", "contextos", "datos",
         "windows", "reparto_sha256", "recursos_sha256",
     }, "Falta el contrato de admisión de producto.")
@@ -89,6 +127,12 @@ def validate_product_config(config):
             "La ruta que consume Windows no coincide con la reserva.")
     require(all(matches(admission[key], r"[a-f0-9]{64}", 64) for key in ("reparto_sha256", "recursos_sha256")),
             "Faltan las huellas de reparto y recursos.")
+    if "manifest" in admission:
+        manifest = admission["manifest"]
+        require(isinstance(manifest, dict), "Falta el manifiesto propio de la copia.")
+        expected = product_manifest(config, release=manifest["R"], qa=manifest["qa"],
+                                    image=manifest["selectores"]["verificador_imagen"]["imagen"])
+        require(digest(manifest) == digest(expected), "El manifiesto difiere de los selectores efectivos de la copia.")
 
 
 def check_owner(state, owner):
@@ -124,7 +168,7 @@ def product_fields(packet, resources, resource_sha):
             "Los puertos FE, API y MySQL no coinciden con la reserva de la copia.")
     require(resources.get("version") == 1 and resources.get("sha") == packet["sha"]
             and packet["recursos"]["sha256"] == resource_sha
-            and matches(resources.get("imagen_mysql"), r"mysql@sha256:[a-f0-9]{64}", 77)
+            and matches(resources.get("imagen_mysql"), MYSQL_DIGEST, 77)
             and reserve["socket_privado"] == resources["motor"]["socket"],
             "La imagen, el SHA o el motor no corresponden a los recursos nominados.")
     plan = packet["semilla"]
@@ -155,9 +199,15 @@ def match_product_mount(packet, config):
             and packet["sha"] == config["sha"] and packet["copia"] == config["mount_id"]
             and packet["estabilidad"] == config["owner"] and admission.get("reparto_sha256") == digest(packet),
             "La copia o el SHA no corresponden al reparto de producto acreditado.")
+    manifest = admission.get("manifest")
+    require(not manifest or (manifest["R"], manifest["qa"]) == (packet["R"], packet["qa"]),
+            "El manifiesto no corresponde al R o QA titular del reparto.")
 
 
 def product_seal(config):
     admission = config["admission"]
-    return {**{key: admission[key] for key in ("reparto", "intento", "caso", "reparto_sha256")},
-            "sha": config["sha"], "recursos": admission["recursos_sha256"]}
+    proof = {**{key: admission[key] for key in ("reparto", "intento", "caso", "reparto_sha256")},
+             "sha": config["sha"], "recursos": admission["recursos_sha256"]}
+    if "manifest" in admission:
+        proof["manifiesto_sha256"] = admission["manifest"]["sha256"]
+    return proof

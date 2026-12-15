@@ -83,6 +83,13 @@ def test_el_cotejo_de_producto_no_crea_la_copia(state_root, monkeypatch, case):
     assert config["admission"]["windows"] == packet["windows"]
     assert config["admission"]["contextos"] == packet["contextos"]
     assert config["profile"] == PRODUCT_PROFILE
+    manifest = config["admission"]["manifest"]
+    assert manifest == recipe.preflight_config(packet, resources, RESOURCES_SHA)["admission"]["manifest"]
+    assert manifest["R"] == packet["R"] and manifest["qa"] == packet["qa"]
+    assert manifest["selectores"]["verificador_imagen"]["imagen"] == resources["imagen_mysql"]
+    assert manifest["selectores"]["puente_windows"]["puertos"] == packet["windows"]["puertos"]
+    assert manifest["logs"]["api"] == str(state / "logs" / "api.log")
+    assert contract.product_seal(config)["manifiesto_sha256"] == manifest["sha256"]
     assert contract.validate_product_state(str(state), packet["copia"], "wsl2") == state
     assert not state.exists()
 
@@ -112,6 +119,53 @@ def test_corte_temprano_antes_de_recursos_y_accesos(state_root, monkeypatch, mis
     inspect.assert_not_called()
     publish.assert_not_called()
     assert not state.exists()
+
+
+@pytest.mark.parametrize("helper", ("verificador_imagen", "puente_windows", "lanzador"))
+def test_un_auxiliar_de_otra_copia_se_rechaza_en_ambas_entradas(state_root, monkeypatch, helper):
+    # Falla si un auxiliar cruza el ID anterior con recursos nominalmente válidos.
+    state = state_root / ".qa-wt022-c01-a01"
+    packet, resources = product_packet(state, "WT-022-C01")
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: validate_config(
+        config, check_checkout=False, **kwargs))
+    config = recipe.preflight_config(packet, resources, RESOURCES_SHA)
+    selector = config["admission"]["manifest"]["selectores"][helper]
+    resources["selectores"] = {helper: {**selector, "copia": "wt022-c01-anterior"}}
+    for validate in (recipe.preflight_config, recipe.prepare_copy):
+        with pytest.raises(ProfileError, match="selector auxiliar"):
+            validate(packet, resources, RESOURCES_SHA)
+    assert not state.exists()
+
+
+def test_el_manifiesto_debe_coincidir_con_la_configuracion_efectiva(state_root, monkeypatch):
+    # Falla si se monta con una huella recalculada sobre selectores ajenos.
+    state = state_root / ".qa-wt022-c01-a01"
+    packet, resources = product_packet(state, "WT-022-C01")
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: validate_config(
+        config, check_checkout=False, **kwargs))
+    config = recipe.preflight_config(packet, resources, RESOURCES_SHA)
+    manifest = config["admission"]["manifest"]
+    manifest["puertos"]["mysql"] += 1
+    manifest["sha256"] = digest({key: value for key, value in manifest.items() if key != "sha256"})
+    with pytest.raises(ProfileError, match="selectores efectivos"):
+        validate_config(config, check_checkout=False, unassigned_container=True)
+
+
+def test_un_puerto_ocupado_detiene_la_preparacion_de_producto(state_root, monkeypatch):
+    # Falla si se escriben credenciales o se reclama el volumen al encontrar un listener ajeno.
+    state = state_root / ".qa-wt022-c01-a01"
+    state.mkdir(mode=0o700)
+    packet, resources = product_packet(state, "WT-022-C01")
+    (state / "owner").write_text(packet["estabilidad"], encoding="utf-8")
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: validate_config(
+        config, check_checkout=False, **kwargs))
+    monkeypatch.setattr(recipe, "docker_command", lambda config: ["docker"])
+    monkeypatch.setattr(recipe, "port_occupied", lambda port: port == packet["reserva"]["mysql_privado"])
+    publish = Mock(side_effect=AssertionError("Se intentó publicar la preparación."))
+    monkeypatch.setattr(recipe, "publish", publish)
+    with pytest.raises(ProfileError, match="listener"):
+        recipe.prepare_copy(packet, resources, RESOURCES_SHA)
+    publish.assert_not_called()
 
 
 def test_reuso_verifica_la_huella_del_volcado_antes_de_montar(state_root, monkeypatch):

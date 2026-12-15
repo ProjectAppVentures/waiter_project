@@ -45,6 +45,7 @@ from seed_perfil_qa import (
     mysql_container,
     private_json,
     publish,
+    qualified_mysql_image,
     remaining,
     require,
     validate_config,
@@ -106,8 +107,11 @@ class Mount:
         self.filesystems = {}
         self.front = ROOT / "frontend"
         self.api = ROOT / "experience"
-        self.ports = {"frontend": urlsplit(config["origins"]["central"]).port,
-                      "api": urlsplit(config["origins"]["api"]).port, "mysql": config["db"]["port"]}
+        self.manifest = (self.admission or {}).get("manifest")
+        self.ports = self.manifest["puertos"] if self.manifest else {
+            "frontend": urlsplit(config["origins"]["central"]).port,
+            "api": urlsplit(config["origins"]["api"]).port, "mysql": config["db"]["port"],
+        }
         require(len(set(self.ports.values())) == 3, "Next, API y MySQL requieren puertos distintos.")
         self.container_name = f"waiter-qa-{config['mount_id']}"
         self.receipt = private_json(self.directory / RECEIPT, missing_ok=True)
@@ -242,6 +246,9 @@ class Mount:
 
     def create_database(self, password):
         db = self.config["db"]
+        image = ["mysql:8.4"]
+        if self.manifest:
+            image = ["--pull=never", qualified_mysql_image(self.config, self.docker)]
         label = f"{MOUNT_LABEL}={self.config['mount_id']}"
         provision = secrets.token_hex(16)
         reservation = f"{PROVISION_LABEL}={provision}"
@@ -266,7 +273,7 @@ class Mount:
             "--label", label, "--label", reservation,
             "--mount", f"type=volume,source={db['volume']},target=/var/lib/mysql",
             "--publish", f"127.0.0.1:{db['port']}:3306", *env_args,
-            "mysql:8.4", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
+            *image, "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
             *(["--partial-revokes=ON"] if restoring else []),
         ], env={**os.environ, **variables}, timeout=remaining(self.config, 180)).strip()
         config = self.resolve_config(container_id)
@@ -345,6 +352,8 @@ class Mount:
             "EMAIL_BACKEND": "django.core.mail.backends.filebased.EmailBackend",
             "DINER_DEMO_ENABLED": "false", "DINER_EMAIL_ENABLED": "false",
         }
+        if self.manifest:
+            api_env.update(self.manifest["destinos"]["entorno"])
         front_env = {
             **system, "NODE_ENV": "development", "NEXT_TELEMETRY_DISABLED": "1",
             "NEXT_PUBLIC_WAITER_QA_CENTRAL_HOST": urlsplit(origins["central"]).hostname,
@@ -360,7 +369,8 @@ class Mount:
         for name, argv, cwd, env in versions:
             with self.phase(f"arranque_{name}"):
                 remaining(config, 120)
-                service = launch(config, name, self.ports[name], argv, cwd, self.directory / "logs" / f"{name}.log", env)
+                log = Path(self.manifest["logs"][name]) if self.manifest else self.directory / "logs" / f"{name}.log"
+                service = launch(config, name, self.ports[name], argv, cwd, log, env)
                 self.receipt["services"][name] = service
                 self.save()
             if not config.get("admission"):

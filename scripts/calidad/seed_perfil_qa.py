@@ -312,6 +312,19 @@ def docker_command(config=None):
     return command
 
 
+def qualified_mysql_image(config, docker, *, actual=None):
+    """Resuelve el digest nominado en el motor privado sin descargar imágenes."""
+    selector = config["admission"]["manifest"]["selectores"]["verificador_imagen"]
+    image = selector["imagen"]
+    metadata, = json.loads(capture([*docker, "image", "inspect", actual or image], timeout=15))
+    image_id = metadata["Id"]
+    require(matches(image_id, r"sha256:[a-f0-9]{64}", 71)
+            and any(ref.rsplit("/", 1)[-1] == image for ref in metadata["RepoDigests"] or [])
+            and (actual is None or actual == image_id),
+            "El motor privado requiere el contenido MySQL del manifiesto de la copia.")
+    return image_id
+
+
 def mysql_container(config):
     db = config["db"]
     docker = docker_command(config)
@@ -331,6 +344,8 @@ def mysql_container(config):
         and mounts[0]["Source"] == volume["Mountpoint"] and mounts[0]["RW"],
         "La ruta de datos MySQL no usa el volumen acreditado.",
     )
+    if (config.get("admission") or {}).get("manifest"):
+        qualified_mysql_image(config, docker, actual=container["Image"])
     return container, volume
 
 

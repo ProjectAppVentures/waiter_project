@@ -317,6 +317,8 @@ def main():
                       "estado_copia": config["state_dir"], "titular": config["owner"],
                       "sistema": config["qualification"]["system"],
                       "origen_central": config["origins"]["central"], "windows": config["admission"].get("windows")}
+            if "manifest" in config["admission"]:
+                result["manifiesto"] = config["admission"]["manifest"]
         elif args.action == "preparar-copia":
             from receta_admision_qa import start_copy
 

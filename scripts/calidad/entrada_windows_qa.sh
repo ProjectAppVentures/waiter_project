@@ -38,14 +38,16 @@ if plan["estado"] != "compatible" or plan["perfil"] != "caso-producto-qa":
     raise SystemExit("El puente requiere el contrato aprobado de un caso de producto.")
 if plan["sistema"] != "wsl2":
     raise SystemExit("La publicación del puente requiere una copia WSL admitida.")
-binding = plan["admision"]
-ports = plan["windows"]["puertos"]
-for value in (binding["copia"], plan["titular"], plan["estado_copia"], ports["frontend"], ports["api"], binding["sha"],
-              plan["origen_central"]):
+manifest = plan["manifiesto"]
+route = manifest["selectores"]["puente_windows"]
+binding = manifest["admision"]
+ports = route["puertos"]
+for value in (route["copia"], manifest["titular"], route["estado"], ports["frontend"], ports["api"], binding["sha"],
+              route["central"], manifest["sha256"]):
     print(value)
 ')
   mapfile -t values <<< "$fields"
-  [[ "${#values[@]}" == 7 ]] || fallar 'Faltan coordenadas del reparto.'
+  [[ "${#values[@]}" == 8 ]] || fallar 'Faltan coordenadas del reparto.'
   mount_id="${values[0]}"
   owner="${values[1]}"
   state="${values[2]}"
@@ -53,6 +55,8 @@ for value in (binding["copia"], plan["titular"], plan["estado_copia"], ports["fr
   api="${values[4]}"
   candidate="${values[5]}"
   central="${values[6]}"
+  manifest_sha="${values[7]}"
+  [[ "$manifest_sha" =~ ^[a-f0-9]{64}$ ]] || fallar 'Falta la huella del manifiesto propio.'
 else
   [[ "$#" == 1 ]] || fallar 'Indica la copia exacta a retirar.'
   mount_id="$1"
@@ -84,7 +88,7 @@ channel="$state/ingreso-wt127"
 
 if [[ "$mode" == retirar ]]; then
   [[ -f "$receipt" && ! -L "$receipt" ]] || fallar 'Falta la constancia de publicación propia.'
-  read -r saved_owner front api < "$receipt"
+  read -r saved_owner front api saved_manifest < "$receipt"
   [[ "$saved_owner" == "$mount_owner" && "$front" =~ ^[0-9]+$ && "$api" =~ ^[0-9]+$ ]] ||
     fallar 'El recibo difiere de la reserva vigente.'
   for service in "$outside" "$inside"; do
@@ -178,7 +182,7 @@ loopback_ready "$front" && loopback_ready "$api" ||
   fallar 'Faltan los listeners loopback de la copia.'
 systemctl is-active --quiet "$inside"
 systemctl is-active --quiet "$outside"
-printf '%s %s %s\n' "$owner" "$front" "$api" > "$receipt"
+printf '%s %s %s %s\n' "$owner" "$front" "$api" "$manifest_sha" > "$receipt"
 trap - EXIT
-printf '{"estado":"publicado","copia":"%s","utc":"%s","puertos":[%s,%s]}\n' \
-  "$mount_id" "$(date -u +%FT%T.%NZ)" "$front" "$api"
+printf '{"estado":"publicado","copia":"%s","utc":"%s","puertos":[%s,%s],"manifiesto_sha256":"%s"}\n' \
+  "$mount_id" "$(date -u +%FT%T.%NZ)" "$front" "$api" "$manifest_sha"

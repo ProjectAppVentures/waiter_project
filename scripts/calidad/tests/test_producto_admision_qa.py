@@ -71,7 +71,9 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
         cwd=ROOT, text=True, capture_output=True, timeout=50, check=False,
     )
     assert preview.returncode == 0, preview.stderr
-    assert json.loads(preview.stdout)["estado"] == "compatible"
+    preflight = json.loads(preview.stdout)
+    assert preflight["estado"] == "compatible"
+    manifest = preflight["manifiesto"]
     assert not mount.resources() and not mount.receipt_path.exists()
     log = mount.directory / "reloj-ci.json"
     try:
@@ -81,6 +83,9 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
         if config.is_file():
             mount.config_path = config
     assert runtime["resultado"] == "creado"
+    assert json.loads(mount.config_path.read_text(encoding="utf-8"))["admission"]["manifest"] == manifest
+    assert json.loads((mount.directory / "preparacion-admision.json").read_text(
+        encoding="utf-8"))["manifiesto_sha256"] == manifest["sha256"]
     delivered = cli("entregar-accesos", "--reparto", packet_path, "--config", mount.config_path)
     path = Path(delivered["recibo_tecnico"])
     technical = json.loads(path.read_text(encoding="utf-8"))

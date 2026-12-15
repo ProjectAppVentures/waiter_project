@@ -15,7 +15,7 @@ from lanzador_qa import (
     ADMISSION_SEAL, NODE_RECEIPT, PREPARATION_FAILURE, PREPARATION_RECEIPT, Mount, load_mount_config, locked,
 )
 from perfil_caja_cerrada import ACTORS, SITES, validate_passwords
-from recursos_qa import native_storage, now
+from recursos_qa import native_storage, now, port_occupied
 from seed_perfil_qa import (
     ADMISSION_PROFILE, ROOT, SOURCE_DB, ProfileError, capture, docker_command, lock_state, matches,
     mysql_client_environment, private_json, private_path, publish, remaining, require, validate_config,
@@ -157,12 +157,19 @@ def private_client(config, reference):
 
 
 def generated_config(packet, resources, resource_sha=None):
-    from contrato_admision_qa import product_fields, product_packet
+    from contrato_admision_qa import digest, product_fields, product_manifest, product_packet
     if product_packet(packet):
         from seed_perfil_qa import PRODUCT_PROFILE
         state, namespace, origins, ports, admission = product_fields(packet, resources, resource_sha)
         native_storage({"estado": state if state.exists() else state.parent}, resources["motor"]["system"])
-        return mount_config(packet, resources, state, namespace, origins, ports, PRODUCT_PROFILE, admission)
+        config = mount_config(packet, resources, state, namespace, origins, ports, PRODUCT_PROFILE, admission)
+        manifest = product_manifest(config, release=packet["R"], qa=packet["qa"], image=resources["imagen_mysql"])
+        nominated = resources.get("selectores", {})
+        require(isinstance(nominated, dict) and all(key in manifest["selectores"]
+                and digest(value) == digest(manifest["selectores"][key]) for key, value in nominated.items()),
+                "Un selector auxiliar no corresponde a esta copia. Regenera su configuración desde el manifiesto.")
+        admission["manifest"] = manifest
+        return config
     require(packet.get("caso", "WT-124") == "WT-124", "La receta heredada corresponde al caso WT-124.")
     reserve = packet["reserva"]
     copied = packet["copia"]
@@ -263,13 +270,23 @@ def prepare_copy(packet, resources, resource_sha):
             require(previous_proof == proof, "La preparación pertenece a otro intento o a otros recursos.")
 
         image = resources["imagen_mysql"]
-        require(matches(image, r"mysql@sha256:[a-f0-9]{64}", 77),
-                "Falta el digest de la imagen MySQL verificada.")
         docker = docker_command(config)
-        digests = capture([*docker, "image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"],
-                           timeout=remaining(config, 15))
-        require(any(item.rsplit("/", 1)[-1] == image for item in json.loads(digests) or []),
-                "El motor privado no tiene la imagen MySQL cualificada en su etiqueta 8.4.")
+        manifest = config["admission"].get("manifest")
+        if manifest:
+            from seed_perfil_qa import qualified_mysql_image
+            from lanzador_qa import RECEIPT
+
+            if not (state / RECEIPT).exists():
+                for component, port in manifest["puertos"].items():
+                    require(not port_occupied(port), f"El puerto de {component} ya tiene un listener.")
+            qualified_mysql_image(config, docker)
+        else:
+            require(matches(image, r"mysql@sha256:[a-f0-9]{64}", 77),
+                    "Falta el digest de la imagen MySQL verificada.")
+            digests = capture([*docker, "image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"],
+                               timeout=remaining(config, 15))
+            require(any(item.rsplit("/", 1)[-1] == image for item in json.loads(digests) or []),
+                    "El motor privado no tiene la imagen MySQL cualificada en su etiqueta 8.4.")
         qualified_interpreter(config, resources["dependencias"])
         plugin = resources["dependencias"].get("mysql_plugin")
         if plugin is not None:
