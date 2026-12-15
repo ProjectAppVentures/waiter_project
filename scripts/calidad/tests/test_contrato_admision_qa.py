@@ -272,7 +272,8 @@ def observed_receipts(tmp_path):
     identity = {part: {"component": part, "mount_id": packet["copia"], "sha": packet["sha"],
                        "boot_id": "boot-" + part, "checkout_digest": "tree-fixture"} for part in ("api", "frontend")}
     contexts = {key: {**fields, "actor_id": i + 1, "org_id": "org-test", "sede_testigo_id": 2,
-                      "inventario": True, "excepcion_a2": False}
+                      "inventario": True, "inventario_origen": "plan", "excepcion_a2": False,
+                      "excepcion_a2_modulo": "reservas"}
                 for i, (key, fields) in enumerate(packet["contextos"].items())}
     technical = {"version": 2, "admision": binding, "emisor": packet["estabilidad"], "reparto_sha256": digest(packet),
                  "contextos": contexts, "estado": "pendiente_de_lectura_en_cliente",
@@ -290,7 +291,9 @@ def observed_receipts(tmp_path):
     return packet, technical, browser, at
 
 
-@pytest.mark.parametrize("mismatch", ("parcial", "actor", "arranque", "contexto", "vencido", "peticion", "segundo_factor"))
+@pytest.mark.parametrize("mismatch", (
+    "parcial", "actor", "arranque", "contexto", "vencido", "peticion", "segundo_factor", "modulo_local",
+))
 def test_no_certificar_una_entrega_de_producto_incompatible(tmp_path, mismatch):
     # Falla si un contexto ausente, cruzado, vencido o anterior al arranque habilita L.
     packet, technical, browser, at = observed_receipts(tmp_path)
@@ -307,6 +310,8 @@ def test_no_certificar_una_entrega_de_producto_incompatible(tmp_path, mismatch):
         rows["administra"]["solicitud_utc"] = at(8)
     elif mismatch == "segundo_factor":
         rows["administra"]["contexto"]["segundo_factor"] = False
+    elif mismatch == "modulo_local":
+        rows["opera"]["contexto"]["excepcion_a2_modulo"] = "inventario"
     with pytest.raises(ProfileError):
         admission.validate_receipts(packet, technical, browser, at(36 if mismatch == "vencido" else 9))
 

@@ -223,7 +223,9 @@ def test_producto_pagado_frio_y_reuso_mantienen_el_corpus(tmp_path):
 
         initial = prepare_and_exercise(cold, packet, release, run_browser=True)
         reuse, packet, release = product_copy(tmp_path, "WT-022-C01", "reuso", prior=staged)
-        reused = prepare_and_exercise(reuse, packet, release, run_browser=False)
+        reused = prepare_and_exercise(reuse, packet, release, run_browser=True)
+        expected = {"subtotal": 20000, "tax": 2280, "tip": 2000, "total": 24280}
+        assert initial["contextos"]["cajero"]["desglose"] == reused["contextos"]["cajero"]["desglose"] == expected
         assert initial["contextos"]["cajero"]["estado"] == reused["contextos"]["cajero"]["estado"] == "paid"
         assert initial["contextos"]["cajero"]["pedido_uuid"] != reused["contextos"]["cajero"]["pedido_uuid"]
         assert reused["semilla"]["origen"] == staged.mount
@@ -245,5 +247,7 @@ def test_producto_modulos_carga_dos_actores_en_una_copia(tmp_path):
     try:
         technical = prepare_and_exercise(mount, packet, release, run_browser=True)
         assert {row["rol"] for row in technical["contextos"].values()} == {"operator", "admin"}
+        assert {(row["inventario"], row["inventario_origen"], row["excepcion_a2_modulo"], row["excepcion_a2"])
+                for row in technical["contextos"].values()} == {(True, "plan", "reservas", False)}
     finally:
         mount.close()

@@ -32,6 +32,7 @@ from tenancy.models import Organization, Restaurant
 
 PREFIX = 'qa-wt123-'
 REFERENCE = 'QA-WT022-C07-0001'
+C07_TOTALS = {'subtotal': 20000, 'tax': 2280, 'tip': 2000, 'total': 24280}
 
 
 def require_test_database():
@@ -77,6 +78,25 @@ def order_at(restaurant, account, dishes, service, number, table=None):
     return order
 
 
+def paid_c07(restaurant, cashier, table, number, reference):
+    org = restaurant.organization
+    arepa = Product.objects.create(organization=org, name='Arepa Historial QA', kind='dish', price=12000)
+    bowl = Product.objects.create(organization=org, name='Bowl Historial QA', kind='dish', price=8000)
+    tax = Tax.objects.create(organization=org, name='IVA ficticio C-07', amount=19, included=False, active=True)
+    arepa.taxes.add(tax)
+    order = order_at(restaurant, cashier, [arepa, bowl], 'dine_in', number, table)
+    order.tip = C07_TOTALS['tip']
+    recalculate(order)
+    assert all(getattr(order, column) == value for column, value in C07_TOTALS.items())
+    method = PaymentMethod.objects.create(organization=org, name='Datáfono QA', type='bank', active=True)
+    method.restaurants.add(restaurant)
+    add_payment(order, cashier, {
+        'method_id': method.pk, 'amount': order.total, 'reference': reference, 'request_key': str(uuid4()),
+    })
+    pay(order, cashier)
+    return order, bowl
+
+
 @transaction.atomic
 def seed():
     slug = PREFIX + uuid4().hex[:10]
@@ -93,23 +113,9 @@ def seed():
     for restaurant, opener in ((a1, cashier), (a2, owner), (b1, other_owner)):
         CashShift.objects.create(restaurant=restaurant, opened_by=opener)
 
-    arepa = Product.objects.create(organization=org, name='Arepa Historial QA', kind='dish', price=12000)
-    bowl = Product.objects.create(organization=org, name='Bowl Historial QA', kind='dish', price=8000)
     other_dish = Product.objects.create(organization=other_org, name='Plato testigo B1', kind='dish', price=7000)
-    tax = Tax.objects.create(organization=org, name='IVA ficticio C-07', amount=19, included=False, active=True)
-    arepa.taxes.add(tax)
-
     mesa = Table.objects.create(floor=a1.floors.get(), number=22)
-    principal = order_at(a1, cashier, [arepa, bowl], 'dine_in', 'DI-001', mesa)
-    principal.tip = 2000
-    recalculate(principal)
-    assert (principal.subtotal, principal.tax, principal.tip, principal.total) == (20000, 2280, 2000, 24280)
-    method = PaymentMethod.objects.create(organization=org, name='Datáfono QA', type='bank', active=True)
-    method.restaurants.add(a1)
-    add_payment(principal, cashier, {
-        'method_id': method.pk, 'amount': 24280, 'reference': REFERENCE, 'request_key': str(uuid4()),
-    })
-    pay(principal, cashier)
+    principal, bowl = paid_c07(a1, cashier, mesa, 'DI-001', REFERENCE)
 
     drafts = [
         order_at(a1, cashier, [bowl], 'takeout', 'TA-WT123-A1'),

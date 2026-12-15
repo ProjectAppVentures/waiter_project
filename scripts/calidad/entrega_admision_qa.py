@@ -12,11 +12,11 @@ ACCESS_TTL = 900
 TECHNICAL = "qa-recibo-tecnico.json"
 OBSERVED_FIELDS = {
     "cajero": ("usuario", "rol", "actor_id", "organizacion", "sede_id", "origen", "vista",
-               "pedido_uuid", "estado", "caja_id"),
+               "pedido_uuid", "estado", "caja_id", "desglose"),
     "opera": ("usuario", "rol", "actor_id", "org_id", "sede_testigo_id", "origen", "vista",
-              "inventario", "excepcion_a2", "segundo_factor"),
+              "inventario", "inventario_origen", "excepcion_a2", "excepcion_a2_modulo", "segundo_factor"),
     "administra": ("usuario", "rol", "actor_id", "org_id", "sede_testigo_id", "origen", "vista",
-                   "inventario", "excepcion_a2", "segundo_factor"),
+                   "inventario", "inventario_origen", "excepcion_a2", "excepcion_a2_modulo", "segundo_factor"),
 }
 
 

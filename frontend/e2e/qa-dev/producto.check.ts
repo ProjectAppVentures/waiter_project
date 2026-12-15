@@ -6,10 +6,11 @@ import { expect, test, type Page } from '@playwright/test'
 import { codeAt } from '../helpers/totp'
 
 type Identity = Record<string, string>
+type Breakdown = { subtotal: number; tax: number; tip: number; total: number }
 type Selection = {
   usuario: string; rol: string; organizacion: string; origen: string; vista: string; ingreso: string
   actor_id: number; org_id: string; sede_id?: number; pedido_id?: number; pedido_uuid?: string; caja_id?: number
-  numero?: string; total?: string; pago_id?: number; sede_testigo_id?: number; segundo_factor?: boolean
+  numero?: string; total?: string; pago_id?: number; sede_testigo_id?: number; segundo_factor?: boolean; desglose?: Breakdown
   testigos?: { pedido_id: number }[]
 }
 type Control = {
@@ -59,7 +60,7 @@ async function history(page: Page, selected: Selection) {
     getJson<{ account: Actor; restaurants: { id: number }[] }>(page, base + '/auth/me', org),
     getJson<{ organization: { slug: string } }>(page, base + '/org', org),
     getJson<{ shift: { id: number } }>(page, base + '/shifts/open' + query, org),
-    getJson<{ order: { uuid: string; number: string; state: string; total: string;
+    getJson<{ order: Breakdown & { uuid: string; number: string; state: string;
       payments: { id: number; amount: string }[] } }>(page, base + '/orders/' + selected.pedido_id, org),
   ])
   expect(me.restaurants.map(site => site.id)).toEqual([selected.sede_id])
@@ -75,10 +76,20 @@ async function history(page: Page, selected: Selection) {
   expect(witnessStatus.every(status => status === 403 || status === 404)).toBe(true)
   const search = page.getByRole('textbox', { name: 'Buscar por número o cliente' })
   await search.fill(detail.order.number)
-  await expect(page.getByRole('button', { name: 'Pedido# ' + detail.order.number, exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Pedido# ' + detail.order.number, exact: true }).click()
+  const bill = page.getByRole('complementary', { name: 'Información de la cuenta', exact: true })
+  const { subtotal, tax, tip, total } = detail.order
+  const desglose = { subtotal: Number(subtotal), tax: Number(tax), tip: Number(tip), total: Number(total) }
+  expect(desglose).toEqual(selected.desglose)
+  const summary = bill.getByText('Subtotal', { exact: true }).locator('..').locator('..')
+  for (const [label, amount] of [
+    ['Subtotal', '20.000'], ['Impuestos', '2.280'], ['Propina', '2.000'], ['Total a pagar', '24.280'],
+  ]) {
+    await expect(summary.getByText(label, { exact: true }).locator('..')).toHaveText(label + '$ ' + amount)
+  }
   return { usuario: me.account.username, rol: me.account.role, actor_id: me.account.id,
     sede_id: me.restaurants[0].id, organizacion: scoped.organization.slug,
-    caja_id: shift.shift.id, pedido_uuid: detail.order.uuid, estado: detail.order.state }
+    caja_id: shift.shift.id, pedido_uuid: detail.order.uuid, estado: detail.order.state, desglose }
 }
 
 async function modules(page: Page, selected: Selection) {
@@ -93,17 +104,31 @@ async function modules(page: Page, selected: Selection) {
   expect(me.two_factor_required).toBe(selected.segundo_factor)
   expect(me.two_factor).toBe(selected.segundo_factor)
   const a2 = scope.restaurants.find(site => site.id === selected.sede_testigo_id)
-  const exception = a2?.modules.find(module => module.key === 'inventario')
+  const inventory = scope.organization.find(module => module.key === 'inventario')
+  const exception = a2?.modules.find(module => module.key === 'reservas')
+  expect(inventory).toMatchObject({ active: true, source: 'plan' })
+  expect(a2?.modules.find(module => module.key === 'inventario')).toMatchObject({ active: true, source: 'plan' })
+  expect(scope.organization.find(module => module.key === 'reservas')).toMatchObject({ active: true, source: 'plan' })
   expect(exception).toMatchObject({ active: false, source: 'restaurant' })
   const table = page.getByRole('table', { name: 'Módulos por local' })
   await expect(table).toBeVisible()
   await expect(table.getByRole('columnheader', { name: 'Sede QA A2' })).toBeVisible()
+  await expect(table.getByRole('row', { name: /^Inventario\b/ }).getByText('Del plan', { exact: true })).toHaveCount(3)
+  const reservations = table.getByRole('row', { name: /^Reservas\b/ })
+  await expect(reservations.getByText('Del plan', { exact: true })).toHaveCount(2)
+  await expect(reservations.getByText('Excepción del local', { exact: true })).toHaveCount(1)
+  const remove = reservations.getByRole('button', { name: /Quitar excepción/ })
   const plan = page.getByRole('region', { name: 'Módulos' }).getByRole('combobox', { name: 'Plan' })
-  if (selected.rol === 'operator') await expect(plan).toBeDisabled()
-  else await expect(plan).toBeEnabled()
+  if (selected.rol === 'operator') {
+    await expect(plan).toBeDisabled()
+    await expect(remove).toHaveCount(0)
+  } else {
+    await expect(plan).toBeEnabled()
+    await expect(remove).toBeVisible()
+  }
   return { usuario: me.user.username, rol: me.user.role, actor_id: me.user.id, org_id: org.organization.id,
-    sede_testigo_id: a2?.id, inventario: scope.organization.find(module => module.key === 'inventario')?.active,
-    excepcion_a2: exception?.active, segundo_factor: me.two_factor }
+    sede_testigo_id: a2?.id, inventario: inventory?.active, inventario_origen: inventory?.source,
+    excepcion_a2: exception?.active, excepcion_a2_modulo: exception?.key, segundo_factor: me.two_factor }
 }
 
 // Falla si el ingreso ordinario, el pedido pagado o los dos contextos de Plataforma cambian de copia, actor o ámbito.
