@@ -22,3 +22,7 @@ de DevQA y la aceptación M-01 siguen reservados al encargo autorizado.
 ## WT-127 · QA Waiter del 15 DIC, 2026
 
 El lanzador conserva WT-124 y usa el contrato de producto para los dos casos técnicos nominados. El cotejo previo de WSL exige la ruta real de la reserva. El proceso que entra al namespace usa bibliotecas del sistema y el relay carga las de su copia bajo su propia cuenta. QA Windows y Estabilidad acreditan la primera carga y el retorno en el turno técnico acordado.
+
+## WT-128 · FOCO DEL MENÚ MÓVIL DE LANDING
+
+El foco pasa al botón de cierre al montar el diálogo. Los cierres por botón y Escape lo devuelven al disparador visible tras desmontar. La regresión conserva la navegación a una sección en móvil y a 1280 px.
