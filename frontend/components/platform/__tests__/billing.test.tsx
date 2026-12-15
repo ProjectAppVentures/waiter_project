@@ -1,18 +1,19 @@
-import { fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 
 import { messages } from '@/lib/i18n/messages'
 
 import { ChargesView } from '@/components/platform/ChargesView'
 import { MetricsView } from '@/components/platform/MetricsView'
-import { billingRules, listCharges, payCharge, platformMetrics, type Charge } from '@/lib/services/core/platform'
+import { OrganizationMetricsPanel } from '@/components/platform/OrganizationMetricsPanel'
+import { billingRules, listCharges, organizationMetrics, payCharge, platformMetrics, type Charge, type OrganizationMetrics } from '@/lib/services/core/platform'
 import { usePlatformStore } from '@/lib/stores/platformStore'
 
 const render = (ui: React.ReactElement) => rtlRender(<NextIntlClientProvider locale="es" messages={messages}>{ui}</NextIntlClientProvider>)
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn() }), usePathname: () => '/platform' }))
 jest.mock('@/lib/services/core/platform', () => ({
   ...jest.requireActual('@/lib/services/core/platform'),
-  platformMetrics: jest.fn(), listCharges: jest.fn(), payCharge: jest.fn().mockResolvedValue({}), voidCharge: jest.fn(), billingRules: jest.fn(), saveBillingRules: jest.fn(),
+  platformMetrics: jest.fn(), organizationMetrics: jest.fn(), listCharges: jest.fn(), payCharge: jest.fn().mockResolvedValue({}), voidCharge: jest.fn(), billingRules: jest.fn(), saveBillingRules: jest.fn(),
 }))
 const charge = (over: Partial<Charge> = {}): Charge => ({ id: 1, organization: { slug: 'frisby', name: 'Frisby' }, period: '2026-09', amount: 299000, due_date: '2026-09-15', state: 'overdue',
   paid_at: null, method: null, reference: '', notes: '', created_at: '2026-09-01T06:00:00Z', ...over })
@@ -30,6 +31,34 @@ it('muestra el MRR y las ventas y la mora de cada cliente', async () => {
   expect(await screen.findByText('$ 898.000')).toBeInTheDocument()
   const row = screen.getByRole('row', { name: /Frisby/ })
   expect(row).toHaveTextContent('$ 1.500.000'); expect(row).toHaveTextContent('$ 299.000'); expect(row).toHaveTextContent('2 / 2')
+})
+
+// Falla si una respuesta atrasada repone cifras de otro periodo o se muestra un dato previo al cambiarlo.
+it('conserva el periodo visible si llega tarde la respuesta anterior', async () => {
+  const empty = { organizations: 1, active: 1, trial: 0, suspended: 0, mrr: 0, sales: 0, orders: 0, restaurants: 1 }
+  const result = (sales: number): OrganizationMetrics => ({
+    totals: { ...empty, sales, orders: 1 },
+    organizations: [], daily: [], by_restaurant: [{ id: 7, name: 'Centro', sales, orders: 1, ticket: sales }],
+  })
+  let finishPrevious: (value: OrganizationMetrics) => void = () => {}
+  jest.mocked(organizationMetrics)
+    .mockImplementationOnce(() => new Promise((resolve) => { finishPrevious = resolve }))
+    .mockResolvedValueOnce(result(56789))
+
+  render(<OrganizationMetricsPanel slug="frisby" initialRange={{ period: 'last', from: '2026-11-01', to: '2026-11-30' }} />)
+  expect(screen.getByLabelText('Periodo')).toHaveValue('last')
+  expect(screen.getByRole('status')).toHaveTextContent('Cargando métricas')
+  fireEvent.change(screen.getByLabelText('Periodo'), { target: { value: 'month' } })
+  const site = screen.getByLabelText('Sede')
+  expect(await screen.findByRole('option', { name: 'Centro' })).toBeInTheDocument()
+  fireEvent.change(site, { target: { value: '7' } })
+  expect(screen.getAllByText('$ 56.789')).toHaveLength(2)
+
+  await act(async () => { finishPrevious(result(12345)) })
+  expect(screen.getByLabelText('Periodo')).toHaveValue('month')
+  expect(site).toHaveValue('7')
+  expect(screen.queryByText('$ 12.345')).not.toBeInTheDocument()
+  expect(screen.getAllByText('$ 56.789')).toHaveLength(2)
 })
 
 // Falla si una cuenta vencida no se puede pagar desde la lista o si el pago no viaja con su medio y su referencia.

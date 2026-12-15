@@ -34,3 +34,11 @@ de cocina. El permiso de Cobrar se combina con la elegibilidad de la cuenta de
 mesa. Los pedidos sin envío, para llevar, de domicilio y de emergencia conservan
 sus vías de cobro. La CI acredita la lectura con los testigos de Caja y la
 regresión de Pagos. Bitácora coordina la reprueba de WT-019-C01 por SHA admitido.
+
+## WT-131 · 15 de diciembre de 2026
+
+Abre la ficha del cliente con el periodo que se muestra en Métricas y permite
+consultar ventas netas, pedidos cobrados y ticket promedio por sede. El
+desglose reutiliza el contrato de Plataforma y la lectura agregada existente.
+La prueba de navegador coteja los periodos y las sedes con MySQL desde Opera,
+Administra y un contexto separado del POS.

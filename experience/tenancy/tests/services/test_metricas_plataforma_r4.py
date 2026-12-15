@@ -104,7 +104,22 @@ def test_detalle_neto_por_dia_y_por_restaurante():
     result = metrics(NUEVE, org.slug)
     assert result["totals"]["sales"] == 55000
     assert result["daily"] == [{"date": "2026-10-09", "sales": 55000, "orders": 2}]
-    assert result["by_restaurant"] == [{"id": venue.pk, "name": venue.name, "sales": 55000, "orders": 2}]
+    assert result["by_restaurant"] == [
+        {"id": venue.pk, "name": venue.name, "sales": 55000, "orders": 2, "ticket": Decimal("27500.00")},
+    ]
+
+
+def test_ticket_por_sede_concilia_y_redondea_a_centavos():
+    # Falla si el ticket por sede usa el promedio del cliente, pierde centavos o mezcla otro local.
+    org, venue = ventas_con_devoluciones()
+    otra = restaurant(org, "norte")
+    venta(org, venue, Decimal(5001), datetime(2026, 10, 9, 12, tzinfo=UTC))
+    venta(org, otra, Decimal(2000), datetime(2026, 10, 9, 13, tzinfo=UTC))
+    result = metrics(NUEVE, org.slug)
+    assert result["by_restaurant"] == [
+        {"id": venue.pk, "name": venue.name, "sales": 60001, "orders": 3, "ticket": Decimal("20000.33")},
+        {"id": otra.pk, "name": otra.name, "sales": 2000, "orders": 1, "ticket": Decimal("2000.00")},
+    ]
 
 
 def test_muchos_clientes_con_tarifa_estandar_y_devoluciones_sin_consultas_por_cliente():

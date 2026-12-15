@@ -2,9 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 
 import { expect, test as base, type BrowserContext, type Page, type Response } from '@playwright/test'
-import type { OrganizationModules, OrganizationOwner } from '@/lib/services/core/platform'
+import type { OrganizationMetrics, OrganizationModules, OrganizationOwner, PlatformUser, RestaurantMetrics } from '@/lib/services/core/platform'
 
-import { expectNoHorizontalDocumentOverflow, expectReachable, qaApi } from '../helpers/ronda'
+import { expectNoHorizontalDocumentOverflow, expectReachable, qaApi, signInAsQaOperator } from '../helpers/ronda'
 import { test as ownerTest } from '../helpers/rondaFixture'
 import { RONDA_VIEWPORTS, type RondaViewport } from '../helpers/viewports'
 
@@ -378,5 +378,132 @@ base('WT-122 · abre Módulos e Historial para una organización sin dueño', {
     expect((await sinSesion.request.get(rutaTestigo + '/modules')).status()).toBe(401)
   } finally {
     await sinSesion.close()
+  }
+})
+
+type MetricsFixture = {
+  org: string
+  name: string
+  other: string
+  sites: Pick<RestaurantMetrics, 'id' | 'name'>[]
+  admin: ShiftActor & { backup: string }
+}
+
+const metricsFixturePath = resolve(__dirname, '../../../scripts/calidad/metricas_ronda.py')
+
+function metricsFixture<T>(...args: string[]): T {
+  return JSON.parse(execFileSync(process.env.PYTHON ?? 'python', [metricsFixturePath, ...args], { encoding: 'utf8' })) as T
+}
+
+// Falla si Opera o Administra pierde el periodo al abrir el cliente, mezcla sedes o deja entrar con la sesión del POS.
+test('WT-131 · concilia sede y periodo con Plataforma y MySQL', {
+  tag: ['@flow:platform-metrics-location-period', '@outcome:success', '@outcome:display'],
+}, async ({ page, browser, baseURL }, testInfo) => {
+  const fixture = metricsFixture<MetricsFixture>('seed')
+  const mysql = metricsFixture<Record<'last' | 'month', RestaurantMetrics[]>>('receipt', fixture.org, fixture.other)
+  const [centro, norte, externa] = fixture.sites
+  expect(mysql).toEqual({
+    last: [
+      { ...centro, sales: 10000, orders: 1, ticket: 10000 },
+      { ...norte, sales: 16000, orders: 1, ticket: 16000 },
+      { ...externa, sales: 14000, orders: 1, ticket: 14000 },
+    ],
+    month: [
+      { ...centro, sales: 60000, orders: 2, ticket: 30000 },
+      { ...norte, sales: 30000, orders: 1, ticket: 30000 },
+      { ...externa, sales: 50000, orders: 1, ticket: 50000 },
+    ],
+  })
+  const platform = '/experience/api/platform/v1'
+  const detail = platform + '/organizations/' + fixture.org + '/metrics'
+  const href = '/platform/clientes/' + fixture.org + '?period=last&from=2026-11-01&to=2026-11-30'
+  const posMe = '/experience/api/pos/v1/auth/me'
+  const posHeaders = { 'X-Waiter-Org': fixture.org }
+  const formatter = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2, useGrouping: true })
+  const receipts = []
+  const isolated = { baseURL, viewport: { width: 1440, height: 900 }, storageState: { cookies: [], origins: [] } }
+  const adminContext = await browser.newContext(isolated)
+  const posContext = await browser.newContext(isolated)
+  try {
+    const adminPage = await adminContext.newPage()
+    await adminPage.goto('/login')
+    await submitLogin(adminPage, fixture.admin)
+    await adminPage.getByLabel('Código de verificación', { exact: true }).fill(fixture.admin.backup)
+    await adminPage.getByRole('button', { name: 'Verificar y entrar', exact: true }).click()
+    await expect(adminPage).toHaveURL(/\/platform$/)
+
+    for (const [actorPage, role] of [[page, 'operator'], [adminPage, 'admin']] as const) {
+      const auth = await actorPage.request.get(platform + '/auth/me')
+      expect(auth.status()).toBe(200)
+      const { user }: { user: PlatformUser } = await auth.json()
+      expect(user.role).toBe(role)
+      if (role === 'admin') expect(String(user.id)).toBe(String(fixture.admin.id))
+
+      await actorPage.clock.setFixedTime(new Date('2026-12-15T16:00:00Z'))
+      await actorPage.goto('/platform/metricas')
+      await actorPage.getByRole('button', { name: 'Mes pasado', exact: true }).click()
+      const client = actorPage.getByRole('link', { name: fixture.name, exact: true })
+      await expect(client).toHaveAttribute('href', href)
+      const panel = actorPage.getByRole('region', { name: 'Métricas del cliente', exact: true })
+      const values = panel.locator('dd')
+      const period = panel.getByLabel('Periodo', { exact: true })
+      const site = panel.getByLabel('Sede', { exact: true })
+      const assertVisibleMetrics = async ({ sales, orders, ticket }: Pick<RestaurantMetrics, 'sales' | 'orders' | 'ticket'>) => {
+        await expect(values).toHaveText(['$ ' + formatter.format(sales), formatter.format(orders), '$ ' + formatter.format(ticket)])
+      }
+      const receivePeriod = async (from: string, to: string): Promise<OrganizationMetrics> => {
+        const response = await actorPage.waitForResponse((res) => {
+          const url = new URL(res.url())
+          return url.pathname === detail && url.searchParams.get('from') === from && url.searchParams.get('to') === to
+        })
+        expect(response.status()).toBe(200)
+        return response.json()
+      }
+      const november = receivePeriod('2026-11-01', '2026-11-30')
+      await client.click()
+      await expect(actorPage).toHaveURL((url) => url.pathname + url.search === href)
+      const novemberApi = await november
+      expect(novemberApi.by_restaurant).toEqual(mysql.last.slice(0, 2))
+      await expect(period).toHaveValue('last')
+      await expect(site).toHaveValue('')
+      await expect(site.locator('option')).toHaveText(['Todas las sedes', centro.name, norte.name])
+      await assertVisibleMetrics({ sales: 26000, orders: 2, ticket: 13000 })
+      await site.selectOption(String(centro.id))
+      await assertVisibleMetrics(mysql.last[0])
+      await site.selectOption(String(norte.id))
+      await assertVisibleMetrics(mysql.last[1])
+
+      const december = receivePeriod('2026-12-01', '2026-12-15')
+      await period.selectOption('month')
+      const decemberApi = await december
+      expect(decemberApi.by_restaurant).toEqual(mysql.month.slice(0, 2))
+      await expect(site).toHaveValue(String(norte.id))
+      await assertVisibleMetrics(mysql.month[1])
+      await site.selectOption(String(centro.id))
+      await assertVisibleMetrics(mysql.month[0])
+      await site.selectOption('')
+      await assertVisibleMetrics({ sales: 90000, orders: 3, ticket: 30000 })
+
+      const posStatus = (await actorPage.request.get(posMe, { headers: posHeaders })).status()
+      expect(posStatus).toBe(401)
+      expect((await actorPage.context().cookies()).map(({ name }) => name)).toContain('waiter_platform_sid')
+      expect((await actorPage.context().cookies()).map(({ name }) => name)).not.toContain('waiter_sid')
+      receipts.push({ role, actor: user.id, posStatus, november: novemberApi.by_restaurant, december: decemberApi.by_restaurant })
+      await testInfo.attach('WT-131 ' + role, { body: await panel.screenshot(), contentType: 'image/png' })
+    }
+    expect(receipts[0].actor).not.toBe(receipts[1].actor)
+
+    const posPage = await posContext.newPage()
+    await signInAsQaOperator(posPage)
+    const posMeStatus = (await posPage.request.get(posMe, { headers: { 'X-Waiter-Org': 'qa-x0' } })).status()
+    const posToPlatformStatus = (await posPage.request.get(detail + '?from=2026-11-01&to=2026-11-30')).status()
+    expect(posMeStatus).toBe(200)
+    expect(posToPlatformStatus).toBe(401)
+    await testInfo.attach('WT-131 · interfaz, API y MySQL', {
+      body: JSON.stringify({ org: fixture.org, other: fixture.other, mysql, receipts, posMeStatus, posToPlatformStatus }),
+      contentType: 'application/json',
+    })
+  } finally {
+    await Promise.all([adminContext.close(), posContext.close()])
   }
 })
