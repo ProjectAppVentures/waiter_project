@@ -311,7 +311,8 @@ type Wt130Fixture = {
   mixed: Wt130Order; served: Wt130Order; prepay: Wt130Order; partial: Wt130Order; takeout: Wt130Order
 }
 
-async function enterOrders(page: Page, organization: string, actor: Wt130Actor) {
+async function enterOrders(page: Page, data: Wt130Fixture, actor: Wt130Actor, home: '/pedidos' | '/salon') {
+  const organization = data.organization
   const base = new URL(process.env.POS_URL ?? 'http://127.0.0.1:3117')
   const login = new URL('/login', base)
   login.searchParams.set('org', organization)
@@ -322,10 +323,21 @@ async function enterOrders(page: Page, organization: string, actor: Wt130Actor) 
     await page.getByLabel('Contraseña', { exact: true }).fill(actor.password, { timeout: 2_000 })
     await expect(submit).toBeEnabled({ timeout: 1_000 })
   }).toPass({ timeout: 15_000 })
-  await submit.click()
-  await page.waitForURL((url) => url.hostname === organization + '.localhost' && url.pathname !== '/login',
-    { timeout: 30_000 })
-  await page.goto(new URL('/pedidos', page.url()).href)
+  const tenant = new URL(base)
+  tenant.hostname = organization + '.localhost'
+  const [sessionPass] = await Promise.all([
+    page.waitForResponse((response) => response.url() === new URL('/experience/api/pos/v1/auth/pass', tenant).href
+      && response.request().method() === 'POST'),
+    submit.click(),
+  ])
+  expect(sessionPass.status()).toBe(200)
+  await expect(page).toHaveURL(new URL(home, tenant).href, { timeout: 30_000 })
+  const session = await page.request.get(new URL('/experience/api/pos/v1/auth/me', tenant).href, {
+    headers: { 'X-Waiter-Org': organization },
+  })
+  expect(session.status()).toBe(200)
+  expect(await session.json()).toMatchObject({ account: { id: actor.id }, restaurants: [{ id: data.restaurant }] })
+  if (home !== '/pedidos') await page.goto(new URL('/pedidos', tenant).href)
   await expect(page.getByRole('textbox', { name: 'Buscar por número o cliente', exact: true })).toBeVisible()
 }
 
@@ -353,7 +365,7 @@ test('WT-130 · Caja conserva el estado de cocina y habilita sólo el cobro apli
 
   try {
     const cashier = await cashierContext.newPage()
-    await enterOrders(cashier, data.organization, data.cashier)
+    await enterOrders(cashier, data, data.cashier, '/pedidos')
     const mixed = await searchOrder(cashier, data.mixed)
     const ready = cashier.getByRole('button', { name: 'Listos para servir 1', exact: true })
     await ready.click()
@@ -391,7 +403,7 @@ test('WT-130 · Caja conserva el estado de cocina y habilita sólo el cobro apli
     await expect(partial.getByRole('link', { name: 'Cobrar', exact: true })).toHaveCount(0)
 
     const reader = await readerContext.newPage()
-    await enterOrders(reader, data.organization, data.reader)
+    await enterOrders(reader, data, data.reader, '/salon')
     for (const order of [data.served, data.prepay]) {
       const restricted = await searchOrder(reader, order)
       await expect(restricted.getByText('Sin permiso de cobro', { exact: true })).toBeVisible()
