@@ -184,5 +184,5 @@ systemctl is-active --quiet "$inside"
 systemctl is-active --quiet "$outside"
 printf '%s %s %s %s\n' "$owner" "$front" "$api" "$manifest_sha" > "$receipt"
 trap - EXIT
-printf '{"estado":"publicado","copia":"%s","utc":"%s","puertos":[%s,%s],"manifiesto_sha256":"%s"}\n' \
-  "$mount_id" "$(date -u +%FT%T.%NZ)" "$front" "$api" "$manifest_sha"
+printf '{"estado":"publicado","copia":"%s","sha":"%s","utc":"%s","puertos":[%s,%s],"manifiesto_sha256":"%s"}\n' \
+  "$mount_id" "$candidate" "$(date -u +%FT%T.%NZ)" "$front" "$api" "$manifest_sha"

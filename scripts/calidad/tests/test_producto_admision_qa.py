@@ -114,10 +114,34 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
             "producto", {"recibo": technical, "handoff": delivered["paquete_privado"]},
             mount.directory, "wt-127-navegador.json",
         )
-        browser = mount.directory / "navegador-ci.json"
-        write_private(browser, receipt)
-        certified = cli("certificar", "--reparto", packet_path, "--registro", log, "--config", mount.config_path,
-                        "--tecnico", path, "--navegador", browser)
+        # Falla si una carga parcial adelanta L o mezclar huellas permite completar el caso.
+        assert technical["publicacion"] == {"modo": "ci"}
+        common = ["--reparto", packet_path, "--registro", log, "--config", mount.config_path]
+        names = list(receipt["contextos"])
+        result = None
+        for index, name in enumerate(names):
+            browser = mount.directory / f"navegador-ci-{name}.json"
+            context_event = {**receipt, "contextos": {name: receipt["contextos"][name]},
+                             "recibo_tecnico_sha256": sha256(path),
+                             "manifiesto_sha256": manifest["sha256"]}
+            write_private(browser, {**context_event, "recibo_tecnico_sha256": "1" * 64})
+            refused = subprocess.run(
+                ["bash", "scripts/dev.sh", "qa", "admision", "recibir-carga",
+                 *(str(value) for value in common), "--recibo", str(browser)], cwd=ROOT,
+                text=True, capture_output=True, timeout=35, check=False,
+            )
+            assert refused.returncode == 2 and "publicación vigente" in refused.stderr
+            write_private(browser, context_event)
+            result = cli("recibir-carga", *common, "--recibo", browser)
+            assert cli("recibir-carga", *common, "--recibo", browser) == result
+            ledger = json.loads(log.read_text(encoding="utf-8"))
+            if index < len(names) - 1:
+                assert result["estado"] == "pendiente_de_cargas" and set(result["pendientes"]) == set(names[index + 1:])
+                assert not ledger["entrega"]
+            else:
+                assert [row["evento"] for row in ledger["eventos"]].count("L") == 1
+                assert result["estado"] == "dev_listo"
+        certified = result["entrega"]
         assert certified["origen_evidencia"] == "ci"
         assert set(certified["cargas_utc"]) == set(packet["contextos"])
         assert certified["R"] == packet["R"] and certified["sha"] == packet["sha"]

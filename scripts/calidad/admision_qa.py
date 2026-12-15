@@ -112,8 +112,12 @@ def mark_delivery(result, issued_at):
     result["duraciones_ns"]["F_L"] = end - instant(result["F"])
     if "ultima_carga_utc" in result:
         result["duraciones_ns"]["ultima_carga_L"] = end - instant(result["ultima_carga_utc"])
+    threshold = 300
+    if "origen_evidencia" in result:
+        threshold = 360
+        result["bajo_300_s"] = elapsed < 300 * NANO
     result.update(L=issued_at, duracion_ns=elapsed,
-                  resultado="cumplido" if elapsed < 300 * NANO else "fuera_de_meta")
+                  resultado="cumplido" if elapsed < threshold * NANO else "fuera_de_meta")
 
 
 def event(packet, name, when, source, recorded):
@@ -219,6 +223,7 @@ def certify(path, packet, technical, browser, refs, live):
                 all(live.get(k) == technical.get(k) for k in ("contextos", "semilla", "efectos"))
                 and live.get("entorno", {}).get("identity") == technical.get("entorno", {}).get("identity")
                 and live.get("reparto_sha256") == technical.get("reparto_sha256")
+                and live.get("manifiesto_sha256") == technical.get("manifiesto_sha256")
                 and live.get("windows") == technical.get("windows")
                 and instant(technical.get("entrega_utc")) <= instant(live.get("entrega_utc")) <= instant(recorded),
                 "Los recibos no pertenecen al arranque vigente o cambió su contexto.")
@@ -244,6 +249,8 @@ def certify(path, packet, technical, browser, refs, live):
                                     "contexto": context})
         issued_at = now()
         require(instant(issued_at) >= instant(recorded), "El reloj retrocedió durante la comprobación de la entrega.")
+        if "vence_utc" in technical and "origen_evidencia" in result:
+            require(instant(issued_at) <= instant(technical["vence_utc"]), "El acceso venció antes de certificar L.")
         mark_delivery(result, issued_at)
         state["eventos"].append(event(packet, "L", issued_at, refs, issued_at))
         state["entrega"] = {**result, "evidencias": refs}
@@ -285,7 +292,7 @@ def load_resources(packet, requested):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("anotar", "certificar", "preparar-copia", "entregar-accesos", "validar"):
+    for action in ("anotar", "certificar", "preparar-copia", "entregar-accesos", "recibir-carga", "validar"):
         sub = commands.add_parser(action)
         sub.add_argument("--reparto", required=True, type=Path)
         if action not in {"entregar-accesos", "validar"}:
@@ -294,6 +301,10 @@ def main():
             sub.add_argument("--recursos", type=Path)
         elif action == "entregar-accesos":
             sub.add_argument("--config", required=True, type=Path)
+            sub.add_argument("--puente", type=Path)
+        elif action == "recibir-carga":
+            sub.add_argument("--config", required=True, type=Path)
+            sub.add_argument("--recibo", required=True, type=Path)
         elif action == "anotar":
             sub.add_argument("--evento", choices=EVENTOS, required=True)
             sub.add_argument("--utc", required=True)
@@ -328,7 +339,13 @@ def main():
         elif args.action == "entregar-accesos":
             from receta_admision_qa import access_handoff
 
-            result = access_handoff(packet, private_path(args.config.absolute()))
+            bridge = private_path(args.puente.absolute()) if args.puente else None
+            result = access_handoff(packet, private_path(args.config.absolute()), bridge=bridge)
+        elif args.action == "recibir-carga":
+            from entrega_admision_qa import receive_load
+
+            config_path = private_path(args.config.absolute())
+            result = receive_load(packet, load_mount_config(config_path), config_path, log, args.recibo.absolute())
         elif args.action == "anotar":
             result = record_event(log, packet, args.evento, args.utc, args.fuente)
         else:

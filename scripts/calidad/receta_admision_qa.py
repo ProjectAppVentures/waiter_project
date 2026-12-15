@@ -391,13 +391,14 @@ def start_copy(packet, resources, digest):
         return {"preparacion": preparation, "config": str(path), "resultado": result, "fases": mount.timings}
 
 
-def access_handoff(packet, config_path):
+def access_handoff(packet, config_path, *, bridge=None):
     config = load_mount_config(config_path)
     state = Path(config["state_dir"])
     from contrato_admision_qa import product_packet
     if product_packet(packet):
         from entrega_admision_qa import publish_access
-        return publish_access(packet, config, config_path)
+        return publish_access(packet, config, config_path, bridge=bridge)
+    require(bridge is None, "El recibo Windows por evento pertenece a la admisión de producto.")
     admission = config.get("admission")
     require(admission and config["owner"] == packet["estabilidad"]
             and (admission["reparto"], admission["intento"], config["mount_id"], config["sha"])

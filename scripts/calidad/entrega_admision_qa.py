@@ -1,15 +1,15 @@
 """Entrega los contextos de producto y valida la evidencia del navegador de la copia."""
 
-import hashlib
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from contrato_admision_qa import VERSION, digest, match_product_mount
-from seed_perfil_qa import deadline_utc, matches, private_json, publish, remaining, require
+from seed_perfil_qa import deadline_utc, matches, private_json, private_path, publish, remaining, require
 from recursos_qa import now
 
 ACCESS_TTL = 900
+TECHNICAL = "qa-recibo-tecnico.json"
 OBSERVED_FIELDS = {
     "cajero": ("usuario", "rol", "actor_id", "organizacion", "sede_id", "origen", "vista",
                "pedido_uuid", "estado", "caja_id"),
@@ -32,7 +32,7 @@ def product_technical(mount, qualification, data):
                     for name, selectors in admission["contextos"].items()
                     for row in (inventory["contextos"][name],)),
             "El inventario servido difiere de los contextos nominados.")
-    return {
+    receipt = {
         "version": VERSION, "estado": "pendiente_de_lectura_en_cliente",
         "admision": {"caso": admission["caso"], "reparto": admission["reparto"], "intento": admission["intento"],
                      "copia": config["mount_id"], "sha": config["sha"]},
@@ -43,22 +43,45 @@ def product_technical(mount, qualification, data):
         "perfil": verified, "fases": phases, "I": mount.receipt["admission_started_utc"], "F": verified["finished_at"],
         "entrega_utc": now(), **inventory,
     }
+    if "manifest" in admission:
+        receipt["manifiesto_sha256"] = admission["manifest"]["sha256"]
+    return receipt
 
 
-def publish_access(packet, config, config_path):
+def publication_proof(config, bridge, technical):
+    from admision_qa import instant
+
+    manifest = config["admission"].get("manifest")
+    if bridge is None:
+        return {"modo": "ci"} if manifest and config["qualification"]["system"] == "linux-ci" else None
+    require(manifest and config["qualification"]["system"] == "wsl2",
+            "La evidencia del puente requiere la copia WSL y su manifiesto.")
+    proof, fingerprint = private_json(bridge, with_digest=True)
+    ports = manifest["puertos"]
+    require(proof.get("estado") == "publicado" and proof.get("copia") == config["mount_id"]
+            and proof.get("sha") == config["sha"] and proof.get("manifiesto_sha256") == manifest["sha256"]
+            and proof.get("puertos") == [ports["frontend"], ports["api"]]
+            and instant(technical["F"]) <= instant(proof.get("utc")) <= instant(technical["entrega_utc"]),
+            "La publicación Windows no corresponde al arranque y los puertos de este manifiesto.")
+    return {"modo": "windows", "puente_sha256": fingerprint, "puente_utc": proof["utc"]}
+
+
+def publish_access(packet, config, config_path, *, bridge=None):
     from lanzador_qa import Mount, locked
 
     match_product_mount(packet, config)
     remaining(config, None)
     state = Path(config["state_dir"])
-    technical_path = state / "qa-recibo-tecnico.json"
+    technical_path = state / TECHNICAL
     access_path = state / "qa-accesos-producto.json"
     handoff_path = state / "qa-navegador.json"
     with locked(state, write=True) as fd:
         technical = Mount(config, fd, config_path).precondition()
+        publication = publication_proof(config, bridge, technical)
         old = private_json(technical_path, missing_ok=True)
         handoff = private_json(handoff_path, missing_ok=True)
-        if (old and handoff and same_runtime(technical, old) and handoff.get("titular") == packet["qa"]
+        if (old and handoff and same_runtime(technical, old) and old.get("publicacion") == publication
+                and handoff.get("titular") == packet["qa"]
                 and handoff.get("vence_utc") == old.get("vence_utc")
                 and deadline_utc(handoff["vence_utc"]).timestamp() > time.time()
                 and private_json(access_path, missing_ok=True)):
@@ -84,26 +107,32 @@ def publish_access(packet, config, config_path):
                 if "segundo_factor" in row:
                     contexts[name]["segundo_factor"] = row["segundo_factor"]
             technical.update(entrega_utc=now(), vence_utc=expiry)
+            if publication is not None:
+                technical["publicacion"] = publication
             publish(access_path, protected, fd)
             publish(technical_path, technical, fd)
+            _, technical_sha = private_json(technical_path, with_digest=True)
             publish(handoff_path, {
                 "version": VERSION, "admision": technical["admision"], "reparto_sha256": digest(packet),
                 "entrega_utc": technical["entrega_utc"], "vence_utc": expiry,
                 "titular": packet["qa"], "identity": technical["entorno"]["identity"], "contextos": contexts,
-                "recibo_tecnico": str(technical_path), "referencia_privada": str(access_path),
+                "recibo_tecnico": str(technical_path), "recibo_tecnico_sha256": technical_sha,
+                "manifiesto_sha256": technical.get("manifiesto_sha256"), "publicacion": publication,
+                "referencia_privada": str(access_path),
             }, fd)
+        _, technical_sha = private_json(technical_path, with_digest=True)
         return {"paquete_privado": str(handoff_path), "recibo_tecnico": str(technical_path),
-                "sha256_recibo_tecnico": hashlib.sha256(technical_path.read_bytes()).hexdigest(),
+                "sha256_recibo_tecnico": technical_sha, "publicacion": publication,
                 "entrega_utc": technical["entrega_utc"], "vence_utc": technical["vence_utc"]}
 
 
 def same_runtime(live, published):
     return (all(live.get(key) == published.get(key) for key in
-                ("admision", "reparto_sha256", "windows", "contextos", "semilla", "efectos"))
+                ("admision", "reparto_sha256", "manifiesto_sha256", "windows", "contextos", "semilla", "efectos"))
             and live.get("entorno", {}).get("identity") == published.get("entorno", {}).get("identity"))
 
 
-def validate_product_receipts(packet, technical, browser, checked_at):
+def validate_product_receipts(packet, technical, browser, checked_at, *, partial=False):
     from admision_qa import binding, instant
 
     expected = binding(packet)
@@ -127,8 +156,10 @@ def validate_product_receipts(packet, technical, browser, checked_at):
             "La identidad servida difiere de la versión y copia del caso.")
 
     contexts, loads = technical["contextos"], browser.get("contextos", {})
-    require(set(contexts) == set(loads) == set(packet["contextos"]),
-            "Falta una primera carga exigida por el caso.")
+    expected_contexts = set(packet["contextos"])
+    require(set(contexts) == expected_contexts and isinstance(loads, dict) and loads.keys() <= expected_contexts
+            and loads and (partial or set(loads) == expected_contexts),
+            "Falta una primera carga exigida por el caso o llegó un contexto ajeno.")
     r, i, f, sent, end, expiry = map(instant, (
         packet["R"], technical["I"], technical["F"], technical["entrega_utc"], checked_at, technical["vence_utc"],
     ))
@@ -168,3 +199,56 @@ def validate_product_receipts(packet, technical, browser, checked_at):
             "ultima_carga_utc": last, "perfil": technical["perfil"], "fases": technical["fases"],
             "origen_evidencia": "ci" if navigator == "chromium-ci" else "navegador_titular",
             "duraciones_ns": {"R_I": i - r, "I_F": f - i, "publicacion_ultima_carga": instant(last) - sent}}
+
+
+def receive_load(packet, config, config_path, log, receipt_path):
+    """Acumula cargas separadas de la publicación vigente y certifica la última."""
+    from admision_qa import TERMINALES, certify, events_for, ledger
+    from lanzador_qa import Mount, locked
+
+    match_product_mount(packet, config)
+    require(packet.get("reloj_comparable") is True, "N/D: falta cotejar el reloj del cliente y WSL.")
+    receipt, receipt_sha = private_json(private_path(receipt_path), with_digest=True)
+    require(isinstance(receipt.get("contextos"), dict) and len(receipt["contextos"]) == 1,
+            "Entrega un contexto del navegador por evento.")
+    context, row = next(iter(receipt["contextos"].items()))
+    state = Path(config["state_dir"])
+    with locked(state, write=True) as fd:
+        technical, technical_sha = private_json(state / TECHNICAL, with_digest=True)
+        require(technical.get("publicacion") and receipt.get("recibo_tecnico_sha256") == technical_sha
+                and receipt.get("manifiesto_sha256") == technical.get("manifiesto_sha256"),
+                "La carga difiere de la publicación vigente del manifiesto.")
+        path = state / f"qa-cargas-{technical_sha}.json"
+        saved = private_json(path, missing_ok=True) or {"contextos": {}}
+        events = saved["contextos"]
+        envelope = {key: receipt[key] for key in ("version", "admision", "titular", "navegador", "reparto_sha256",
+                                                  "recibo_tecnico_sha256", "manifiesto_sha256")}
+        require(saved.get("recibo", envelope) == envelope,
+                "La carga difiere del titular o del cliente de la primera carga.")
+        known = events.get(context)
+        require(known is None or known["sha256"] == receipt_sha,
+                "El contexto ya tiene un recibo diferente.")
+
+        browser = {**envelope, "fuente": "recibos por contexto de QA titular",
+                   "contextos": {**{key: event["contexto"] for key, event in events.items()}, context: row}}
+        refs = {"tecnico": technical_sha, "navegador": digest(browser)}
+        recorded = now()
+        history = ledger(log, packet, recorded)
+        delivery = history["entrega"]
+        if known and delivery and delivery["evidencias"] == refs:
+            return {"estado": "dev_listo", "entrega": delivery, "carga": known}
+
+        require(not any(event["evento"] in TERMINALES for event in events_for(history, packet)),
+                "La copia ya tiene un fallo, una parada o una devolución.")
+        live = Mount(config, fd, config_path).precondition()
+        require(same_runtime(live, technical), "La publicación difiere del arranque vigente.")
+        validate_product_receipts(packet, technical, browser, now(), partial=True)
+        accepted = known or {"sha256": receipt_sha, "registro_utc": recorded, "contexto": row}
+        if known is None:
+            events[context] = accepted
+            publish(path, {"recibo": envelope, "contextos": events}, fd)
+        pending = sorted(set(packet["contextos"]) - events.keys())
+        if pending:
+            return {"estado": "pendiente_de_cargas", "pendientes": pending, "carga": accepted}
+        certified = certify(log, packet, technical, browser, refs, live)
+        return {"estado": "dev_listo", "entrega": certified, "carga": accepted}
