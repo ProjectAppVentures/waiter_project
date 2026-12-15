@@ -171,6 +171,8 @@
     "total": "Total",
     "newRound": "Nuevo pedido",
     "cashierCharges": "Cobra la caja",
+    "serviceProgress": "Avance del servicio {percent} %",
+    "chargeUnavailable": "Cobro aún no disponible",
     "details": "Ver detalle",
     "pay": "Cobrar",
     "notReadyYet": "Cocina todavía no lo ha marcado listo",

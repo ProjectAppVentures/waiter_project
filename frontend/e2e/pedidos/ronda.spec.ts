@@ -303,3 +303,108 @@ test('WT-121 · selecciona cliente propio y guarda sin cliente', {
     await context.close()
   }
 })
+
+type Wt130Order = { id: number; number: string }
+type Wt130Actor = { id: number; login: string; password: string }
+type Wt130Fixture = {
+  organization: string; restaurant: number; cashier: Wt130Actor; reader: Wt130Actor
+  mixed: Wt130Order; served: Wt130Order; prepay: Wt130Order; partial: Wt130Order; takeout: Wt130Order
+}
+
+async function enterOrders(page: Page, organization: string, actor: Wt130Actor) {
+  const base = new URL(process.env.POS_URL ?? 'http://127.0.0.1:3117')
+  const login = new URL('/login', base)
+  login.searchParams.set('org', organization)
+  await page.goto(login.href)
+  const submit = page.getByRole('button', { name: 'Entrar', exact: true })
+  await expect(async () => {
+    await page.getByLabel('Usuario o correo', { exact: true }).fill(actor.login, { timeout: 2_000 })
+    await page.getByLabel('Contraseña', { exact: true }).fill(actor.password, { timeout: 2_000 })
+    await expect(submit).toBeEnabled({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  await submit.click()
+  await page.waitForURL((url) => url.hostname === organization + '.localhost' && url.pathname !== '/login',
+    { timeout: 30_000 })
+  await page.goto(new URL('/pedidos', page.url()).href)
+  await expect(page.getByRole('textbox', { name: 'Buscar por número o cliente', exact: true })).toBeVisible()
+}
+
+async function searchOrder(page: Page, order: Wt130Order) {
+  const reset = page.getByRole('button', { name: 'Limpiar filtros', exact: true })
+  if (await reset.isVisible()) await reset.click()
+  await page.getByRole('textbox', { name: 'Buscar por número o cliente', exact: true }).fill(order.number)
+  const card = page.getByRole('article', { name: 'Cuenta ' + order.number, exact: true })
+  await expect(card).toBeVisible()
+  return card
+}
+
+// Falla si Caja pierde los grupos o el 33 % de DI-003, ofrece cobro durante el servicio o bloquea el prepago permitido.
+test('WT-130 · Caja conserva el estado de cocina y habilita sólo el cobro aplicable', {
+  tag: ['@flow:pos-orders-review', '@outcome:display'],
+}, async ({ browser }, testInfo) => {
+  test.setTimeout(110_000)
+  const seed = resolve(__dirname, '../../../scripts/calidad/servicio_ronda.py')
+  const python = process.env.PYTHON ?? 'python'
+  const data = JSON.parse(execFileSync(python, [seed, 'seed-wt130'], { encoding: 'utf8' })) as Wt130Fixture
+  const cashierContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
+  const readerContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
+
+  try {
+    const cashier = await cashierContext.newPage()
+    await enterOrders(cashier, data.organization, data.cashier)
+    const mixed = await searchOrder(cashier, data.mixed)
+    const ready = cashier.getByRole('button', { name: 'Listos para servir 1', exact: true })
+    await ready.click()
+    await expect(ready).toHaveAttribute('aria-pressed', 'true')
+    await expect(mixed.getByText('Listo para servir', { exact: true })).toBeVisible()
+    await expect(mixed.getByText('Avance del servicio 33 %', { exact: true })).toBeVisible()
+    await expect(mixed.getByText('$ 36.000', { exact: true })).toBeVisible()
+
+    await mixed.getByText('Ver consumo · 3 ítems', { exact: true }).click()
+    for (const [group, plate, value] of [
+      ['Servido', '1 × Arepa servida', '$ 16.000'],
+      ['Listos para servir', '1 × Sopa lista', '$ 12.000'],
+      ['En progreso', '1 × Postre en cocina', '$ 8.000'],
+    ]) {
+      const section = mixed.getByRole('region', { name: group, exact: true })
+      await expect(section.getByRole('listitem')).toHaveCount(1)
+      await expect(section.getByText(plate, { exact: true })).toBeVisible()
+      await expect(section.getByText(value, { exact: true })).toBeVisible()
+    }
+    await expect(mixed.getByRole('link', { name: 'Cobrar', exact: true })).toHaveCount(0)
+    const capture = testInfo.outputPath('wt130-di003.png')
+    await mixed.screenshot({ path: capture })
+    await testInfo.attach('WT-130 · DI-003 en Listos', { path: capture, contentType: 'image/png' })
+
+    const served = await searchOrder(cashier, data.served)
+    await expect(served.getByText('Esperando pago', { exact: true })).toBeVisible()
+    await expect(served.getByRole('link', { name: 'Cobrar', exact: true })).toHaveAttribute('href', '/pago/' + data.served.id)
+    for (const order of [data.takeout, data.prepay]) {
+      const beforeService = await searchOrder(cashier, order)
+      await expect(beforeService.getByText('Sin enviar', { exact: true })).toBeVisible()
+      await expect(beforeService.getByRole('link', { name: 'Cobrar', exact: true })).toHaveAttribute('href', '/pago/' + order.id)
+    }
+    const partial = await searchOrder(cashier, data.partial)
+    await expect(partial.getByText('Esperando pago', { exact: true })).toBeVisible()
+    await expect(partial.getByRole('link', { name: 'Cobrar', exact: true })).toHaveCount(0)
+
+    const reader = await readerContext.newPage()
+    await enterOrders(reader, data.organization, data.reader)
+    for (const order of [data.served, data.prepay]) {
+      const restricted = await searchOrder(reader, order)
+      await expect(restricted.getByText('Sin permiso de cobro', { exact: true })).toBeVisible()
+      await expect(restricted.getByRole('link', { name: 'Cobrar', exact: true })).toHaveCount(0)
+    }
+
+    const saldo = JSON.parse(execFileSync(python, [seed, 'receipt-wt130', String(data.restaurant)], { encoding: 'utf8' }))
+    expect(saldo).toEqual({ payments: 0, cash_moves: 0 })
+    await testInfo.attach('WT-130 · testigos de Pedidos y saldo', {
+      contentType: 'application/json',
+      body: JSON.stringify({ organization: data.organization, restaurant: data.restaurant, mixed: data.mixed,
+        served: data.served, prepay: data.prepay, takeout: data.takeout, partial: data.partial,
+        cashier: data.cashier.id, reader: data.reader.id, saldo }),
+    })
+  } finally {
+    await Promise.all([cashierContext.close(), readerContext.close()])
+  }
+})

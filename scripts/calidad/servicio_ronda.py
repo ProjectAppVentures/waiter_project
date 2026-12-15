@@ -16,12 +16,14 @@ django.setup()
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.db import connection, transaction
+from django.utils import timezone
 
 from accounts.models import Account
 from catalog.models import Category, Product
 from experience_app.models import Order as DinerOrder
 from loyalty.models import Customer
-from sales.models import Order
+from sales.models import CashMove, CashShift, Course, Order, OrderLine, Payment
+from sales.policy import default_role_policy
 from sales.services import create_order, seed_restaurant
 from tables.models import Floor, Table
 from tenancy.models import Organization, Restaurant
@@ -90,6 +92,79 @@ def seed_wt121():
 
 
 @transaction.atomic
+def seed_wt130():
+    suffix = uuid4().hex[:8]
+    policy = default_role_policy()
+    policy['waiter']['views'].append('orders')
+    org = Organization.objects.create(
+        slug=f'wt130-{suffix}', name='Caja de prueba WT-130', status='active', role_policy=policy,
+    )
+    venue = Restaurant.objects.create(organization=org, slug='a1', name='Caja A1 WT-130')
+    seed_restaurant(venue)
+    venue.settings.kitchen_prepay_roles = ['waiter']
+    venue.settings.save(update_fields=['kitchen_prepay_roles'])
+    floor = venue.floors.get()
+    now = timezone.now()
+
+    def account(role):
+        login = f'{role}.wt130.{suffix}'
+        password = token_urlsafe(24)
+        person = Account.objects.create(organization=org, username=login, name=role, role=role,
+                                        activated=True, password=make_password(password))
+        person.restaurants.add(venue)
+        return person, {'id': person.pk, 'login': login, 'password': password}
+
+    cashier, cashier_access = account('cashier')
+    waiter, reader = account('waiter')
+    shift = CashShift.objects.create(restaurant=venue, opened_by=cashier)
+    prices = {'Arepa servida': 16000, 'Sopa lista': 12000, 'Postre en cocina': 8000}
+    products = {name: Product.objects.create(organization=org, name=name, kind='dish', price=price)
+                for name, price in prices.items()}
+
+    def order(number, customer, items, *, service='dine_in', billing=False, owner=cashier):
+        prefix = 'TA' if service == 'takeout' else 'DI'
+        table = None
+        if service == 'dine_in':
+            table = Table.objects.create(floor=floor, number=number,
+                                         call='bill' if billing else 'none', call_at=now if billing else None)
+        total = sum(prices[name] for name, _, _ in items)
+        purchase = Order.objects.create(
+            organization=org, restaurant=venue, shift=shift, uuid=uuid4(), service=service,
+            prefix=prefix, tracking=number, number=f'{prefix}-{number:03d}', table=table, customer_name=customer,
+            subtotal=total, total=total, created_by=owner, billing=billing,
+        )
+        courses = {index: Course.objects.create(order=purchase, index=index, preparation_at=now)
+                   for index in sorted({index for _, index, _ in items if index is not None})}
+        OrderLine.objects.bulk_create([
+            OrderLine(order=purchase, uuid=uuid4(), product=products[name], name=name, qty=1, unit_price=prices[name],
+                      subtotal=prices[name], total=prices[name], course=courses.get(index),
+                      ready_at=now if state in ('ready', 'served') else None,
+                      served_at=now if state == 'served' else None)
+            for name, index, state in items
+        ])
+        return {'id': purchase.pk, 'number': purchase.number}
+
+    mixed = order(3, 'Consumo mixto', (
+        ('Arepa servida', 1, 'served'), ('Sopa lista', 1, 'ready'), ('Postre en cocina', 2, 'in_progress'),
+    ))
+    served = order(5, 'Testigo servido', (('Arepa servida', 1, 'served'),), billing=True)
+    prepay = order(6, 'Prepago de mesa', (('Sopa lista', None, 'waiting'),), owner=waiter)
+    partial = order(7, 'Mesa con envío parcial', (
+        ('Arepa servida', 1, 'served'), ('Sopa lista', None, 'waiting'),
+    ), billing=True)
+    takeout = order(1, 'Para llevar sin envío', (('Postre en cocina', None, 'waiting'),), service='takeout')
+
+    return {'organization': org.slug, 'restaurant': venue.pk, 'cashier': cashier_access, 'reader': reader,
+            'mixed': mixed, 'served': served, 'prepay': prepay, 'partial': partial, 'takeout': takeout}
+
+
+def receipt_wt130(venue_id):
+    venue = Restaurant.objects.get(pk=venue_id, organization__slug__startswith='wt130-')
+    return {'payments': Payment.objects.filter(order__restaurant=venue).count(),
+            'cash_moves': CashMove.objects.filter(shift__restaurant=venue).count()}
+
+
+@transaction.atomic
 def seed_layout():
     org = Organization.objects.get(slug='qa-x0')
     suffix = uuid4().hex[:8]
@@ -148,10 +223,14 @@ if __name__ == '__main__':
         result = seed_wt121()
     elif arguments == ['seed-layout']:
         result = seed_layout()
+    elif arguments == ['seed-wt130']:
+        result = seed_wt130()
+    elif len(arguments) == 2 and arguments[0] == 'receipt-wt130':
+        result = receipt_wt130(int(arguments[1]))
     elif len(arguments) == 5 and arguments[0] == 'draft-layout':
         result = draft_layout(*map(int, arguments[1:]))
     elif len(arguments) == 2 and arguments[0] == 'receipt':
         result = receipt(arguments[1])
     else:
-        raise SystemExit('Usa seed, seed-wt121, seed-layout, draft-layout o receipt.')
+        raise SystemExit('Usa seed, seed-wt121, seed-wt130, seed-layout, draft-layout, receipt o receipt-wt130.')
     print(json.dumps(result))

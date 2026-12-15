@@ -26,3 +26,11 @@ El lanzador conserva WT-124 y usa el contrato de producto para los dos casos té
 ## WT-128 · FOCO DEL MENÚ MÓVIL DE LANDING
 
 El foco pasa al botón de cierre al montar el diálogo. Los cierres por botón y Escape lo devuelven al disparador visible tras desmontar. La regresión conserva la navegación a una sección en móvil y a 1280 px.
+
+## WT-130 · PEDIDOS EN CAJA
+
+La tarjeta muestra el avance de servicio y el consumo agrupado con los estados
+de cocina. El permiso de Cobrar se combina con la elegibilidad de la cuenta de
+mesa. Los pedidos sin envío, para llevar, de domicilio y de emergencia conservan
+sus vías de cobro. La CI acredita la lectura con los testigos de Caja y la
+regresión de Pagos. Bitácora coordina la reprueba de WT-019-C01 por SHA admitido.
