@@ -121,6 +121,61 @@ def test_corte_temprano_antes_de_recursos_y_accesos(state_root, monkeypatch, mis
     assert not state.exists()
 
 
+@pytest.mark.parametrize("action", ("validar", "preparar-copia", "preparar-base"))
+def test_reloj_ausente_detiene_reparto_antes_del_registro_y_del_montaje(state_root, capsys, monkeypatch, action):
+    # Falla si un reparto sin reloj alcanza el registro I, la lectura de recursos o el montaje.
+    state = state_root / ".qa-wt022-c01-a01"
+    packet, _ = product_packet(state, "WT-022-C01")
+    packet.pop("reloj_comparable")
+    request, log = state_root / "reparto.json", state_root / "reloj.json"
+    write_private(request, packet)
+    args = [sys.argv[0], action, "--reparto", str(request)]
+    if action != "validar":
+        args.extend(("--registro", str(log)))
+    monkeypatch.setattr(sys, "argv", args)
+
+    assert admission.main() == 2
+    result = capsys.readouterr()
+    assert "reloj_comparable" in result.err and not result.out
+    assert not log.exists() and not state.exists()
+
+
+def test_recuperacion_del_reloj_conserva_r_e_i_del_intento_original(state_root, monkeypatch):
+    # Falla si recuperar tras la falta de reloj admite sustituir R o pierde el I de la copia anterior.
+    previous_state = state_root / ".qa-wt022-c01-a01"
+    previous, resources = product_packet(previous_state, "WT-022-C01")
+    release = datetime.now(timezone.utc) - timedelta(minutes=1)
+    first_start = (release + timedelta(seconds=1)).isoformat()
+    failed_at = (release + timedelta(seconds=8)).isoformat()
+    previous.update(R=release.isoformat(), operational_deadline_utc=failed_at)
+    previous.pop("reloj_comparable")
+    log = state_root / "reloj.json"
+    admission.record_event(log, previous, "I", first_start, "arranque histórico")
+    admission.record_event(log, previous, "fallo", failed_at, "reloj ausente")
+    expired = {**previous, "reloj_comparable": True}
+    with pytest.raises(ProfileError, match="ventana"):
+        recipe.preflight_config(expired, resources, RESOURCES_SHA)
+
+    new_state = state_root / ".qa-wt022-c01-a02"
+    resumed, resources = product_packet(new_state, "WT-022-C01")
+    resumed["reintento_de"] = previous["intento"]
+    when = admission.now()
+    with pytest.raises(ProfileError, match="original|mismo reparto"):
+        admission.record_event(log, resumed, "reintento", when, "cotejo del reloj")
+    resumed["R"] = previous["R"]
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: validate_config(
+        config, check_checkout=False, **kwargs))
+    plan = recipe.preflight_config(resumed, resources, RESOURCES_SHA)
+    admission.record_event(log, resumed, "reintento", when, "cotejo del reloj")
+    admission.record_event(log, resumed, "I", when, "retoma")
+    history = admission.ledger(log, resumed, when)
+    assert plan["admission"]["manifest"]["R"] == history["R"] == previous["R"]
+    assert [(row["intento"], row["hecho_utc"]) for row in history["eventos"] if row["evento"] == "I"] == [
+        (previous["intento"], first_start), (resumed["intento"], when),
+    ]
+    assert not new_state.exists()
+
+
 @pytest.mark.parametrize("helper", ("verificador_imagen", "puente_windows", "lanzador"))
 def test_un_auxiliar_de_otra_copia_se_rechaza_en_ambas_entradas(state_root, monkeypatch, helper):
     # Falla si un auxiliar cruza el ID anterior con recursos nominalmente válidos.

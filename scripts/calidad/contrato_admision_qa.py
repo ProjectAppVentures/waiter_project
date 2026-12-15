@@ -31,6 +31,11 @@ def product_packet(packet):
     return type(packet.get("version")) is int and packet["version"] == VERSION
 
 
+def require_comparable_clock(packet):
+    require(packet.get("reloj_comparable") is True,
+            "N/D: falta cotejar el reloj del cliente y WSL (reloj_comparable).")
+
+
 def copy_prefix(case):
     return case.lower().replace("wt-", "wt", 1)
 
@@ -151,6 +156,7 @@ def product_fields(packet, resources, resource_sha):
     """Coteja asignación y ruta en lectura antes de materializar la copia."""
     case, mount = packet.get("caso"), packet["copia"]
     require(product_packet(packet) and case in CASES, "El ID real no tiene una receta de producto acreditada.")
+    require_comparable_clock(packet)
     reserve = packet["reserva"]
     require(matches(mount, SLUG, 32) and mount.startswith(copy_prefix(case) + "-"),
             "El ID de la copia no corresponde al caso real.")

@@ -319,7 +319,11 @@ def main():
             sub.add_argument("--navegador", required=True, type=Path)
     args = parser.parse_args()
     try:
+        from contrato_admision_qa import product_packet, require_comparable_clock
+
         packet = load_packet(args.reparto.absolute())
+        if product_packet(packet) and args.action in {"validar", "preparar-copia", "preparar-base"}:
+            require_comparable_clock(packet)
         log = private_path(args.registro.absolute()) if hasattr(args, "registro") else None
         if args.action == "validar":
             from contrato_admision_qa import digest
@@ -364,12 +368,11 @@ def main():
         elif args.action == "anotar":
             result = record_event(log, packet, args.evento, args.utc, args.fuente)
         else:
-            require(packet.get("reloj_comparable") is True,
-                    "N/D: falta cotejar la precisión de las marcas Windows y WSL.")
+            require_comparable_clock(packet)
             technical, technical_sha = private_json(private_path(args.tecnico.absolute()), with_digest=True)
             browser, browser_sha = private_json(private_path(args.navegador.absolute()), with_digest=True)
             config = load_mount_config(private_path(args.config.absolute()))
-            from contrato_admision_qa import match_product_mount, product_packet
+            from contrato_admision_qa import match_product_mount
             if product_packet(packet):
                 match_product_mount(packet, config)
             else:

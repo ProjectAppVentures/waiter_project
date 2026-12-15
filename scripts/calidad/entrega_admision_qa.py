@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from contrato_admision_qa import VERSION, digest, match_product_mount
+from contrato_admision_qa import VERSION, digest, match_product_mount, require_comparable_clock
 from seed_perfil_qa import deadline_utc, matches, private_json, private_path, publish, remaining, require
 from recursos_qa import now
 
@@ -209,7 +209,7 @@ def receive_load(packet, config, config_path, log, receipt_path):
     from lanzador_qa import Mount, locked
 
     match_product_mount(packet, config)
-    require(packet.get("reloj_comparable") is True, "N/D: falta cotejar el reloj del cliente y WSL.")
+    require_comparable_clock(packet)
     receipt, receipt_sha = private_json(private_path(receipt_path), with_digest=True)
     require(isinstance(receipt.get("contextos"), dict) and len(receipt["contextos"]) == 1,
             "Entrega un contexto del navegador por evento.")
