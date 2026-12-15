@@ -85,14 +85,18 @@ def empty_schema(connection, name):
         require(cursor.fetchone() is None, "El esquema de admisión ya contiene tablas. Se conserva intacto.")
 
 
-def clean_template():
+def clean_template(*, product=False):
     from accounts.models import Account, LoginPass, Session
     from experience_app.models import Diner, Order, TableSession
     from tenancy.models import PlatformUser
 
-    require(not any(model.objects.exists() for model in (Account, LoginPass, Session, Diner, Order, TableSession,
-                                                         PlatformUser)),
-            "La semilla anterior a los actores contiene cuentas, sesiones o pedidos.")
+    models = (Account, LoginPass, Session, Diner, Order, TableSession, PlatformUser)
+    if product:
+        from sales.models import CashMove, CashShift, Order as SalesOrder, Payment
+
+        models += (CashMove, CashShift, SalesOrder, Payment)
+    require(not any(model.objects.exists() for model in models),
+            "La semilla anterior a los actores contiene cuentas, sesiones, pedidos o movimientos.")
 
 
 def write_seed(config, docker, password, schema, engine, directory, *, template=False):
@@ -216,14 +220,14 @@ def prepare_schema(config, connection, docker, password, engine, identity, path,
             connection.close()
             require(mysql_identity(connection, name) == identity["server_uuid"]
                     and schema_identity(connection) == manifest["schema"], "El destino o sus migraciones cambiaron.")
-            clean_template()
+            clean_template(product=config["profile"] == PRODUCT_PROFILE)
             return manifest, seed["manifest_sha256"], None
 
     require(not directory.exists(), "Ya existe una preparación de semilla en el estado de esta copia.")
     publish(path, {"state": "preparando", "config": config, **({"seed_recovery": recovery} if recovery else {})}, fd)
     remaining(config, 90)
     migrate_cold(config)
-    clean_template()
+    clean_template(product=config["profile"] == PRODUCT_PROFILE)
     manifest, fingerprint = write_seed(config, docker, password, schema_identity(connection), engine, directory,
                                        template=template)
     return manifest, fingerprint, recovery
