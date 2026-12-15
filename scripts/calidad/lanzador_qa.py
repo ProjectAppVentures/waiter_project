@@ -41,7 +41,7 @@ from seed_perfil_qa import (
     capture,
     docker_command,
     inspect_mysql,
-    mysql_client_environment,
+    isolated_runtime_environment,
     mysql_container,
     private_json,
     publish,
@@ -334,7 +334,7 @@ class Mount:
         db = config["db"]
         system = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TZ") if key in os.environ}
         api_env = {
-            **system, **mysql_client_environment(config), "DJANGO_SETTINGS_MODULE": "experience_project.settings", "DJANGO_ENV": "development",
+            **system, **isolated_runtime_environment(config), "DJANGO_SETTINGS_MODULE": "experience_project.settings", "DJANGO_ENV": "development",
             "DJANGO_DEBUG": "false", "PYTHON_DOTENV_DISABLED": "1", "WAITER_QA_STATE_DIR": str(self.directory),
             "WAITER_QA_MOUNT_CONFIG": str(self.source), "DOCKER_HOST": self.docker[-1],
             "DJANGO_DB_ENGINE": "django.db.backends.mysql", "DJANGO_DB_NAME": db["name"],
@@ -345,9 +345,6 @@ class Mount:
             "EMAIL_BACKEND": "django.core.mail.backends.filebased.EmailBackend",
             "DINER_DEMO_ENABLED": "false", "DINER_EMAIL_ENABLED": "false",
         }
-        if config.get("admission", {}).get("caso") == "WT-084-C01":
-            from perfil_caso_qa import mfa_environment
-            api_env.update(mfa_environment(private_json(Path(config["credentials_ref"]))))
         front_env = {
             **system, "NODE_ENV": "development", "NEXT_TELEMETRY_DISABLED": "1",
             "NEXT_PUBLIC_WAITER_QA_CENTRAL_HOST": urlsplit(origins["central"]).hostname,

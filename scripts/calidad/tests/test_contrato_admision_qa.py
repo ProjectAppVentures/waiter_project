@@ -199,3 +199,29 @@ def test_entrada_windows_usa_el_cotejo_de_id_antes_del_puente(tmp_path):
     assert result.returncode == 2 and not result.stdout
     assert "El ID real requiere" in result.stderr
     assert not Path(packet["reserva"]["raiz_ext4_propuesta"]).exists()
+
+
+def test_el_perfil_y_el_api_reciben_solo_la_llave_de_la_copia(tmp_path, monkeypatch):
+    # Falla si la limpieza del entorno de Django pierde la llave ficticia o hereda un proveedor.
+    from types import SimpleNamespace
+
+    import seed_perfil_qa as profiles
+    from perfil_caso_qa import platform_credentials
+
+    access = platform_credentials()
+    config = {"admission": {"caso": "WT-084-C01"}, "credentials_ref": str(tmp_path / "accesos.json"),
+              "state_dir": str(tmp_path),
+              "db": {"host": "127.0.0.1", "port": 13379, "name": "test_waiter_qa_producto", "user": "fixture"}}
+    observed = {}
+    env = {"PAYMENTS_MASTER_KEYS": "fuera-de-la-copia", "PAYMENTS_LIVE_ENABLED": "true", "PROVEEDOR_AJENO": "prueba"}
+    monkeypatch.setattr(profiles, "os", SimpleNamespace(environ=env))
+    monkeypatch.setattr(profiles, "private_json", lambda path: access)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setitem(sys.modules, "django", SimpleNamespace(setup=lambda: observed.update(env)))
+    monkeypatch.setitem(sys.modules, "django.conf", SimpleNamespace(settings=SimpleNamespace()))
+    profiles.configure_django(config, "local-ficticia", database=config["db"]["name"])
+    api_env = profiles.isolated_runtime_environment(config)
+    assert observed["PAYMENTS_MASTER_KEYS"] == access["master_key_qa"]
+    assert api_env["PAYMENTS_MASTER_KEYS"] == observed["PAYMENTS_MASTER_KEYS"]
+    assert observed["PAYMENTS_LIVE_ENABLED"] == api_env["PAYMENTS_LIVE_ENABLED"] == "false"
+    assert "PROVEEDOR_AJENO" not in observed

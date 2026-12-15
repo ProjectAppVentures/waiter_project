@@ -195,9 +195,6 @@ def run_profile(config, command, saved, fd):
     name = config["db"]["name"]
     if saved is None:
         remaining(config, 90)
-    if config["admission"].get("caso") == "WT-084-C01":
-        from perfil_caso_qa import mfa_environment
-        os.environ.update(mfa_environment(access))
     configure_django(config, password, database=name)
     from django.db import connection
     from MySQLdb import get_client_info

@@ -99,6 +99,15 @@ def mysql_client_environment(config):
     return {"MARIADB_PLUGIN_DIR": str(path.parent)}
 
 
+def isolated_runtime_environment(config):
+    environment = mysql_client_environment(config)
+    if (config.get("admission") or {}).get("caso") == "WT-084-C01":
+        from perfil_caso_qa import mfa_environment
+
+        environment.update(mfa_environment(private_json(Path(config["credentials_ref"]))))
+    return environment
+
+
 def capture(command, *, env=None, timeout=15):
     try:
         return subprocess.run(command, check=True, capture_output=True, text=True, env=env, timeout=timeout).stdout
@@ -336,7 +345,7 @@ def inspect_mysql(config):
 
 def configure_django(config, db_password, *, database=SOURCE_DB):
     db = config["db"]
-    client = mysql_client_environment(config)
+    client = isolated_runtime_environment(config)
     # El comando sólo importa Django después de fijar un entorno propio. No hereda proveedores ni archivos .env.
     os.environ.clear()
     os.environ.update({
