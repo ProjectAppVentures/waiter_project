@@ -144,7 +144,7 @@ class Mount:
             self.timings.append({"phase": name, "started_at": started_at, "finished_at": now(),
                                  "seconds": round(time.monotonic() - started, 3)})
 
-    def new_receipt(self):
+    def new_receipt(self, *, template=False):
         self.receipt = {
             "version": 1, "state": "preparando", "config": self.config,
             "branch": capture(["git", "-C", str(ROOT), "rev-parse", "--abbrev-ref", "HEAD"]).strip(),
@@ -154,6 +154,8 @@ class Mount:
                         "mail": str(self.directory / "mail"), "api_cache": "locmem",
                         "next_cache": str(self.front / ".next")},
         }
+        if template:
+            self.receipt["solo_plantilla"] = True
         self.save()
 
     def ensure_free(self, keys):
@@ -172,7 +174,7 @@ class Mount:
             paths["next_cache"] = self.front / ".next"
         if self.admission:
             seed = Path(self.admission["seed"]["directory"])
-            if seed.exists() or self.admission["seed"]["mode"] == "reuso":
+            if seed.exists() or (self.admission["seed"]["mode"] == "reuso" and not self.admission.get("cold_fallback")):
                 paths["semilla"] = seed
         self.filesystems = native_storage(paths, self.qualification["system"])
         if container is not None:
@@ -314,10 +316,11 @@ class Mount:
             require(existing == data, "La referencia del perfil difiere del montaje acreditado.")
         return path
 
-    def profile(self, config, *, prepare=False, register=False, external=False):
+    def profile(self, config, *, prepare=False, register=False, external=False, template=False):
         path = self.source if external else self.data_config(config, register=register)
-        command = "prepare" if prepare else "verify"
-        limit = None if prepare and self.admission else 120
+        command = "template" if template else "prepare" if prepare else "verify"
+        expected = {"template": "plantilla", "prepare": "creado", "verify": "verificado"}[command]
+        limit = None if (prepare or template) and self.admission else 120
         execution = subprocess.run(
             [config["python"], str(ROOT / "scripts/calidad/seed_perfil_qa.py"), command, "--config", str(path)],
             cwd=ROOT, capture_output=True, text=True, timeout=remaining(self.config, limit),
@@ -330,7 +333,7 @@ class Mount:
             data = json.loads(execution.stdout)
         except json.JSONDecodeError:
             raise ProfileError("El perfil de datos no devolvió un recibo JSON válido. Revisa la traza privada.") from None
-        require(data["result"] == ("creado" if prepare else "verificado")
+        require(data["result"] == expected
                 and data["manifest"]["config"] == {key: value for key, value in config.items() if key != "python"},
                 "El manifiesto de datos no acredita el perfil esperado.")
         return data["manifest"]
@@ -446,13 +449,63 @@ class Mount:
                 frontend.result()
         self.check_frontend_proof()
 
+    def product_preparation(self):
+        from contrato_admision_qa import check_owner, product_seal
+
+        check_owner(self.directory, self.config["owner"])
+        require(private_json(self.directory / ADMISSION_SEAL) == product_seal(self.config),
+                "La preparación no corresponde al reparto de producto aprobado.")
+        remaining(self.config, None)
+
+    def template(self):
+        require(self.manifest and self.admission["seed"]["mode"] == "frio",
+                "La preparación de una base migrada requiere el manifiesto técnico en frío.")
+        self.product_preparation()
+        self.check_storage()
+        path = self.directory / "base-migrada.json"
+        saved = private_json(path, missing_ok=True)
+        if self.receipt:
+            require(self.receipt.get("solo_plantilla"), "El destino ya pertenece a un intento de uso.")
+            config, _ = self.database()
+            expected = {key: value for key, value in config.items() if key != "python"}
+            profile = private_json(self.directory / MANIFEST, missing_ok=True)
+            require(profile and profile.get("state") == "plantilla" and profile.get("config") == expected,
+                    "Hay una base migrada parcial. Conserva su recibo para la devolución técnica.")
+        else:
+            self.ensure_free(self.ports)
+            self.check_new_database()
+            password = self.credentials()
+            self.new_receipt(template=True)
+            try:
+                with self.phase("preparacion_base_migrada"):
+                    config, root_password = self.create_database(password)
+                    self.wait_mysql(config["db"]["container_id"])
+                    self.check_storage(config["db"]["container_id"])
+                    self.grant_restore_database(config, root_password, password)
+                    profile = self.profile(config, register=True, template=True)
+            except (Exception, KeyboardInterrupt):
+                if self.receipt["database"]:
+                    self.down()
+                raise
+        if self.receipt["state"] != "detenido":
+            self.down()
+        require(self.status() == "detenido", "La base migrada necesita saldo efectivo del destino técnico.")
+        directory = Path(self.admission["seed"]["directory"])
+        _, actual = private_json(directory / "semilla.json", expected_sha256=profile["seed_sha256"], with_digest=True)
+        record = {"manifiesto_sha256": self.manifest["sha256"], "semilla_sha256": actual,
+                  "directorio": str(directory), "semilla": profile["seed"],
+                  "base": profile["database"], "detenido_utc": self.receipt["stopped_at"]}
+        if saved is not None:
+            require(saved == record, "El recibo de base migrada cambió durante la custodia.")
+            return saved
+        publish(path, record, self.directory_fd)
+        return record
+
     def up(self, prepare, *, frontend=None):
         if self.config["profile"] == PRODUCT_PROFILE:
-            from contrato_admision_qa import check_owner, product_seal
-            check_owner(self.directory, self.config["owner"])
-            require(private_json(self.directory / ADMISSION_SEAL) == product_seal(self.config),
-                    "La preparación no corresponde al reparto de producto aprobado.")
-            remaining(self.config, None)
+            self.product_preparation()
+            require(not self.receipt or not self.receipt.get("solo_plantilla"),
+                    "Una base de preparación se reutiliza en una copia de uso distinta.")
         self.check_frontend()
         self.check_storage()
         if self.receipt and self.receipt["state"] == "listo":
@@ -472,7 +525,7 @@ class Mount:
         password = self.credentials()
         new_profile = not deferred and self.config["db"]["container_id"] is None
         if new_profile:
-            if self.admission and self.admission["seed"]["mode"] == "reuso":
+            if self.admission and self.admission["seed"]["mode"] == "reuso" and not self.admission.get("cold_fallback"):
                 from semilla_qa import read_seed
                 read_seed(self.config)
             require(prepare, "El perfil aún no existe. Se requiere una preparación explícita.")

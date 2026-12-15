@@ -188,6 +188,24 @@ def test_reuso_verifica_la_huella_del_volcado_antes_de_montar(state_root, monkey
     assert not state.exists()
 
 
+def test_recupera_en_frio_solo_con_alternativa_nominada(state_root, monkeypatch):
+    # Falla si el reúso ausente monta sin alternativa o sustituye el R y la receta de otro caso.
+    state = state_root / ".qa-wt022-c01-a02"
+    source = state_root / ".qa-wt022-c01-a01" / "semilla"
+    packet, resources = product_packet(state, "WT-022-C01", mode="reuso")
+    packet["semilla"].update(directorio=str(source), manifest_sha256="e" * 64)
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: validate_config(
+        config, check_checkout=False, **kwargs))
+    with pytest.raises(FileNotFoundError):
+        recipe.preflight_config(packet, resources, RESOURCES_SHA)
+    packet["semilla"]["alternativa_frio"] = True
+    config = recipe.preflight_config(packet, resources, RESOURCES_SHA)
+    assert config["admission"]["cold_fallback"] is True
+    assert config["admission"]["manifest"]["R"] == packet["R"]
+    assert config["admission"]["seed"]["directory"] == str(source)
+    assert not state.exists() and not source.exists()
+
+
 def observed_receipts(tmp_path):
     packet, _ = product_packet(tmp_path / ".qa-wt084-c01-a01", "WT-084-C01")
     start = datetime.fromisoformat(packet["R"])

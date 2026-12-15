@@ -3,7 +3,8 @@ import hashlib
 import os
 import shutil
 import subprocess
-from contextlib import redirect_stdout
+import time
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
@@ -11,8 +12,8 @@ from perfil_caja_cerrada import create, validate_passwords
 from recursos_qa import now
 from restaurar_qa import compatible_schema, import_dump, inventory, mysql_version, verified_dump, verify_writer
 from seed_perfil_qa import (
-    ADMISSION_PROFILE, PRODUCT_PROFILE, MANIFEST, ROOT, configure_django, docker_command, inspect_mysql,
-    lock_state, matches, mysql_identity, private_json, publish, remaining, require, schema_identity,
+    ADMISSION_PROFILE, PRODUCT_PROFILE, MANIFEST, ROOT, ProfileError, configure_django, deadline_utc, docker_command,
+    inspect_mysql, lock_state, matches, mysql_identity, private_json, publish, remaining, require, schema_identity,
 )
 
 INPUTS = (
@@ -57,6 +58,13 @@ def read_seed(config):
                 and all(matches(manifest.get(key), r"[a-f0-9]{64}", 64)
                         for key in ("dump_sha256", "origin_sha256", "schema")),
                 "Semilla incompatible con el SHA, la receta o la procedencia del ensayo.")
+        if manifest.get("prepared_in_advance"):
+            controlled = config["admission"].get("manifest")
+            require(product and controlled and manifest.get("project") == "Waiter"
+                    and manifest.get("mysql_image") == controlled["selectores"]["verificador_imagen"]["imagen"]
+                    and deadline_utc(manifest.get("prepared_at")) <= deadline_utc(now())
+                    < deadline_utc(manifest.get("valid_through")),
+                    "La base migrada venció o no corresponde a la imagen de la copia.")
         origin = private_json(directory / "origen.json", expected_sha256=manifest["origin_sha256"])
         require(origin == {k: v for k, v in manifest.items() if k not in {"dump_sha256", "origin_sha256"}},
                 "El recibo de origen difiere del manifiesto de semilla.")
@@ -87,8 +95,7 @@ def clean_template():
             "La semilla anterior a los actores contiene cuentas, sesiones o pedidos.")
 
 
-def write_seed(config, docker, password, schema, engine):
-    directory = seed_root(config)
+def write_seed(config, docker, password, schema, engine, directory, *, template=False):
     directory.mkdir(mode=0o700, exist_ok=False)
     db = config["db"]
     command = [*docker, "exec", "--env", "MYSQL_PWD", db["container_id"], "mysqldump",
@@ -111,6 +118,12 @@ def write_seed(config, docker, password, schema, engine):
                   "schema": schema, "engine": engine}
         if product:
             origin["case"] = config["admission"]["caso"]
+        if template:
+            admission = config["admission"]
+            origin.update(project="Waiter", prepared_in_advance=True, prepared_at=now(),
+                          valid_through=admission["operational_deadline_utc"],
+                          mysql_image=admission["manifest"]["selectores"]["verificador_imagen"]["imagen"])
+            remaining(config, None)
         origin_path = directory / "origen.json"
         publish(origin_path, origin, fd)
         manifest = {**origin, "origin_sha256": hashlib.sha256(origin_path.read_bytes()).hexdigest(), "dump_sha256": dump_sha}
@@ -175,13 +188,58 @@ def migrate_cold(config):
         output.write(f"{now()} fin de migraciones\n")
 
 
+def prepare_schema(config, connection, docker, password, engine, identity, path, fd, *, template=False):
+    name = config["db"]["name"]
+    empty_schema(connection, name)
+    admission = config["admission"]
+    seed = admission["seed"]
+    started = time.monotonic_ns()
+    recovery = None
+    directory = seed_root(config)
+    with ExitStack() as resources:
+        stream = None
+        if seed["mode"] == "reuso":
+            try:
+                manifest = read_seed(config)
+                require(manifest.get("engine") == engine, "El MySQL o sus parámetros son incompatibles con la semilla.")
+                compatible_schema(connection, manifest["schema"])
+                stream = resources.enter_context(verified_dump(directory / "snapshot.sql", manifest["dump_sha256"]))
+            except (FileNotFoundError, ProfileError) as exc:
+                if not admission.get("cold_fallback"):
+                    raise
+                recovery = {"causa": str(exc) if isinstance(exc, ProfileError) else "Falta un archivo de la plantilla.",
+                            "reuso_intentado_ns": time.monotonic_ns() - started}
+                directory = Path(config["state_dir"]) / "semilla"
+        if stream is not None:
+            publish(path, {"state": "preparando", "config": config}, fd)
+            import_dump(config, docker, password, stream)
+            connection.close()
+            require(mysql_identity(connection, name) == identity["server_uuid"]
+                    and schema_identity(connection) == manifest["schema"], "El destino o sus migraciones cambiaron.")
+            clean_template()
+            return manifest, seed["manifest_sha256"], None
+
+    require(not directory.exists(), "Ya existe una preparación de semilla en el estado de esta copia.")
+    publish(path, {"state": "preparando", "config": config, **({"seed_recovery": recovery} if recovery else {})}, fd)
+    remaining(config, 90)
+    migrate_cold(config)
+    clean_template()
+    manifest, fingerprint = write_seed(config, docker, password, schema_identity(connection), engine, directory,
+                                       template=template)
+    return manifest, fingerprint, recovery
+
+
 def run_profile(config, command, saved, fd):
     path = Path(config["state_dir"]) / MANIFEST
     if saved is not None:
         require(saved.get("state") == "listo" and saved.get("config") == config,
                 "La admisión tiene un estado parcial u otra configuración.")
     else:
-        require(command == "prepare", "La admisión aún carece de datos verificados.")
+        require(command in {"prepare", "template"}, "La admisión aún carece de datos verificados.")
+    if command == "template":
+        require(saved is None and config["profile"] == PRODUCT_PROFILE and config["admission"].get("manifest")
+                and config["admission"]["seed"]["mode"] == "frio",
+                "La base migrada requiere un destino técnico propio en frío.")
 
     access = private_json(Path(config["credentials_ref"]))
     password, accounts = access.get("db_password"), access.get("accounts")
@@ -203,27 +261,14 @@ def run_profile(config, command, saved, fd):
     engine = server_profile(connection)
     verify_writer(connection, name)
     if saved is None:
-        empty_schema(connection, name)
-        seed = config["admission"]["seed"]
-        if seed["mode"] == "reuso":
-            manifest = read_seed(config)
-            require(manifest.get("engine") == engine, "El MySQL o sus parámetros son incompatibles con la semilla.")
-            compatible_schema(connection, manifest["schema"])
-            with verified_dump(seed_root(config) / "snapshot.sql", manifest["dump_sha256"]) as stream:
-                publish(path, {"state": "preparando", "config": config}, fd)
-                import_dump(config, docker, password, stream)
-            connection.close()
-            manifest_sha = seed["manifest_sha256"]
-            require(mysql_identity(connection, name) == identity["server_uuid"]
-                    and schema_identity(connection) == manifest["schema"], "El destino o sus migraciones cambiaron.")
-            clean_template()
-        else:
-            require(not seed_root(config).exists(), "Ya existe una preparación de semilla en el estado de esta copia.")
-            publish(path, {"state": "preparando", "config": config}, fd)
-            remaining(config, 90)
-            migrate_cold(config)
-            clean_template()
-            manifest, manifest_sha = write_seed(config, docker, password, schema_identity(connection), engine)
+        manifest, manifest_sha, recovery = prepare_schema(
+            config, connection, docker, password, engine, identity, path, fd, template=command == "template",
+        )
+        if command == "template":
+            receipt = {"version": 1, "state": "plantilla", "config": config, "database": identity,
+                       "seed": manifest, "seed_sha256": manifest_sha}
+            publish(path, receipt, fd)
+            return "plantilla", receipt
         remaining(config, 90)
         if config["profile"] == PRODUCT_PROFILE:
             from perfil_caso_qa import create_product_fixture
@@ -233,6 +278,7 @@ def run_profile(config, command, saved, fd):
     else:
         scenario = saved["scenario"]
         manifest, manifest_sha = saved["seed"], saved["seed_sha256"]
+        recovery = saved.get("seed_recovery")
 
     schema = schema_identity(connection)
     if config["profile"] == PRODUCT_PROFILE:
@@ -246,6 +292,8 @@ def run_profile(config, command, saved, fd):
     receipt = {"version": 1, "state": "listo", "config": config, "scenario": scenario, "seed": manifest,
                "seed_sha256": manifest_sha, "schema_version": schema, "database": identity,
                "inventory": data, "engine": engine}
+    if recovery is not None:
+        receipt["seed_recovery"] = recovery
     if config.get("mysql_client"):
         receipt["mysql_client"] = {"version": get_client_info(), "plugin_sha256": config["mysql_client"]["sha256"]}
     if saved is not None:

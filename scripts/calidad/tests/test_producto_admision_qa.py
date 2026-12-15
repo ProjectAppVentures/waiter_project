@@ -171,20 +171,37 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
 
 
 def test_producto_pagado_frio_y_reuso_mantienen_el_corpus(tmp_path):
-    # Falla si el pedido pagado comparte datos entre copias o el retorno deja viva su pila.
+    # Falla si la base crea servicios, si comparte un UUID o si el caso paga fuera de su copia.
+    staged, staged_packet, _ = product_copy(tmp_path, "WT-022-C01", "previa")
     cold, packet, release = product_copy(tmp_path, "WT-022-C01", "cold")
     reuse = None
     try:
+        staged_log = staged.directory / "reloj-base-ci.json"
+        stage = cli("preparar-base", "--reparto", staged_packet, "--registro", staged_log)
+        staged.config_path = staged.directory / "montaje-config.json"
+        create_receipt = stage["base_migrada"]
+        assert create_receipt["semilla"]["prepared_in_advance"] is True
+        stopped = json.loads(staged.receipt_path.read_text(encoding="utf-8"))
+        assert stopped["state"] == "detenido" and stopped["services"] == {}
+        repeated = cli("preparar-base", "--reparto", staged_packet, "--registro", staged_log)
+        assert repeated["base_migrada"] == create_receipt
+
         initial = prepare_and_exercise(cold, packet, release, run_browser=True)
-        reuse, packet, release = product_copy(tmp_path, "WT-022-C01", "reuso", prior=cold)
+        reuse, packet, release = product_copy(tmp_path, "WT-022-C01", "reuso", prior=staged)
         reused = prepare_and_exercise(reuse, packet, release, run_browser=False)
         assert initial["contextos"]["cajero"]["estado"] == reused["contextos"]["cajero"]["estado"] == "paid"
         assert initial["contextos"]["cajero"]["pedido_uuid"] != reused["contextos"]["cajero"]["pedido_uuid"]
-        assert reused["semilla"]["origen"] == cold.mount
+        assert reused["semilla"]["origen"] == staged.mount
+        assert reused["semilla"]["huella"] == create_receipt["semilla_sha256"]
+        bases = [json.loads((mount.directory / "perfil-datos.json").read_text(encoding="utf-8"))["database"]
+                 for mount in (staged, cold, reuse)]
+        assert all(len({row[key] for row in bases}) == 3 for key in ("server_uuid", "volume"))
+        assert sha256(staged.directory / "semilla" / "semilla.json") == create_receipt["semilla_sha256"]
     finally:
         if reuse:
             reuse.close()
         cold.close()
+        staged.close()
 
 
 def test_producto_modulos_carga_dos_actores_en_una_copia(tmp_path):

@@ -292,12 +292,12 @@ def load_resources(packet, requested):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("anotar", "certificar", "preparar-copia", "entregar-accesos", "recibir-carga", "validar"):
+    for action in ("anotar", "certificar", "preparar-copia", "preparar-base", "entregar-accesos", "recibir-carga", "validar"):
         sub = commands.add_parser(action)
         sub.add_argument("--reparto", required=True, type=Path)
         if action not in {"entregar-accesos", "validar"}:
             sub.add_argument("--registro", required=True, type=Path)
-        if action in {"preparar-copia", "validar"}:
+        if action in {"preparar-copia", "preparar-base", "validar"}:
             sub.add_argument("--recursos", type=Path)
         elif action == "entregar-accesos":
             sub.add_argument("--config", required=True, type=Path)
@@ -330,12 +330,14 @@ def main():
                       "origen_central": config["origins"]["central"], "windows": config["admission"].get("windows")}
             if "manifest" in config["admission"]:
                 result["manifiesto"] = config["admission"]["manifest"]
-        elif args.action == "preparar-copia":
-            from receta_admision_qa import start_copy
+        elif args.action in {"preparar-copia", "preparar-base"}:
+            from receta_admision_qa import prepare_template, start_copy
 
-            record_event(log, packet, "I", now(), "preparar-copia: comprobación de los recursos reservados")
+            source = f"{args.action}: comprobación de los recursos reservados"
+            record_event(log, packet, "I", now(), source)
             resources, digest = load_resources(packet, args.recursos)
-            result = start_copy(packet, resources, digest)
+            prepare = prepare_template if args.action == "preparar-base" else start_copy
+            result = prepare(packet, resources, digest)
         elif args.action == "entregar-accesos":
             from receta_admision_qa import access_handoff
 

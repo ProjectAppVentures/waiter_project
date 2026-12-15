@@ -422,7 +422,7 @@ def create_schema(connection, name):
 def run_profile(config, command):
     directory = Path(config["state_dir"])
     path = directory / MANIFEST
-    with lock_state(directory, write=command == "prepare") as fd:
+    with lock_state(directory, write=command in {"prepare", "template"}) as fd:
         saved = private_json(path, missing_ok=True)
         if config["profile"] == RESTORE_PROFILE:
             from restaurar_qa import run_profile as restore
@@ -486,11 +486,13 @@ def run_profile(config, command):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "verify"))
+    parser.add_argument("command", choices=("prepare", "verify", "template"))
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args()
     try:
         config = load_config(args.config)
+        require(args.command != "template" or config["profile"] == PRODUCT_PROFILE,
+                "La plantilla anticipada requiere una reserva de producto.")
         result, manifest = run_profile(config, args.command)
     except ProfileError as exc:
         print(f"Perfil QA: {exc}", file=sys.stderr)

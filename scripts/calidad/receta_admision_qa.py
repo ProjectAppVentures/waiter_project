@@ -232,9 +232,13 @@ def preflight_config(packet, resources, resource_sha):
         if seed["mode"] == "reuso":
             from restaurar_qa import verified_dump
             from semilla_qa import read_seed
-            manifest = read_seed(config)
-            with verified_dump(Path(seed["directory"]) / "snapshot.sql", manifest["dump_sha256"]):
-                pass
+            try:
+                manifest = read_seed(config)
+                with verified_dump(Path(seed["directory"]) / "snapshot.sql", manifest["dump_sha256"]):
+                    pass
+            except (FileNotFoundError, ProfileError):
+                if not config["admission"].get("cold_fallback"):
+                    raise
     else:
         config = generated_config(packet, resources)
         validate_config(config, unassigned_container=True)
@@ -389,6 +393,19 @@ def start_copy(packet, resources, digest):
             raise
         preparation["dependencias_node"] = frontend.result()
         return {"preparacion": preparation, "config": str(path), "resultado": result, "fases": mount.timings}
+
+
+def prepare_template(packet, resources, resource_sha):
+    from contrato_admision_qa import product_packet
+
+    require(product_packet(packet) and packet["semilla"]["modo"] == "frio",
+            "La base migrada necesita una reserva técnica de producto en frío.")
+    path, preparation = prepare_copy(packet, resources, resource_sha)
+    config = load_mount_config(path)
+    with locked(path.parent, write=True) as fd:
+        mount = Mount(config, fd, path)
+        receipt = mount.execute("template", False)
+        return {"preparacion": preparation, "base_migrada": receipt, "fases": mount.timings}
 
 
 def access_handoff(packet, config_path, *, bridge=None):

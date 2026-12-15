@@ -101,6 +101,7 @@ def product_manifest(config, *, release, qa, image):
         "vence_utc": admission["operational_deadline_utc"], "namespace": config["namespace"],
         "perfil": {"nombre": config["profile"], "version": config["profile_version"], "datos": admission["datos"]},
         "origenes": config["origins"], "contextos": admission["contextos"], "semilla": admission["seed"],
+        "alternativa_frio": admission.get("cold_fallback", False),
         "puertos": {**route["puertos"], "mysql": config["db"]["port"]},
         "mysql": {key: value for key, value in config["db"].items() if key != "container_id"},
         "logs": {key: str(state / "logs" / f"{key}.log") for key in ("api", "frontend")},
@@ -112,10 +113,13 @@ def product_manifest(config, *, release, qa, image):
 
 def validate_product_config(config):
     admission = config.get("admission")
-    require(isinstance(admission, dict) and admission.keys() - {"manifest"} == {
+    require(isinstance(admission, dict) and admission.keys() - {"manifest", "cold_fallback"} == {
         "reparto", "intento", "seed", "operational_deadline_utc", "caso", "contextos", "datos",
         "windows", "reparto_sha256", "recursos_sha256",
     }, "Falta el contrato de admisión de producto.")
+    require("cold_fallback" not in admission or
+            (admission["cold_fallback"] is True and admission["seed"].get("mode") == "reuso"),
+            "La alternativa en frío requiere una reserva que la autorice para el reúso.")
     case = admission["caso"]
     validate_case(case, config["namespace"], config["origins"], admission["contextos"], admission["datos"])
     require(config["mount_id"].startswith(copy_prefix(case) + "-")
@@ -173,6 +177,10 @@ def product_fields(packet, resources, resource_sha):
             "La imagen, el SHA o el motor no corresponden a los recursos nominados.")
     plan = packet["semilla"]
     mode = plan.get("modo")
+    fallback, migration = (plan.get(name, False) for name in ("alternativa_frio", "requiere_migracion"))
+    require(type(fallback) is bool and type(migration) is bool and (not fallback or mode == "reuso")
+            and (not migration or mode == "frio"),
+            "La reserva de semilla exige su modalidad real de migración o la alternativa en frío.")
     require(plan.get("perfil") == PRODUCT_PROFILE and mode in {"frio", "reuso"}
             and mode == ("reuso" if packet["modalidad"] == "reuso" else "frio"),
             "La semilla no corresponde al perfil o al modo de preparación del caso.")
@@ -189,6 +197,8 @@ def product_fields(packet, resources, resource_sha):
         "caso": case, "contextos": packet["contextos"], "datos": packet["datos"], "windows": route,
         "reparto_sha256": digest(packet), "recursos_sha256": resource_sha,
     }
+    if fallback:
+        admission["cold_fallback"] = True
     remaining({"admission": admission}, None)
     return state, namespace, origins, ports, admission
 

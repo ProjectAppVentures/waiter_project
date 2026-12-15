@@ -43,6 +43,8 @@ def product_technical(mount, qualification, data):
         "perfil": verified, "fases": phases, "I": mount.receipt["admission_started_utc"], "F": verified["finished_at"],
         "entrega_utc": now(), **inventory,
     }
+    if data.get("seed_recovery"):
+        receipt["semilla"].update(modo="frio", recuperacion=data["seed_recovery"])
     if "manifest" in admission:
         receipt["manifiesto_sha256"] = admission["manifest"]["sha256"]
     return receipt
