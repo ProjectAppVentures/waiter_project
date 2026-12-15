@@ -86,9 +86,17 @@ jobs:
         run: python -m pytest -q -p no:django scripts/calidad/tests/test_seed_perfil_qa.py
 
   montaje-qa:
-    name: QA · Montaje aislado, identidad y parada propia
+    name: ${{ matrix.nombre }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: regresion
+            nombre: QA · Montaje aislado, identidad y parada propia
+          - suite: producto
+            nombre: QA · Admisión de producto WT-127
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,6 +127,7 @@ jobs:
           npm install --global npm@11.19.0
           npm ci --ignore-scripts --no-audit --no-fund
       - name: Identidad y ciclo de vida del montaje QA
+        if: matrix.suite == 'regresion'
         run: python -m pytest -q -p no:django scripts/calidad/tests/test_lanzador_qa.py
       - name: Chromium para la fixture de sesión
         working-directory: frontend
@@ -144,19 +153,22 @@ jobs:
         working-directory: frontend
         run: npx tsc --ignoreConfig --noEmit --target es2022 --module node16 --strict --skipLibCheck --types node e2e/qa-dev/*.ts
       - name: Sesión por roles · Chromium y MySQL 8.4
+        if: matrix.suite == 'regresion'
         run: python -m pytest -q -p no:django scripts/calidad/tests/test_sesion_qa.py --junitxml=test-results/sesion-qa.xml
       - uses: actions/upload-artifact@v4
+        if: matrix.suite == 'regresion'
         with:
           name: sesion-qa-ronda
           path: test-results/sesion-qa.xml
           if-no-files-found: error
 
       - name: Cualificación y retoma ficticia · Chromium y MySQL 8.4
+        if: matrix.suite == 'regresion'
         id: retoma
         run: |
           python -m pytest -q -p no:django scripts/calidad/tests/test_cualificar_qa.py scripts/calidad/tests/test_respaldo_qa.py scripts/calidad/tests/test_retoma_qa.py --junitxml=test-results/wt-116-117.xml
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && (steps.retoma.outcome == 'success' || steps.retoma.outcome == 'failure') }}
+        if: ${{ matrix.suite == 'regresion' && !cancelled() && (steps.retoma.outcome == 'success' || steps.retoma.outcome == 'failure') }}
         with:
           name: wt-116-117-cualificacion-retoma
           path: |
@@ -168,11 +180,12 @@ jobs:
           if-no-files-found: error
 
       - name: WT-124 · Semilla MySQL, admisión y primera carga técnica
+        if: matrix.suite == 'regresion'
         id: admision
         run: |
           python -m pytest -q -p no:django scripts/calidad/tests/test_admision_qa.py scripts/calidad/tests/test_receta_admision_qa.py scripts/calidad/tests/test_semilla_admision_qa.py --junitxml=test-results/wt-124.xml
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && (steps.admision.outcome == 'success' || steps.admision.outcome == 'failure') }}
+        if: ${{ matrix.suite == 'regresion' && !cancelled() && (steps.admision.outcome == 'success' || steps.admision.outcome == 'failure') }}
         with:
           name: wt-124-admision
           path: |
@@ -182,12 +195,13 @@ jobs:
           if-no-files-found: error
 
       - name: WT-127 · Contrato previo, producto pagado, contextos y devolución
+        if: matrix.suite == 'producto'
         id: producto
-        timeout-minutes: 25
+        timeout-minutes: 15
         run: |
           python -m pytest -q -p no:django scripts/calidad/tests/test_contrato_admision_qa.py scripts/calidad/tests/test_producto_admision_qa.py --junitxml=test-results/wt-127.xml
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && (steps.producto.outcome == 'success' || steps.producto.outcome == 'failure') }}
+        if: ${{ matrix.suite == 'producto' && !cancelled() && (steps.producto.outcome == 'success' || steps.producto.outcome == 'failure') }}
         with:
           name: wt-127-admision
           path: |
