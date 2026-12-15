@@ -194,6 +194,10 @@ jobs:
             test-results/wt-124-migraciones.log
           if-no-files-found: error
 
+      - name: Imagen MySQL 8.4 del ensayo de producto
+        if: matrix.suite == 'producto'
+        run: docker pull mysql:8.4
+
       - name: WT-127 · Contrato previo, producto pagado, contextos y devolución
         if: matrix.suite == 'producto'
         id: producto
