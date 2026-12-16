@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tarfile
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -19,6 +20,10 @@ import seed_perfil_qa as seed
 from test_contrato_admision_qa import RESOURCES_SHA, product_packet
 from entorno_qa import file_sha, resolve_runtime, service_environment
 from seed_perfil_qa import ProfileError
+
+
+EMITTED_CLOCK = Path(__file__).with_name("reloj_wt127_emisor.json")
+CLOCK_ERROR = "El reloj Windows/WSL del reparto no es comparable con su evidencia."
 
 
 def write_json(path, data):
@@ -114,6 +119,113 @@ def test_entrada_ordinaria_resuelve_dos_raices_y_el_entorno_reducido(ordinary_in
         assert receipt["raiz"] == str(state)
         assert receipt["reparto"]["R"] == release["R"]
         assert not state.exists()
+
+
+@pytest.fixture
+def clock_inputs(ordinary_inputs, monkeypatch):
+    nominate, _ = ordinary_inputs
+    args, state, release = nominate(99)
+    monkeypatch.setattr(ordinary, "WINDOWS_QA_ROOT", state.parent)
+    release["revalidacion_inmediatamente_previa"] = {"clock": None}
+
+    def seal(clock_json):
+        # Inserta el fragmento emitido sin pasar sus números por float.
+        payload = json.dumps(release).replace('"clock": null', '"clock": ' + clock_json, 1)
+        args.reparto.write_text(payload, encoding="utf-8")
+        args.reparto_sha256 = file_sha(args.reparto)
+        resources = json.loads(args.recursos.read_text(encoding="utf-8"))
+        resources.update(system="wsl2", reparto_sha256=args.reparto_sha256)
+        write_json(args.recursos, resources)
+        args.recursos_sha256 = file_sha(args.recursos)
+
+    return args, state, seal
+
+
+def record_clock_proof(name, args, **evidence):
+    if directory := os.getenv("WAITER_QA_PROOF_DIR"):
+        target = Path(directory)
+        target.mkdir(parents=True, exist_ok=True)
+        write_json(target / f"wt-127-reloj-{name}.json", {
+            "sha": os.getenv("WAITER_QA_PROOF_SHA"), "fragmento_emisor_sha256": file_sha(EMITTED_CLOCK),
+            "reparto_sha256": args.reparto_sha256, "recursos_sha256": args.recursos_sha256, **evidence,
+        })
+
+
+@pytest.mark.parametrize(("name", "lower", "upper", "delta_ns"), (
+    ("exacto", "-162.012", "321.903", (0, 0)),
+    ("limite-negativo", "-162.013", "321.902", (-1000, -1000)),
+    ("limite-positivo", "-162.011", "321.904", (1000, 1000)),
+    ("signos-opuestos", "-162.013", "321.904", (-1000, 1000)),
+))
+def test_reloj_ordinario_admite_el_json_del_emisor_y_las_fronteras(clock_inputs, name, lower, upper, delta_ns):
+    # Falla si el relevo pierde un extremo exacto o rechaza un extremo a 1 µs.
+    args, state, seal = clock_inputs
+    clock_json = EMITTED_CLOCK.read_text(encoding="utf-8").replace("-162.012", lower).replace("321.903", upper)
+    seal(clock_json)
+    clock = json.loads(clock_json, parse_float=Decimal)
+    sample = datetime.fromisoformat(clock["wsl_sample_utc"])
+    expected_ms = [Decimal((sample - datetime.fromisoformat(clock[key])) // timedelta(microseconds=1)).scaleb(-3)
+                   for key in ("windows_after_utc", "windows_before_utc")]
+    read_ms = clock["windows_wsl_offset_ms_interval"]
+    assert tuple((value - expected) * 1_000_000 for value, expected in zip(read_ms, expected_ms, strict=True)) == delta_ns
+    receipt = ordinary.apply_ordinary(args)
+    assert receipt["estado"] == "entorno_compatible"
+    assert receipt["reparto"]["release_sha256"] == args.reparto_sha256
+    assert not state.exists()
+    record_clock_proof(name, args, entrada="validar", estado=receipt["estado"], diferencia_ns=delta_ns,
+                       extremos_json_ms=list(map(str, read_ms)), extremos_calculados_ms=list(map(str, expected_ms)),
+                       raiz_creada=state.exists())
+
+
+@pytest.mark.parametrize(("action", "launcher"), (
+    ("validar", ("scripts/calidad/arranque_estabilidad_qa.sh",)),
+    ("arrancar", ("scripts/dev.sh", "qa", "entorno")),
+    ("dependencias", ("scripts/dev.sh", "qa", "entorno")),
+))
+@pytest.mark.parametrize(("name", "extreme", "outside"), (
+    ("extremo-inferior", "-162.012", "-162.013001"),
+    ("extremo-superior", "321.903", "321.904001"),
+))
+def test_reloj_ordinario_fuera_de_tolerancia_se_rechaza_antes_de_efectos(
+    clock_inputs, action, launcher, name, extreme, outside,
+):
+    # Falla si 1001 ns en un extremo dejan pasar un reparto hacia el entorno o generan un recibo.
+    args, state, seal = clock_inputs
+    seal(EMITTED_CLOCK.read_text(encoding="utf-8").replace(extreme, outside))
+    command = ["bash", *launcher, action]
+    result = subprocess.run(
+        [*command, "--reparto", str(args.reparto), "--reparto-sha256", args.reparto_sha256,
+         "--recursos", str(args.recursos), "--recursos-sha256", args.recursos_sha256,
+         "--config", str(state / "config.json")],
+        cwd=Path(__file__).resolve().parents[3], text=True, capture_output=True, timeout=10, check=False,
+    )
+    assert result.returncode == 2
+    assert result.stderr == f"Estabilidad QA: {CLOCK_ERROR}\n"
+    assert result.stdout == ""
+    assert not state.exists()
+    assert file_sha(args.reparto) == args.reparto_sha256
+    assert file_sha(args.recursos) == args.recursos_sha256
+    record_clock_proof(f"{action}-{name}", args, entrada=command, codigo=result.returncode,
+                       stdout_bytes=len(result.stdout), stderr=result.stderr.rstrip("\n"),
+                       diferencia_ns=int((Decimal(outside) - Decimal(extreme)) * 1_000_000),
+                       raiz_creada=state.exists())
+
+
+@pytest.mark.parametrize(("original", "invalid"), (
+    ("321.903", '"321.903"'),
+    ("321.903", "true"),
+    ("321.903", "NaN"),
+    ("321.903", "Infinity"),
+    ("321.903", "321.903, 0"),
+    ("2026-12-16T17:45:26.594156Z", "2026-12-16T17:45:26.110240Z"),
+))
+def test_reloj_ordinario_rechaza_tipos_y_orden_invalidos(clock_inputs, original, invalid):
+    # Falla si se admiten dos extremos mal formados o marcas de Windows desordenadas.
+    args, state, seal = clock_inputs
+    seal(EMITTED_CLOCK.read_text(encoding="utf-8").replace(original, invalid))
+    with pytest.raises(ProfileError, match=CLOCK_ERROR):
+        ordinary.apply_ordinary(args)
+    assert not state.exists()
 
 
 @pytest.mark.parametrize("missing", ("node", "python", "plugin", "npm", "sello"))

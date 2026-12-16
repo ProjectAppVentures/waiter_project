@@ -1,0 +1,9 @@
+{
+      "windows_before_utc": "2026-12-16T17:45:26.110241Z",
+      "wsl_sample_utc": "2026-12-16T17:45:26.432144Z",
+      "windows_after_utc": "2026-12-16T17:45:26.594156Z",
+      "windows_wsl_offset_ms_interval": [
+        -162.012,
+        321.903
+      ]
+    }

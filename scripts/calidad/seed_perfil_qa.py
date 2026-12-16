@@ -12,6 +12,7 @@ import sys
 import tempfile
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from decimal import InvalidOperation
 from io import StringIO
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -50,7 +51,7 @@ def private_path(value):
     return path
 
 
-def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=False):
+def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=False, parse_float=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -69,8 +70,8 @@ def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=Fa
             require(digest == expected_sha256,
                     "La huella del manifiesto difiere de la configuración protegida.")
         try:
-            data = json.loads(raw.decode("utf-8"))
-        except ValueError:
+            data = json.loads(raw.decode("utf-8"), parse_float=parse_float)
+        except (ValueError, InvalidOperation):
             raise ProfileError("Un archivo privado del perfil no tiene JSON válido.") from None
     require(isinstance(data, dict), "Se esperaba un objeto JSON en un archivo del perfil.")
     return (data, digest) if with_digest else data

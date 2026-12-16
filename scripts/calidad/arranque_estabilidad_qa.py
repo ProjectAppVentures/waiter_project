@@ -6,11 +6,13 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic_ns
 from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
+from admision_qa import instant
 from contrato_admision_qa import MYSQL_DIGEST, WINDOWS_QA_ROOT, check_owner
 from entorno_qa import (
     SYSTEM_PATH, check_ordinary_network, file_sha, probe_node, probe_python, resolve_runtime, service_environment,
@@ -50,14 +52,16 @@ def sealed_ordinary(release, resources, release_sha, resources_sha, *, active=Tr
             "El paquete de Estabilidad acredita otro reparto o SHA.")
     if resources["system"] == "wsl2" and active:
         clock = release.get("revalidacion_inmediatamente_previa", {}).get("clock", {})
-        before = deadline_utc(clock.get("windows_before_utc"))
-        sample = deadline_utc(clock.get("wsl_sample_utc"))
-        after = deadline_utc(clock.get("windows_after_utc"))
-        offsets = [(sample - value).total_seconds() * 1000 for value in (after, before)]
-        measured = clock.get("windows_wsl_offset_ms_interval")
-        require(before <= after <= timing and isinstance(measured, list) and len(measured) == 2
-                and all(type(value) in (int, float) and abs(value - expected) <= 0.001
-                        for value, expected in zip(measured, offsets, strict=True)),
+        before = instant(clock.get("windows_before_utc"))
+        sample = instant(clock.get("wsl_sample_utc"))
+        after = instant(clock.get("windows_after_utc"))
+        offsets_ns = (sample - after, sample - before)
+        measured_ms = clock.get("windows_wsl_offset_ms_interval")
+        # Los límites en milisegundos derivan de nanosegundos enteros.
+        require(before <= after <= instant(release["R"]) and isinstance(measured_ms, list) and len(measured_ms) == 2
+                and all(type(value) in (int, Decimal) and Decimal(value).is_finite()
+                        and Decimal(f"{expected - 1000}e-6") <= value <= Decimal(f"{expected + 1000}e-6")
+                        for value, expected in zip(measured_ms, offsets_ns, strict=True)),
                 "El reloj Windows/WSL del reparto no es comparable con su evidencia.")
     state_parent = (WINDOWS_QA_ROOT if resources["system"] == "wsl2"
                     else private_path(resources["workspace"]))
@@ -216,12 +220,13 @@ def apply_ordinary(args):
     require(os.geteuid() != 0, "La preparación del entorno se ejecuta bajo la cuenta operativa de Estabilidad.")
     for digest in (args.reparto_sha256, args.recursos_sha256):
         require(matches(digest, r"[a-f0-9]{64}", 64), "Se requieren las huellas de reparto y recursos.")
-    release = private_json(private_path(args.reparto), expected_sha256=args.reparto_sha256)
+    active = args.action != "devolver"
+    release = private_json(private_path(args.reparto), expected_sha256=args.reparto_sha256,
+                           parse_float=Decimal if active else None)
     resources = private_json(private_path(args.recursos), expected_sha256=args.recursos_sha256)
-    state, binding = sealed_ordinary(release, resources, args.reparto_sha256, args.recursos_sha256,
-                                     active=args.action != "devolver")
+    state, binding = sealed_ordinary(release, resources, args.reparto_sha256, args.recursos_sha256, active=active)
     configuration = state / "montaje-entorno.json"
-    if args.action == "devolver":
+    if not active:
         saved = private_json(configuration)
         require(saved.get("runtime_qa", {}).get("ordinary") == binding,
                 "La devolución debe usar la configuración y el reparto originales.")

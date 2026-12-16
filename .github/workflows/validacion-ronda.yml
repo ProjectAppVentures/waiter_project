@@ -213,6 +213,7 @@ jobs:
             test-results/wt-127.xml
             test-results/wt-127-wt-*.json
             test-results/wt-127-dependencias-*.json
+            test-results/wt-127-reloj-*.json
           if-no-files-found: error
 
   pos:
