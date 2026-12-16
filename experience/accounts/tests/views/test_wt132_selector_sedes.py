@@ -48,7 +48,7 @@ def test_identidad_publica_la_caja_de_las_sedes_asignadas(via, selector_scope):
     assert current.data['attendance_id'] == entry.data['attendance_id']
 
 
-def test_la_lectura_de_caja_respeta_los_turnos_y_el_ambito(selector_scope):
+def test_la_lectura_de_caja_respeta_los_turnos_y_el_ambito(selector_scope, django_assert_num_queries):
     """Falla si la consulta de caja cambia los turnos o expone el de otra organización."""
     person, a1, a2, b1, shift = selector_scope
     client = pos_client(person)
@@ -59,7 +59,9 @@ def test_la_lectura_de_caja_respeta_los_turnos_y_el_ambito(selector_scope):
     assert client.get(POS + 'shifts/open', {'restaurant_id': a1.pk}).data['shift'] is None
     assert client.get(POS + 'shifts/open', {'restaurant_id': a2.pk}).data['shift']['id'] == shift.pk
     assert client.get(POS + 'shifts/open', {'restaurant_id': b1.pk}).status_code == 404
-    assert list(shifts) == before
+    with django_assert_num_queries(1):
+        after = list(shifts.all())
+    assert after == before
     assert person.sessions.count() == 1
     assert person.attendances.count() == 1
 
