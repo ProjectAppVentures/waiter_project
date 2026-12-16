@@ -203,7 +203,8 @@ jobs:
         id: producto
         timeout-minutes: 15
         run: |
-          python -m pytest -q -p no:django scripts/calidad/tests/test_contrato_admision_qa.py scripts/calidad/tests/test_producto_admision_qa.py --junitxml=test-results/wt-127.xml
+          export WAITER_QA_PROOF_DIR=test-results WAITER_QA_PROOF_SHA="$(git rev-parse HEAD)"
+          python -m pytest -q -p no:django scripts/calidad/tests/test_contrato_admision_qa.py scripts/calidad/tests/test_producto_admision_qa.py scripts/calidad/tests/test_entorno_qa.py --junitxml=test-results/wt-127.xml
       - uses: actions/upload-artifact@v4
         if: ${{ matrix.suite == 'producto' && !cancelled() && (steps.producto.outcome == 'success' || steps.producto.outcome == 'failure') }}
         with:
@@ -211,6 +212,7 @@ jobs:
           path: |
             test-results/wt-127.xml
             test-results/wt-127-wt-*.json
+            test-results/wt-127-dependencias-*.json
           if-no-files-found: error
 
   pos:

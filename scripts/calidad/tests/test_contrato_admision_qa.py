@@ -206,6 +206,18 @@ def test_el_manifiesto_debe_coincidir_con_la_configuracion_efectiva(state_root, 
         validate_config(config, check_checkout=False, unassigned_container=True)
 
 
+@pytest.mark.parametrize("action", ("preflight_config", "prepare_copy"))
+def test_entorno_nominado_incompleto_detiene_ambas_entradas_de_producto(state_root, monkeypatch, action):
+    # Falla si el lector previo o la preparación admiten Node ausente y crean recursos del caso.
+    state = state_root / ".qa-wt022-c01-a01"
+    packet, resources = product_packet(state, "WT-022-C01")
+    resources["dependencias"].update(node="v24.20.0", node_path=str(state_root / "node-ausente"))
+    monkeypatch.setattr(recipe, "docker_command", Mock(side_effect=AssertionError("Se invocó Docker.")))
+    with pytest.raises(ProfileError, match="Node cualificado"):
+        getattr(recipe, action)(packet, resources, RESOURCES_SHA)
+    assert not state.exists()
+
+
 def test_un_puerto_ocupado_detiene_la_preparacion_de_producto(state_root, monkeypatch):
     # Falla si se escriben credenciales o se reclama el volumen al encontrar un listener ajeno.
     state = state_root / ".qa-wt022-c01-a01"

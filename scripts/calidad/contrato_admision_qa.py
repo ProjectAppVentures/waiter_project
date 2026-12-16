@@ -113,6 +113,8 @@ def product_manifest(config, *, release, qa, image):
         "destinos": {"entorno": PRODUCT_IO, "mail": str(state / "mail"), "media": str(state / "media")},
         "selectores": selectors,
     }
+    if config.get("runtime_qa"):
+        body["entorno_sha256"] = digest(config["runtime_qa"])
     return {**body, "sha256": digest(body)}
 
 

@@ -100,7 +100,9 @@ def mysql_client_environment(config):
 
 
 def isolated_runtime_environment(config):
-    environment = mysql_client_environment(config)
+    from entorno_qa import runtime_environment
+
+    environment = {**runtime_environment(config), **mysql_client_environment(config)}
     if (config.get("admission") or {}).get("caso") == "WT-084-C01":
         from perfil_caso_qa import mfa_environment
 
@@ -246,6 +248,10 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
                 "El cliente MySQL cualificado requiere una copia sintética de admisión.")
         mysql_client_environment(raw)
         keys += ("mysql_client",)
+    if "runtime_qa" in raw:
+        from entorno_qa import validate_runtime
+        validate_runtime(raw)
+        keys += ("runtime_qa",)
     return {key: raw[key] for key in keys}
 
 
@@ -261,9 +267,11 @@ def deadline_utc(value):
 
 def remaining(config, maximum):
     admission = config.get("admission")
-    if not admission:
+    ordinary = (config.get("runtime_qa") or {}).get("ordinary")
+    if not admission and not ordinary:
         return maximum
-    left = (deadline_utc(admission["operational_deadline_utc"]) - datetime.now(timezone.utc)).total_seconds()
+    cutoff = ordinary["deadline"] if ordinary else admission["operational_deadline_utc"]
+    left = (deadline_utc(cutoff) - datetime.now(timezone.utc)).total_seconds()
     require(left > 0, "Se agotó la ventana operativa del intento; revisa la devolución propia.")
     return left if maximum is None else min(left, maximum)
 
@@ -314,8 +322,9 @@ def docker_command(config=None):
 
 def qualified_mysql_image(config, docker, *, actual=None):
     """Resuelve el digest nominado en el motor privado sin descargar imágenes."""
-    selector = config["admission"]["manifest"]["selectores"]["verificador_imagen"]
-    image = selector["imagen"]
+    ordinary = (config.get("runtime_qa") or {}).get("ordinary")
+    image = (ordinary["image"] if ordinary else
+             config["admission"]["manifest"]["selectores"]["verificador_imagen"]["imagen"])
     metadata, = json.loads(capture([*docker, "image", "inspect", actual or image], timeout=15))
     image_id = metadata["Id"]
     require(matches(image_id, r"sha256:[a-f0-9]{64}", 71)

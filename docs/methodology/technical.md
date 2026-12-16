@@ -472,6 +472,33 @@ después de restaurar la plantilla. En frío genera la plantilla en su
 propio estado. Un intento incompatible conserva R e I en el registro.
 El lanzamiento directo de producto exige el sello de esa preparación.
 
+### Entorno del reparto ordinario de Estabilidad
+
+En el checkout del SHA nominado, Estabilidad ejecuta
+`bash scripts/calidad/arranque_estabilidad_qa.sh validar --reparto REPARTO --reparto-sha256 HUELLA_R --recursos RECURSOS --recursos-sha256 HUELLA_RECURSOS`
+antes de crear el destino o provisionar el motor. La salida enlaza R, raíz,
+socket, puertos e imagen con su paquete privado. La preparación de producto
+usa la misma comprobación del intérprete, Node y complemento.
+
+El JSON privado de recursos lleva `version: 1`, `sha`, `reparto_sha256`,
+`system` e `imagen_mysql`. `dependencias` nomina el intérprete con su
+huella y ABI, los dos locks, `node_path` con `node_sha256` y versión
+`node`, las `library_dirs` y el `mysql_plugin` con ruta y huella.
+Nomina `node_modules` y `lock_instalado` para copiar módulos, o
+`npm_cli` y `npm_sha256` para ejecutar `npm ci` fuera de línea.
+`npm_cache` puede apuntar a los paquetes offline ya cualificados.
+`destino` identifica `python`, `library_dirs` y `plugin` en la copia
+materializada.
+
+En el checkout de la copia, `dependencias` y `arrancar` reciben las dos
+referencias con sus huellas y `--config MONTAJE`. El perfil ordinario mantiene
+su configuración de datos y el complemento viaja en el entorno operativo.
+El motor usa el socket y el digest del reparto. `arrancar` devuelve
+`perfil_verificado` tras validar la salida y los recibos de lanzador y lector.
+El resultado incluye los ejecutables, el entorno efectivo y el MySQL propio.
+Un fallo de un proceso conserva su código de salida. `devolver` usa los
+mismos sellos aun vencida la ventana y valida el montaje original.
+
 ### Entrega Windows y retorno
 
 Con la copia técnica reservada y preparada, Estabilidad ejecuta

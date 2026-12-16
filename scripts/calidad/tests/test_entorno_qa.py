@@ -1,0 +1,281 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+from datetime import datetime, timedelta, timezone
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import arranque_estabilidad_qa as ordinary
+import receta_admision_qa as recipe
+import seed_perfil_qa as seed
+from entorno_qa import file_sha, resolve_runtime, service_environment
+from seed_perfil_qa import ProfileError
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+def executable(path, command):
+    path.write_text("#!/bin/sh\n" + command + "\n", encoding="utf-8")
+    path.chmod(0o700)
+    return path
+
+
+@pytest.fixture
+def ordinary_inputs(tmp_path, monkeypatch):
+    workspace = tmp_path / "copias"
+    workspace.mkdir(mode=0o700)
+    checkout = tmp_path / "repo"
+    (checkout / "frontend").mkdir(parents=True)
+    (checkout / "experience").mkdir()
+    lock = write_json(checkout / "frontend/package-lock.json", {"packages": {}})
+    requirements = checkout / "experience/requirements.txt"
+    requirements.touch()
+    fake_node = executable(tmp_path / "node", "printf '%s' " + repr(json.dumps({
+        "version": "v24.20.0", "os": "linux", "cpu": "x64", "libc": "glibc",
+    })))
+    fake_python = executable(tmp_path / "python", 'test "$MARIADB_PLUGIN_DIR" = "$LD_LIBRARY_PATH" || exit 8\nprintf qa-abi')
+    plugin = tmp_path / "caching_sha2_password.so"
+    plugin.write_bytes(b"complemento-sintetico")
+    npm = tmp_path / "npm-cli.js"
+    npm.touch()
+    started = datetime.now(timezone.utc) - timedelta(seconds=3)
+    cutoff = started + timedelta(minutes=20)
+    monkeypatch.setattr(ordinary, "ROOT", checkout)
+    monkeypatch.setattr(recipe, "ROOT", checkout)
+    monkeypatch.setattr(ordinary, "native_storage", lambda *_: None)
+    monkeypatch.setattr(ordinary, "capture", lambda args, **kwargs:
+                        "a" * 40 + "\n" + "b" * 40 if "rev-parse" in args else "")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    def nominate(case):
+        case_id = f"WT-{case:03}-C01"
+        copy = f"wt{case:03}-c01-fixture"
+        state = workspace / f".qa-{copy}"
+        namespace = f"wt{case:03}"
+        base = f"qa-{namespace}.waiter.localhost:14404"
+        release = {
+            "proyecto": "Waiter", "estado": "REPARTO EFECTIVO", "copia": copy, "caso": case_id,
+            "intento": f"wt-{case:03}-c01-01", "sha": "a" * 40, "arbol": "b" * 40, "estabilidad": "operador-fixture",
+            "R": started.isoformat(), "corte_utc": cutoff.isoformat(),
+            "reserva": {
+                "raiz_ext4": str(state), "checkout": str(state / "runtime"), "namespace": namespace,
+                "socket_previsto": str(state / "engine/docker.sock"), "volumen_previsto": f"waiter-qa-{copy}",
+                "schema_previsto": f"test_waiter_qa_{copy.replace('-', '_')}",
+                "imagen_mysql": "mysql@sha256:" + "c" * 64,
+                "puertos": {"frontend": 14404, "api": 18404, "mysql": 13404},
+                "origenes": {"central": f"http://{base}", "menu": f"http://menu.{base}",
+                             "platform": f"http://platform.{base}", "api": "http://127.0.0.1:18404",
+                             "organizations": {f"{namespace}-{key}": f"http://{namespace}-{key}.{base}"
+                                               for key in ("a", "b")}},
+            },
+        }
+        dispatch = write_json(tmp_path / f"reparto-{case}.json", release)
+        resources = {
+            "version": 1, "sha": release["sha"], "reparto_sha256": file_sha(dispatch),
+            "system": "linux-ci", "workspace": str(workspace), "imagen_mysql": release["reserva"]["imagen_mysql"],
+            "destino": {"python": str(state / "deps/python"), "library_dirs": [str(state / "deps/lib")],
+                        "plugin": str(state / "deps/lib/caching_sha2_password.so")},
+            "dependencias": {"node": "v24.20.0", "node_path": str(fake_node), "node_sha256": file_sha(fake_node),
+                             "library_dirs": [str(tmp_path)], "mysql_plugin": {"ruta": str(plugin),
+                                                                             "sha256": file_sha(plugin)},
+                             "python": str(fake_python), "python_sha256": file_sha(fake_python),
+                             "abi_python": "qa-abi", "npm_cli": str(npm), "npm_sha256": file_sha(npm),
+                             "lock_node": file_sha(lock), "lock_python": file_sha(requirements)},
+        }
+        resource = write_json(tmp_path / f"recursos-{case}.json", resources)
+        args = SimpleNamespace(action="validar", reparto=dispatch, recursos=resource, config=None,
+                               reparto_sha256=file_sha(dispatch), recursos_sha256=file_sha(resource))
+        return args, state, release
+
+    return nominate, {"node": fake_node, "python": fake_python, "plugin": plugin, "npm": npm}
+
+
+def test_entrada_ordinaria_resuelve_dos_raices_y_el_entorno_reducido(ordinary_inputs):
+    # Falla si una raíz fija de otro caso o el PATH de la shell gobiernan la preparación.
+    nominate, files = ordinary_inputs
+    for case in (18, 48):
+        args, state, release = nominate(case)
+        receipt = ordinary.apply_ordinary(args)
+        assert receipt["estado"] == "entorno_compatible"
+        assert receipt["node"] == str(files["node"])
+        assert receipt["raiz"] == str(state)
+        assert receipt["reparto"]["R"] == release["R"]
+        assert not state.exists()
+
+
+@pytest.mark.parametrize("missing", ("node", "python", "plugin", "npm", "sello"))
+@pytest.mark.parametrize("action", ("validar", "arrancar"))
+def test_entorno_incompleto_se_rechaza_antes_del_montaje(ordinary_inputs, monkeypatch, missing, action):
+    # Falla si una dependencia ausente deja pasar al motor o publica la preparación.
+    nominate, files = ordinary_inputs
+    args, state, release = nominate(48)
+    args.action = action
+    if missing == "sello":
+        args.reparto_sha256 = "e" * 64
+    else:
+        files[missing].unlink()
+    monkeypatch.setattr(ordinary, "stage_result", lambda *args: pytest.fail("se ejecutó un lanzador"))
+    with pytest.raises(ProfileError):
+        ordinary.apply_ordinary(args)
+    assert not state.exists()
+    assert json.loads(args.reparto.read_text(encoding="utf-8"))["R"] == release["R"]
+
+
+def test_raiz_de_otro_reparto_se_rechaza_aun_con_sello_recalculado(ordinary_inputs):
+    # Falla si copiar la raíz de Caja basta para preparar el reparto de Horarios.
+    nominate, _ = ordinary_inputs
+    _, foreign, _ = nominate(18)
+    args, state, release = nominate(48)
+    release["reserva"]["raiz_ext4"] = str(foreign)
+    write_json(args.reparto, release)
+    args.reparto_sha256 = file_sha(args.reparto)
+    resources = json.loads(args.recursos.read_text(encoding="utf-8"))
+    resources["reparto_sha256"] = args.reparto_sha256
+    write_json(args.recursos, resources)
+    args.recursos_sha256 = file_sha(args.recursos)
+    with pytest.raises(ProfileError, match="mapa sellado"):
+        ordinary.apply_ordinary(args)
+    assert not (state.exists() or foreign.exists())
+
+
+@pytest.mark.parametrize("broken", ("lanzador-falla", "lector-falla", "lanzador-vacio", "lector-vacio",
+                                   "lector-ajeno", "valido"))
+def test_la_entrada_exige_recibos_antes_de_acreditar_perfil(tmp_path, monkeypatch, broken):
+    # Falla si un código de salida perdido o un recibo vacío producen una señal de perfil.
+    monkeypatch.setattr(ordinary, "ROOT", tmp_path)
+    scripts = tmp_path / "scripts/calidad"
+    scripts.mkdir(parents=True)
+    node = str(Path(sys.executable).resolve())
+    config = {"python": sys.executable, "state_dir": str(tmp_path), "mount_id": "wt048-c01-fixture",
+              "sha": "a" * 40, "db": {"volume": "volumen-propio"},
+              "runtime_qa": {"node": node, "libraries": [],
+                             "ordinary": {"R": "2026-01-01T12:00:00Z", "deadline": "2099-01-01T00:00:00Z"}}}
+    engine = {"container_id": "c" * 64, "volume": config["db"]["volume"]}
+    services = {part: {"runtime": {"component": part, "sha": config["sha"], "mount_id": config["mount_id"],
+                                   "boot_id": f"arranque-{part}"},
+                       "ejecucion": {"ejecutable": node}} for part in ("frontend", "api")}
+    mount = {"result": "creado", "receipt": {"state": "listo", "config": config, "services": services,
+                                            "database": engine, "profile_config": str(tmp_path / "perfil-config.json")},
+             "timings": []}
+    profile = {"result": "verificado", "manifest": {"state": "listo", "config": config,
+                                                  "database": {**engine, "server_uuid": "mysql-fixture"}}}
+    if broken == "lector-ajeno":
+        profile["manifest"]["database"]["container_id"] = "d" * 64
+    launcher = ("raise SystemExit(7)" if broken == "lanzador-falla" else
+                "raise SystemExit(0)" if broken == "lanzador-vacio" else f"print({json.dumps(mount)!r})")
+    reader = ("raise SystemExit(9)" if broken == "lector-falla" else
+              "raise SystemExit(0)" if broken == "lector-vacio" else f"print({json.dumps(profile)!r})")
+    (scripts / "lanzador_qa.py").write_text(launcher, encoding="utf-8")
+    read_marker = tmp_path / "lector-invocado"
+    (scripts / "seed_perfil_qa.py").write_text(
+        f"from pathlib import Path\nPath({str(read_marker)!r}).touch()\n{reader}\n", encoding="utf-8")
+    if broken == "valido":
+        result = ordinary.start_and_verify(config, tmp_path / "montaje.json")
+        assert result["estado"] == "perfil_verificado"
+        assert result["mysql"]["server_uuid"] == "mysql-fixture"
+    elif broken.endswith("-falla"):
+        with pytest.raises(ordinary.FailedStage) as error:
+            ordinary.start_and_verify(config, tmp_path / "montaje.json")
+        assert error.value.status == (7 if broken == "lanzador-falla" else 9)
+    else:
+        with pytest.raises(ProfileError, match="recibo|MySQL"):
+            ordinary.start_and_verify(config, tmp_path / "montaje.json")
+    assert read_marker.exists() == (not broken.startswith("lanzador-"))
+
+
+def test_el_lector_ordinario_recompone_el_complemento_con_su_entorno(tmp_path, monkeypatch):
+    # Falla si configure_django pierde la ruta del complemento o conserva un proveedor heredado.
+    plugin = tmp_path / "caching_sha2_password.so"
+    plugin.write_bytes(b"cliente-propio")
+    runtime = {"node": str(Path(sys.executable).resolve()), "libraries": [str(tmp_path)],
+               "client": {"plugin": str(plugin), "sha256": file_sha(plugin)}}
+    config = {"db": {"name": "schema_propio", "host": "127.0.0.1", "port": 13444, "user": "waiter_qa"},
+              "state_dir": str(tmp_path), "runtime_qa": runtime}
+    django = ModuleType("django")
+    settings = ModuleType("django.conf")
+    settings.settings = SimpleNamespace()
+    expected = {"MARIADB_PLUGIN_DIR": str(tmp_path), "LD_LIBRARY_PATH": str(tmp_path)}
+    seen = []
+    django.setup = lambda: seen.append({key: os.environ.get(key) for key in expected})
+    monkeypatch.setitem(sys.modules, "django", django)
+    monkeypatch.setitem(sys.modules, "django.conf", settings)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(os, "environ", {"MARIADB_PLUGIN_DIR": "/complemento-heredado", "DJANGO_DEBUG": "true"})
+    seed.configure_django(config, "ficticia")
+    assert seen == [expected]
+    assert os.environ["DJANGO_DEBUG"] == "false"
+    plugin.unlink()
+    with pytest.raises(ProfileError, match="ausente"):
+        seed.configure_django(config, "ficticia")
+    assert seen == [expected]
+
+
+@pytest.mark.parametrize("mode", ("copia", "instalacion"), ids=("cache-compatible", "sin-cache-de-modulos"))
+def test_npm_con_y_sin_cache_ejecuta_el_node_cualificado(tmp_path, monkeypatch, mode):
+    # Falla si npm ci o la copia cualificada dependen de Node disponible sólo en la shell.
+    node = Path(shutil.which("node")).resolve()
+    npm = Path(shutil.which("npm")).resolve()
+    version = subprocess.check_output([str(node), "--version"], text=True).strip()
+    archived = tmp_path / "next.tgz"
+    content = tmp_path / "paquete"
+    content.mkdir()
+    write_json(content / "package.json", {"name": "next", "version": "1.0.0", "bin": {"next": "cli.js"}})
+    executable(content / "cli.js", "exit 0")
+    with tarfile.open(archived, "w:gz") as tar:
+        for member in content.iterdir():
+            tar.add(member, arcname=f"package/{member.name}")
+
+    checkout = tmp_path / "repo"
+    frontend = checkout / "frontend"
+    frontend.mkdir(parents=True)
+    package = {"name": "waiter-qa-npm-fixture", "version": "1.0.0",
+               "dependencies": {"next": f"file:{archived}"}}
+    write_json(frontend / "package.json", package)
+    inputs = {"node": version, "node_path": str(node), "node_sha256": file_sha(node),
+              "npm_cli": str(npm), "npm_sha256": file_sha(npm)}
+    runtime = resolve_runtime(inputs, named_node=True)
+    config = {"runtime_qa": runtime, "qualification": {"system": "linux-ci"}, "state_dir": str(tmp_path)}
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    environment = service_environment(config)
+    command = [str(node), str(npm), "--prefix", str(frontend)]
+    flags = ["--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", str(tmp_path / "npm-aux")]
+    subprocess.run([*command, "install", "--package-lock-only", *flags], env=environment, check=True)
+    lock = frontend / "package-lock.json"
+    locked = json.loads(lock.read_text(encoding="utf-8"))
+    # Un registro nominal y un tarball en la caché prueban npm ci sin red ni node_modules previos.
+    package["dependencies"]["next"] = "1.0.0"
+    locked["packages"][""]["dependencies"] = package["dependencies"]
+    locked["packages"]["node_modules/next"]["resolved"] = "https://registry.npmjs.org/next/-/next-1.0.0.tgz"
+    subprocess.run([str(node), str(npm), "cache", "add", str(archived), *flags], env=environment, check=True)
+    write_json(frontend / "package.json", package)
+    write_json(lock, locked)
+    inputs.update(lock_node=file_sha(lock), npm_cache=str(tmp_path / "npm-aux"))
+    if mode == "copia":
+        subprocess.run([*command, "ci", *flags], env=environment, check=True)
+        cache = tmp_path / "modulos-cualificados"
+        (frontend / "node_modules").rename(cache)
+        inputs.update(node_modules=str(cache), lock_instalado=file_sha(cache / ".package-lock.json"))
+
+    monkeypatch.setattr(recipe, "ROOT", checkout)
+    monkeypatch.setattr(recipe, "native_storage", lambda *_: None)
+    result = recipe.qualified_dependencies(config, inputs)
+    branch = result[mode]
+    assert branch["node"] == version
+    assert branch["paquetes"] == 1
+    assert all(branch[key] > 0 for key in ("resolucion_ns", "materializacion_ns", "verificacion_ns"))
+    assert (frontend / "node_modules/.bin/next").resolve() == frontend / "node_modules/next/cli.js"
+    if os.getenv("WAITER_QA_PROOF_DIR"):
+        target = Path(os.environ["WAITER_QA_PROOF_DIR"])
+        target.mkdir(parents=True, exist_ok=True)
+        write_json(target / f"wt-127-dependencias-{mode}.json",
+                   {"modo": mode, "sha": os.getenv("WAITER_QA_PROOF_SHA"), **branch})

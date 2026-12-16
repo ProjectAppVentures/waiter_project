@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,8 +12,11 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import quote, urlsplit
 
 from admision_qa import instant
+from entorno_qa import (
+    NODE_PROBE, probe_node, probe_python, qualified_npm, resolve_runtime, service_environment, verify_plugin_source,
+)
 from lanzador_qa import (
-    ADMISSION_SEAL, NODE_RECEIPT, PREPARATION_FAILURE, PREPARATION_RECEIPT, Mount, load_mount_config, locked,
+    ADMISSION_SEAL, NODE_RECEIPT, PREPARATION_FAILURE, PREPARATION_RECEIPT, RECEIPT, Mount, load_mount_config, locked,
 )
 from perfil_caja_cerrada import ACTORS, SITES, validate_passwords
 from recursos_qa import native_storage, now, port_occupied
@@ -53,6 +57,7 @@ def matches_platform(limits, effective):
 
 def validate_npm_installation(directory, locked, lock_sha, platform):
     started = time.monotonic_ns()
+    require(directory.is_dir() and not directory.is_symlink(), "La instalación npm debe ser un directorio propio.")
     installed_lock = directory / ".package-lock.json"
     require(installed_lock.is_file() and not installed_lock.is_symlink(), "Falta el lock de la instalación npm.")
     content = installed_lock.read_bytes()
@@ -89,44 +94,93 @@ def qualified_interpreter(config, inputs):
     require(inputs.get("lock_node") == sha_file(ROOT / "frontend/package-lock.json")
             and inputs.get("lock_python") == sha_file(ROOT / "experience/requirements.txt"),
             "El paquete cualificado de dependencias difiere de los locks de este SHA.")
-    python = config["python"]
-    require(os.path.isabs(python) and os.access(python, os.X_OK)
-            and sha_file(Path(python)) == inputs.get("python_sha256"),
-            "Falta el intérprete cualificado de la copia o cambió su huella.")
-    probe = capture([python, "-c",
-                     'import sys, django, MySQLdb, rest_framework; print(sys.implementation.cache_tag)'],
-                    timeout=remaining(config, 15)).strip()
-    require(probe == inputs.get("abi_python"), "Cambió la ABI de Python del paquete cualificado.")
+    return probe_python(config, inputs, timeout=remaining(config, 15), source_client=True)
+
+
+def verify_frontend_source(config, inputs):
+    cache = inputs.get("node_modules")
+    if cache:
+        source = private_path(cache)
+        lock = source / ".package-lock.json"
+        require(source.is_dir() and lock.is_file() and not lock.is_symlink()
+                and sha_file(lock) == inputs.get("lock_instalado"),
+                "Falta la caché de módulos nominada o cambió su lock.")
+    elif not (ROOT / "frontend/node_modules").is_dir():
+        qualified_npm(inputs)
+        if inputs.get("npm_cache"):
+            require((private_path(inputs["npm_cache"]) / "_cacache").is_dir(),
+                    "Faltan los paquetes offline nominados para npm ci.")
+    else:
+        require(config.get("runtime_qa"), "Falta el entorno efectivo de la instalación npm.")
 
 
 def qualified_dependencies(config, inputs):
+    started = time.monotonic_ns()
     frontend = ROOT / "frontend"
     npm_lock = frontend / "package-lock.json"
     require(inputs.get("lock_node") == sha_file(npm_lock), "Cambió el lock npm del checkout.")
-    node = json.loads(capture(["node", "-p",
-                               "JSON.stringify({ version: process.version, os: process.platform, cpu: process.arch, "
-                               "libc: process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl' })"],
-                              timeout=remaining(config, 10)))
-    require(node["version"] == inputs.get("node"), "Cambió la versión de Node del paquete cualificado.")
-
+    if config.get("runtime_qa"):
+        node = probe_node(config, timeout=remaining(config, 10))
+    else:
+        node = json.loads(capture(["node", "-p", NODE_PROBE], timeout=remaining(config, 10)))
+        require(node["version"] == inputs.get("node"), "Cambió la versión de Node del paquete cualificado.")
     locked = json.loads(npm_lock.read_text(encoding="utf-8"))["packages"]
     installed = frontend / "node_modules"
     lock_sha = inputs.get("lock_instalado")
-    require(not installed.is_symlink(), "La copia de Next requiere dependencias en almacenamiento propio.")
-    if installed.exists():
-        return {"local": validate_npm_installation(installed, locked, lock_sha, node)}
-    source = private_path(inputs["node_modules"])
-    native_storage({"dependencias": source}, config["qualification"]["system"])
-    origin = validate_npm_installation(source, locked, lock_sha, node)
+    cache = inputs.get("node_modules")
+    if installed.exists() or installed.is_symlink():
+        if not lock_sha and config.get("runtime_qa"):
+            lock_sha = sha_file(installed / ".package-lock.json")
+        resolution_time = time.monotonic_ns() - started
+        report = validate_npm_installation(installed, locked, lock_sha, node)
+        return {"local": {**report, "resolucion_ns": resolution_time, "node": node["version"],
+                          "materializacion_ns": 0, "verificacion_ns": report["duracion_ns"],
+                          "lock_instalado": lock_sha}}
+
+    result = {}
+    if cache:
+        source = private_path(cache)
+        native_storage({"dependencias": source}, config["qualification"]["system"])
+        result["origen"] = validate_npm_installation(source, locked, lock_sha, node)
+    else:
+        npm = qualified_npm(inputs)
+        require(config.get("runtime_qa"), "npm ci requiere el Node cualificado del mismo entorno.")
+    resolution_time = time.monotonic_ns() - started
+
     with TemporaryDirectory(prefix=".qa-node-", dir=frontend) as staging:
-        copied = Path(staging) / "node_modules"
-        start = time.monotonic_ns()
-        capture(["cp", "-a", "--reflink=auto", "--", str(source), str(copied)], timeout=remaining(config, 120))
-        copy_time = time.monotonic_ns() - start
-        destination = validate_npm_installation(copied, locked, lock_sha, node)
-        destination["materializacion_ns"] = copy_time
-        os.rename(copied, installed)
-    return {"origen": origin, "copia": destination}
+        staging = Path(staging)
+        staged = staging / "node_modules"
+        started = time.monotonic_ns()
+        if cache:
+            capture(["cp", "-a", "--reflink=auto", "--", str(source), str(staged)],
+                    timeout=remaining(config, 120))
+            mode = "copia"
+        else:
+            for file in ("package.json", "package-lock.json"):
+                shutil.copyfile(frontend / file, staging / file)
+            npm_cache = staging / ".npm-cache"
+            if inputs.get("npm_cache"):
+                source_cache = private_path(inputs["npm_cache"])
+                native_storage({"cache_npm": source_cache}, config["qualification"]["system"])
+                shutil.copytree(source_cache / "_cacache", npm_cache / "_cacache")
+            npm_started = time.monotonic_ns()
+            capture([config["runtime_qa"]["node"], str(npm), "--prefix", str(staging),
+                     "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+                     "--cache", str(npm_cache)], env=service_environment(config), timeout=remaining(config, 180))
+            npm_time = time.monotonic_ns() - npm_started
+            lock_sha = sha_file(staged / ".package-lock.json")
+            mode = "instalacion"
+        materialization = time.monotonic_ns() - started
+        destination = validate_npm_installation(staged, locked, lock_sha, node)
+        result[mode] = {**destination, "resolucion_ns": resolution_time,
+                        "materializacion_ns": materialization, "verificacion_ns": destination["duracion_ns"],
+                        "node": node["version"], "lock_instalado": lock_sha}
+        if mode == "instalacion":
+            result[mode]["npm_ci_ns"] = npm_time
+        require(not installed.exists() and not installed.is_symlink(),
+                "Apareció una instalación npm distinta en el destino.")
+        os.rename(staged, installed)
+    return result
 
 
 def private_client(config, reference):
@@ -163,6 +217,9 @@ def generated_config(packet, resources, resource_sha=None):
         state, namespace, origins, ports, admission = product_fields(packet, resources, resource_sha)
         native_storage({"estado": state if state.exists() else state.parent}, resources["motor"]["system"])
         config = mount_config(packet, resources, state, namespace, origins, ports, PRODUCT_PROFILE, admission)
+        dependencies = resources["dependencias"]
+        if any(field in dependencies for field in ("node", "node_path", "npm_cli", "library_dirs")):
+            config["runtime_qa"] = resolve_runtime(dependencies)
         manifest = product_manifest(config, release=packet["R"], qa=packet["qa"], image=resources["imagen_mysql"])
         nominated = resources.get("selectores", {})
         require(isinstance(nominated, dict) and all(key in manifest["selectores"]
@@ -228,6 +285,11 @@ def preflight_config(packet, resources, resource_sha):
     if product_packet(packet):
         config = generated_config(packet, resources, resource_sha)
         validate_config(config, unassigned_container=True)
+        if config.get("runtime_qa"):
+            inputs = resources["dependencias"]
+            qualified_interpreter(config, inputs)
+            probe_node(config, timeout=remaining(config, 10))
+            verify_frontend_source(config, inputs)
         seed = config["admission"]["seed"]
         if seed["mode"] == "reuso":
             from restaurar_qa import verified_dump
@@ -257,7 +319,19 @@ def prepare_copy(packet, resources, resource_sha):
     since_release = completed - beginning - before_release
     from contrato_admision_qa import check_owner, product_packet, product_seal
     config = preflight_config(packet, resources, resource_sha)
+    manifest = config["admission"].get("manifest")
     state = Path(config["state_dir"])
+    if manifest and not (state / RECEIPT).exists():
+        for name, port in manifest["puertos"].items():
+            require(not port_occupied(port), f"El puerto de {name} ya tiene un listener.")
+    inputs = resources["dependencias"]
+    if not config.get("runtime_qa"):
+        qualified_interpreter(config, inputs)
+        if product_packet(packet):
+            require(inputs.get("node"), "Falta el entorno Node cualificado del producto.")
+    plugin = inputs.get("mysql_plugin")
+    if plugin is not None:
+        verify_plugin_source(plugin)
     if product_packet(packet):
         check_owner(state, config["owner"])
         native_storage({"checkout": ROOT, "estado": state}, config["qualification"]["system"])
@@ -278,7 +352,6 @@ def prepare_copy(packet, resources, resource_sha):
         manifest = config["admission"].get("manifest")
         if manifest:
             from seed_perfil_qa import qualified_mysql_image
-            from lanzador_qa import RECEIPT
 
             if not (state / RECEIPT).exists():
                 for component, port in manifest["puertos"].items():
@@ -291,8 +364,6 @@ def prepare_copy(packet, resources, resource_sha):
                                timeout=remaining(config, 15))
             require(any(item.rsplit("/", 1)[-1] == image for item in json.loads(digests) or []),
                     "El motor privado no tiene la imagen MySQL cualificada en su etiqueta 8.4.")
-        qualified_interpreter(config, resources["dependencias"])
-        plugin = resources["dependencias"].get("mysql_plugin")
         if plugin is not None:
             private_client(config, plugin)
         validated = validate_config(config, unassigned_container=True)

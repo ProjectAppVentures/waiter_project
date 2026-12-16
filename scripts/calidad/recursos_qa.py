@@ -200,6 +200,35 @@ def await_service(service, origins, config=None):
     raise ProfileError(f"Se agotó la espera de disponibilidad de {service['runtime']['component']}.")
 
 
+def service_execution(service, config):
+    """Acredita el ejecutable y las variables de arranque del listener propio."""
+    from entorno_qa import runtime_environment
+    from seed_perfil_qa import mysql_client_environment
+
+    listener = service["listener"]
+    require(process(listener["pid"]) == listener, "El proceso efectivo cambió al acreditar el entorno.")
+    proc = PROC / str(listener["pid"])
+    executable = (proc / "exe").resolve(strict=True)
+    is_api = service["runtime"]["component"] == "api"
+    expected = Path(config["python"] if is_api else config["runtime_qa"]["node"]).resolve(strict=True)
+    require(executable == expected, "El ejecutable efectivo del servicio difiere del cualificado.")
+    environment = runtime_environment(config)
+    if is_api:
+        environment.update(mysql_client_environment(config))
+    else:
+        environment = {"PATH": environment["PATH"]}
+    effective = {}
+    allowed = {name.encode() for name in environment}
+    for raw in (proc / "environ").read_bytes().split(b"\0"):
+        key, _, value = raw.partition(b"=")
+        if key in allowed:
+            effective[key.decode()] = os.fsdecode(value)
+    require(environment == effective and process(listener["pid"]) == listener,
+            "El entorno efectivo del servicio difiere de la preparación cualificada.")
+    return {"pid": listener["pid"], "uid": listener["uid"], "ejecutable": str(executable),
+            "cwd": listener["cwd"], "namespace_red": os.readlink(proc / "ns/net"), "entorno": effective}
+
+
 def verify_service(service, origins, config=None):
     check_anchors(service)
     require(service_listener(service) == (service.get("listener"), service.get("socket_inode")),

@@ -1,0 +1,285 @@
+"""Entrada ordinaria de Estabilidad para un solo reparto QA sellado."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from time import monotonic_ns
+from urllib.parse import urlsplit
+
+sys.dont_write_bytecode = True
+from contrato_admision_qa import MYSQL_DIGEST, WINDOWS_QA_ROOT, check_owner
+from entorno_qa import (
+    SYSTEM_PATH, file_sha, probe_node, probe_python, resolve_runtime, service_environment, verify_plugin_source,
+)
+from receta_admision_qa import (
+    qualified_dependencies, qualified_interpreter, validate_npm_installation, verify_frontend_source,
+)
+from recursos_qa import native_storage, now
+from seed_perfil_qa import (
+    PROFILE, ROOT, ProfileError, capture, deadline_utc, lock_state, matches, private_json, private_path, publish,
+    remaining, require, validate_config, validate_origins,
+)
+
+
+def sealed_ordinary(release, resources, release_sha, resources_sha, *, active=True):
+    require(release.get("proyecto") == "Waiter" and release.get("estado") == "REPARTO EFECTIVO"
+            and matches(release.get("caso"), r"WT-[0-9]{3}-C[0-9]{2}", 11)
+            and matches(release.get("copia"), r"[a-z0-9]+(?:-[a-z0-9]+)*", 32)
+            and matches(release.get("intento"), r"[A-Za-z0-9][A-Za-z0-9._-]*", 80)
+            and matches(release.get("estabilidad"), r"[A-Za-z0-9][A-Za-z0-9._-]*", 80)
+            and matches(release.get("sha"), r"[a-f0-9]{40}", 40)
+            and matches(release.get("arbol"), r"[a-f0-9]{40}", 40),
+            "Falta el reparto efectivo de Waiter con su caso, intento y versión.")
+    timing = deadline_utc(release["R"])
+    cutoff = deadline_utc(release["corte_utc"])
+    limit = release.get("limite_plan_individual_min")
+    if limit is not None:
+        require(type(limit) is int and 0 < limit <= 24 * 60, "El presupuesto individual del reparto es inválido.")
+        cutoff = min(cutoff, timing + timedelta(minutes=limit))
+    current = datetime.now(timezone.utc)
+    require(timing <= current and timing < cutoff and (not active or current < cutoff),
+            "El reloj original del reparto ordinario está fuera de su ventana.")
+    require(type(resources.get("version")) is int and resources["version"] == 1
+            and resources.get("sha") == release["sha"] and resources.get("reparto_sha256") == release_sha
+            and resources.get("system") in ("linux-ci", "wsl2"),
+            "El paquete de Estabilidad acredita otro reparto o SHA.")
+    if resources["system"] == "wsl2" and active:
+        clock = release.get("revalidacion_inmediatamente_previa", {}).get("clock", {})
+        before = deadline_utc(clock.get("windows_before_utc"))
+        sample = deadline_utc(clock.get("wsl_sample_utc"))
+        after = deadline_utc(clock.get("windows_after_utc"))
+        offsets = [(sample - value).total_seconds() * 1000 for value in (after, before)]
+        measured = clock.get("windows_wsl_offset_ms_interval")
+        require(before <= after <= timing and isinstance(measured, list) and len(measured) == 2
+                and all(type(value) in (int, float) and abs(value - expected) <= 0.001
+                        for value, expected in zip(measured, offsets, strict=True)),
+                "El reloj Windows/WSL del reparto no es comparable con su evidencia.")
+    state_parent = (WINDOWS_QA_ROOT if resources["system"] == "wsl2"
+                    else private_path(resources["workspace"]))
+    reservation = release["reserva"]
+    copy = release["copia"]
+    state = private_path(reservation["raiz_ext4"])
+    require(state == state_parent / f".qa-{copy}" and reservation["checkout"] == str(state / "runtime")
+            and reservation["socket_previsto"] == str(state / "engine/docker.sock")
+            and reservation["volumen_previsto"] == f"waiter-qa-{copy}"
+            and reservation["schema_previsto"] == f"test_waiter_qa_{copy.replace('-', '_')}"
+            and matches(reservation.get("imagen_mysql"), MYSQL_DIGEST, 77)
+            and resources.get("imagen_mysql") == reservation["imagen_mysql"],
+            "La raíz, el motor, la imagen o el destino difieren del mapa sellado.")
+    namespace = reservation["namespace"]
+    require(matches(namespace, r"[a-z0-9]+(?:-[a-z0-9]+)*", 24), "El namespace ordinario es inválido.")
+    origins = reservation["origenes"]
+    validate_origins(origins, namespace)
+    ports = reservation["puertos"]
+    require(ports.keys() == {"frontend", "api", "mysql"}
+            and all(type(port) is int and 1024 <= port <= 65535 for port in ports.values())
+            and len(set(ports.values())) == 3
+            and ports["frontend"] == urlsplit(origins["central"]).port and ports["api"] == urlsplit(origins["api"]).port
+            and urlsplit(origins["central"]).scheme == "http", "Los orígenes o puertos difieren del reparto.")
+    native_storage({"raíz": state if state.exists() else state_parent}, resources["system"])
+    if state.exists():
+        check_owner(state, release["estabilidad"])
+    binding = {"case": release["caso"], "attempt": release["intento"], "copy": copy, "sha": release["sha"],
+               "owner": release["estabilidad"], "R": release["R"], "deadline": cutoff.isoformat(),
+               "release_sha256": release_sha, "resources_sha256": resources_sha, "image": reservation["imagen_mysql"]}
+    return state, binding
+
+
+def preflight(release, resources, state, binding):
+    git = ["git", "--no-optional-locks", "-C", str(ROOT)]
+    require(capture([*git, "rev-parse", "HEAD", "HEAD^{tree}"]).splitlines() == [binding["sha"], release["arbol"]],
+            "El árbol que ejecuta Estabilidad difiere del reparto.")
+    require(not capture([*git, "status", "--porcelain", "--untracked-files=no"]),
+            "El código versionado de Estabilidad tiene cambios pendientes.")
+    inputs = resources["dependencias"]
+    copy_dependencies(state, resources["destino"])
+    runtime = resolve_runtime(inputs, named_node=True)
+    sources = {"runtime_qa": runtime, "state_dir": str(state), "python": inputs["python"]}
+    qualified_interpreter(sources, inputs)
+    probe_node(sources)
+    verify_frontend_source(sources, inputs)
+    verify_plugin_source(inputs["mysql_plugin"])
+    return runtime
+
+
+def copy_dependencies(state, destination):
+    python = Path(destination["python"])
+    libraries = [private_path(value) for value in destination["library_dirs"]]
+    plugin = private_path(destination["plugin"])
+    require(python.is_absolute() and Path(os.path.abspath(python)) == python and state in python.parents
+            and all(state in directory.parents for directory in libraries) and state in plugin.parents
+            and plugin.name == "caching_sha2_password.so",
+            "Los destinos del intérprete y biblioteca deben quedar en la copia privada.")
+    return python, [str(directory) for directory in libraries], plugin
+
+
+def materialized(release, resources, state, binding, runtime, path):
+    require(ROOT == state / "runtime", "La operación debe ejecutarse desde el checkout propio del reparto.")
+    path = private_path(path)
+    require(path.parent == state, "La configuración del lanzador debe pertenecer a la copia.")
+    original = private_json(path)
+    require("runtime_qa" not in original, "La configuración inicial ya contiene otro entorno de Estabilidad.")
+    config = validate_config(original, unassigned_container=True)
+    reservation = release["reserva"]
+    require(config["profile"] == PROFILE and config["mount_id"] == binding["copy"]
+            and config["sha"] == binding["sha"] and config["owner"] == binding["owner"]
+            and config["state_dir"] == str(state) and config["namespace"] == reservation["namespace"]
+            and config["origins"] == reservation["origenes"] and config["db"]["port"] == reservation["puertos"]["mysql"]
+            and config["db"]["volume"] == reservation["volumen_previsto"]
+            and config.get("qualification", {}).get("socket") == "unix://" + reservation["socket_previsto"]
+            and config["qualification"]["system"] == resources["system"], "La configuración consume otro reparto.")
+    python, libraries, plugin = copy_dependencies(state, resources["destino"])
+    runtime = {**runtime, "ordinary": binding, "libraries": libraries,
+               "client": {"plugin": str(plugin), "sha256": resources["dependencias"]["mysql_plugin"]["sha256"]}}
+    config = {**config, "runtime_qa": runtime, "python": str(python)}
+    validate_config(config, unassigned_container=True)
+    probe_python(config, resources["dependencias"], timeout=remaining(config, 15))
+    probe_node(config, timeout=remaining(config, 10))
+    return config
+
+
+class FailedStage(ProfileError):
+    def __init__(self, stage, status):
+        super().__init__(f"Falló {stage} (salida {status}). Revisa su diagnóstico en la copia.")
+        self.status = status if 0 < status <= 125 else 1
+
+
+def stage_result(config, script, arguments, stage):
+    stopping = arguments[0] == "down"
+    python = sys.executable if stopping else config["python"]
+    environment = {"PATH": SYSTEM_PATH} if stopping else service_environment(config)
+    result = subprocess.run([python, "-B", str(ROOT / "scripts/calidad" / script), *arguments],
+                            cwd=ROOT, env=environment, capture_output=True, text=True,
+                            timeout=120 if stopping else remaining(config, 300), check=False)
+    if result.returncode:
+        raise FailedStage(stage, result.returncode)
+    try:
+        receipt = json.loads(result.stdout)
+    except ValueError:
+        raise ProfileError(f"{stage} terminó sin un recibo JSON válido.") from None
+    require(isinstance(receipt, dict), f"{stage} no acreditó un recibo de la copia.")
+    return receipt
+
+
+def start_and_verify(config, path):
+    mount = stage_result(config, "lanzador_qa.py", ["up", "--prepare", "--config", str(path)], "lanzador")
+    receipt = mount.get("receipt")
+    require(mount.get("result") in ("creado", "reutilizado") and isinstance(receipt, dict)
+            and receipt.get("state") == "listo" and receipt.get("config") == config
+            and isinstance(receipt.get("services"), dict) and set(receipt["services"]) == {"api", "frontend"},
+            "El lanzador volvió sin la identidad de los servicios de la copia.")
+    identity = receipt.get("database")
+    require(isinstance(identity, dict) and matches(identity.get("container_id"), r"[a-f0-9]{64}", 64)
+            and identity.get("volume") == config["db"]["volume"], "El lanzador no acreditó el MySQL propio.")
+    for name, service in receipt["services"].items():
+        expected = service["runtime"]
+        require(expected.get("component") == name and expected.get("sha") == config["sha"]
+                and expected.get("mount_id") == config["mount_id"] and expected.get("boot_id")
+                and isinstance(service.get("ejecucion"), dict) and service["ejecucion"].get("ejecutable"),
+                "El lanzador acreditó un proceso de otro montaje.")
+    resolved = path.parent / "perfil-config.json"
+    require(receipt.get("profile_config") == str(resolved), "El lanzador devolvió un lector de otra copia.")
+    result = stage_result(config, "seed_perfil_qa.py", ["verify", "--config", str(resolved)], "lector MySQL")
+    manifest = result.get("manifest")
+    require(result.get("result") == "verificado" and isinstance(manifest, dict) and manifest.get("state") == "listo"
+            and isinstance(manifest.get("config"), dict) and isinstance(manifest.get("database"), dict)
+            and manifest["config"].get("runtime_qa") == config["runtime_qa"]
+            and manifest["config"].get("sha") == config["sha"]
+            and manifest["config"].get("mount_id") == config["mount_id"]
+            and manifest["database"].get("container_id") == identity["container_id"]
+            and manifest["database"].get("volume") == identity["volume"]
+            and manifest["database"].get("server_uuid"), "El lector no acreditó el perfil y MySQL de la copia.")
+    return {"estado": "perfil_verificado", "verificado_utc": now(), "reparto": config["runtime_qa"]["ordinary"],
+            "servicios": {name: {**service["runtime"], "ejecucion": service["ejecucion"]}
+                          for name, service in receipt["services"].items()},
+            "mysql": {**identity, "server_uuid": manifest["database"]["server_uuid"]}, "tramos": mount["timings"]}
+
+
+def npm_result(proof):
+    reports = [row for row in proof.get("npm", {}).values() if isinstance(row, dict) and "lock_instalado" in row]
+    require(len(reports) == 1, "Falta el inventario npm instalado del reparto.")
+    return reports[0]
+
+
+def apply_ordinary(args):
+    require(os.geteuid() != 0, "La preparación del entorno se ejecuta bajo la cuenta operativa de Estabilidad.")
+    for digest in (args.reparto_sha256, args.recursos_sha256):
+        require(matches(digest, r"[a-f0-9]{64}", 64), "Se requieren las huellas de reparto y recursos.")
+    release = private_json(private_path(args.reparto), expected_sha256=args.reparto_sha256)
+    resources = private_json(private_path(args.recursos), expected_sha256=args.recursos_sha256)
+    state, binding = sealed_ordinary(release, resources, args.reparto_sha256, args.recursos_sha256,
+                                     active=args.action != "devolver")
+    configuration = state / "montaje-entorno.json"
+    if args.action == "devolver":
+        saved = private_json(configuration)
+        require(saved.get("runtime_qa", {}).get("ordinary") == binding,
+                "La devolución debe usar la configuración y el reparto originales.")
+        return stage_result(saved, "lanzador_qa.py", ["down", "--config", str(configuration)], "devolución")
+
+    started = monotonic_ns()
+    runtime = preflight(release, resources, state, binding)
+    validation = {"estado": "entorno_compatible", "reparto": binding, "raiz": str(state),
+                  "puertos": release["reserva"]["puertos"], "socket": release["reserva"]["socket_previsto"],
+                  "node": runtime["node"], "version_node": runtime["version"], "resolucion_ns": monotonic_ns() - started}
+    if args.action == "validar":
+        return validation
+    require(args.config is not None, "Las operaciones del montaje requieren su configuración privada.")
+    config = materialized(release, resources, state, binding, runtime, args.config)
+    npm_proof = state / "dependencias-entorno.json"
+    if args.action == "dependencias":
+        with lock_state(state, write=True) as fd:
+            existing = private_json(npm_proof, missing_ok=True)
+            require(existing is None or existing.get("reparto") == binding,
+                    "Las dependencias existentes pertenecen a otro reparto.")
+            inputs = resources["dependencias"].copy()
+            if existing is not None:
+                inputs["lock_instalado"] = npm_result(existing)["lock_instalado"]
+            validation["npm"] = qualified_dependencies(config, inputs)
+            publish(npm_proof, validation, fd)
+        return validation
+    if resources["system"] == "wsl2":
+        require(os.readlink("/proc/self/ns/net") != os.readlink("/proc/1/ns/net"),
+                "La aplicación ordinaria debe arrancar en la red privada del motor.")
+    proof = private_json(npm_proof)
+    require(proof.get("estado") == "entorno_compatible" and proof.get("reparto") == binding,
+            "Falta el recibo de dependencias del mismo reparto.")
+    locked = json.loads((ROOT / "frontend/package-lock.json").read_text(encoding="utf-8"))["packages"]
+    validate_npm_installation(ROOT / "frontend/node_modules", locked, npm_result(proof)["lock_instalado"],
+                              probe_node(config, timeout=remaining(config, 10)))
+    require(file_sha(args.reparto) == args.reparto_sha256 and file_sha(args.recursos) == args.recursos_sha256,
+            "El reparto o sus recursos cambiaron antes de lanzar.")
+    with lock_state(state, write=True) as fd:
+        saved = private_json(configuration, missing_ok=True)
+        require(saved is None or saved == config, "El entorno ya pertenece a otra configuración.")
+        if saved is None:
+            publish(configuration, config, fd)
+    return start_and_verify(config, configuration)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("validar", "dependencias", "arrancar", "devolver"))
+    parser.add_argument("--reparto", type=Path, required=True)
+    parser.add_argument("--reparto-sha256", required=True)
+    parser.add_argument("--recursos", type=Path, required=True)
+    parser.add_argument("--recursos-sha256", required=True)
+    parser.add_argument("--config", type=Path)
+    try:
+        output = apply_ordinary(parser.parse_args())
+    except FailedStage as error:
+        print(f"Estabilidad QA: {error}", file=sys.stderr)
+        return error.status
+    except (ProfileError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as error:
+        detail = str(error) if isinstance(error, ProfileError) else f"No se pudo validar la fase ({type(error).__name__})."
+        print(f"Estabilidad QA: {detail}", file=sys.stderr)
+        return 2
+    print(json.dumps(output, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 from perfil_caja_cerrada import validate_passwords
+from entorno_qa import check_service_runtime, service_environment
 from recursos_qa import (
     assert_identity,
     await_service,
@@ -26,6 +27,7 @@ from recursos_qa import (
     native_storage,
     now,
     port_occupied,
+    service_execution,
     stop_service,
     verify_service,
 )
@@ -249,7 +251,7 @@ class Mount:
     def create_database(self, password):
         db = self.config["db"]
         image = ["mysql:8.4"]
-        if self.manifest:
+        if self.manifest or (self.config.get("runtime_qa") or {}).get("ordinary"):
             image = ["--pull=never", qualified_mysql_image(self.config, self.docker)]
         label = f"{MOUNT_LABEL}={self.config['mount_id']}"
         provision = secrets.token_hex(16)
@@ -324,7 +326,7 @@ class Mount:
         execution = subprocess.run(
             [config["python"], str(ROOT / "scripts/calidad/seed_perfil_qa.py"), command, "--config", str(path)],
             cwd=ROOT, capture_output=True, text=True, timeout=remaining(self.config, limit),
-            env={**os.environ, "DOCKER_HOST": self.docker[-1]},
+            env={**service_environment(config), "DOCKER_HOST": self.docker[-1]},
         )
         if execution.returncode:
             diagnostic = next((line for line in execution.stderr.splitlines() if line.startswith("Perfil QA: ")), "")
@@ -343,7 +345,11 @@ class Mount:
         manifest = (config.get("admission") or {}).get("manifest")
         public = [origins[key] for key in ("central", "platform", "menu")] + list(origins["organizations"].values())
         db = config["db"]
-        system = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TZ") if key in os.environ}
+        system = service_environment(config)
+        node = (config.get("runtime_qa") or {}).get("node")
+        next_command = [str(self.front / "node_modules/.bin/next")]
+        if node:
+            next_command.insert(0, node)
         api_env = {
             **system, **isolated_runtime_environment(config), "DJANGO_SETTINGS_MODULE": "experience_project.settings", "DJANGO_ENV": "development",
             "DJANGO_DEBUG": "false", "PYTHON_DOTENV_DISABLED": "1", "WAITER_QA_STATE_DIR": str(self.directory),
@@ -359,7 +365,8 @@ class Mount:
         if manifest:
             api_env.update(manifest["destinos"]["entorno"])
         front_env = {
-            **system, "NODE_ENV": "development", "NEXT_TELEMETRY_DISABLED": "1",
+            **{key: value for key, value in system.items() if key in ("PATH", "HOME", "LANG", "TZ")},
+            "NODE_ENV": "development", "NEXT_TELEMETRY_DISABLED": "1",
             "NEXT_PUBLIC_WAITER_QA_CENTRAL_HOST": urlsplit(origins["central"]).hostname,
             "WAITER_QA_ACCESS_HOSTS": ",".join(urlsplit(url).netloc for url in public if url != origins["menu"]),
             "EXPERIENCE_ORIGIN": origins["api"],
@@ -367,7 +374,7 @@ class Mount:
         versions = (
             ("api", [config["python"], "manage.py", "runserver", f"127.0.0.1:{self.ports['api']}", "--noreload"],
              self.api, api_env),
-            ("frontend", [str(self.front / "node_modules/.bin/next"), "dev", "--hostname", "127.0.0.1",
+            ("frontend", [*next_command, "dev", "--hostname", "127.0.0.1",
                           "--port", str(self.ports["frontend"])], self.front, front_env),
         )
         for name, argv, cwd, env in versions:
@@ -378,7 +385,7 @@ class Mount:
                 self.receipt["services"][name] = service
                 self.save()
             if not config.get("admission"):
-                self.wait_component(name, origins)
+                self.wait_component(name, origins, config=config)
         if config.get("admission"):
             for name, *_ in versions:
                 self.wait_component(name, origins, config=config)
@@ -387,7 +394,10 @@ class Mount:
 
     def wait_component(self, name, origins, **budget):
         with self.phase(f"espera_{name}"):
-            await_service(self.receipt["services"][name], origins, **budget)
+            service = self.receipt["services"][name]
+            await_service(service, origins, **budget)
+            if self.config.get("runtime_qa"):
+                service["ejecucion"] = service_execution(service, self.config)
             self.save()
 
     def check_proxy(self):
@@ -423,7 +433,13 @@ class Mount:
             self.profile(config)
         with self.phase("disponibilidad"):
             for name in ("api", "frontend"):
-                verify_service(self.registered_service(name), config["origins"], config)
+                service = self.registered_service(name)
+                verify_service(service, config["origins"], config)
+                if config.get("runtime_qa"):
+                    require(service.get("ejecucion") == service_execution(service, config),
+                            "El entorno efectivo del servicio cambió desde su acreditación.")
+            if (self.config.get("runtime_qa") or {}).get("ordinary"):
+                qualified_mysql_image(self.config, self.docker, actual=container["Image"])
             self.check_proxy()
         validate_config(self.config, unassigned_container=True)
 
@@ -507,6 +523,7 @@ class Mount:
             self.product_preparation()
             require(not self.receipt or not self.receipt.get("solo_plantilla"),
                     "Una base de preparación se reutiliza en una copia de uso distinta.")
+        check_service_runtime(self.config)
         self.check_frontend()
         self.check_storage()
         if self.receipt and self.receipt["state"] == "listo":
@@ -714,6 +731,8 @@ def main():
     try:
         require(not args.prepare or args.action == "up", "Sólo up admite --prepare.")
         config = load_mount_config(args.config, check_runtime=args.action != "down")
+        if args.action == "up":
+            check_service_runtime(config)
         with locked(Path(config["state_dir"]), write=args.action in ("up", "down")) as fd:
             mount = Mount(config, fd, args.config.absolute())
             result = mount.execute(args.action, args.prepare)

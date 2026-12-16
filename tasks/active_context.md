@@ -23,6 +23,8 @@ de DevQA y la aceptación M-01 siguen reservados al encargo autorizado.
 
 El lanzador conserva WT-124 y usa el contrato de producto para los dos casos técnicos nominados. El cotejo previo de WSL exige la ruta real de la reserva. El proceso que entra al namespace usa bibliotecas del sistema y el relay carga las de su copia bajo su propia cuenta. QA Windows y Estabilidad acreditan la primera carga y el retorno en el turno técnico acordado.
 
+El auxiliar versionado de Estabilidad reutiliza el entorno cualificado en la vía ordinaria y en admisión de producto. El reparto fija la raíz, el motor y el presupuesto. La señal de perfil exige recibos válidos del lanzador y del lector. El control dirigido registra copia de módulos y npm ci, con resolución y verificación separadas.
+
 ## WT-128 · FOCO DEL MENÚ MÓVIL DE LANDING
 
 El foco pasa al botón de cierre al montar el diálogo. Los cierres por botón y Escape lo devuelven al disparador visible tras desmontar. La regresión conserva la navegación a una sección en móvil y a 1280 px.
