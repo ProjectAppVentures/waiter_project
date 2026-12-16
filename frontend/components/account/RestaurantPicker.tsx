@@ -4,11 +4,11 @@ import { useTranslations } from 'next-intl'
 
 import { Icon } from '@/components/kit/Icon'
 import { StatusPill } from '@/components/kit/StatusPill'
-import type { Restaurant } from '@/lib/services/restaurants'
+import type { AccessRestaurant } from '@/lib/services/core/bridge'
 
 // Plan P: el encargado de varios restaurantes elige en cuál trabaja ahora; el dispositivo lo recuerda para la próxima vez.
 // El dueño no pasa por aquí: va a su consola y entra al POS de cada restaurante desde allí.
-export function RestaurantPicker({ restaurants, onPick }: { restaurants: Restaurant[]; onPick: (r: Restaurant) => void }) {
+export function RestaurantPicker({ restaurants, onPick }: { restaurants: AccessRestaurant[]; onPick: (r: AccessRestaurant) => void }) {
   const t = useTranslations('account.restaurant')
   return (
     <section className="w-[520px] max-w-full flex flex-col gap-4">
@@ -23,7 +23,7 @@ export function RestaurantPicker({ restaurants, onPick }: { restaurants: Restaur
               <span className="w-10 h-10 shrink-0 rounded-md bg-primary-soft text-primary grid place-items-center"><Icon name="store" size={20} /></span>
               <span className="min-w-0 flex-1"><span className="block font-semibold text-ink truncate">{r.name}</span>
                 {(r.street || r.city) && <span className="block text-[13px] text-soft truncate">{[r.street, r.city].filter(Boolean).join(' · ')}</span>}</span>
-              <StatusPill tone={r.open ? 'success' : 'neutral'}>{r.open ? t('open') : t('closed')}</StatusPill>
+              <StatusPill tone={r.open ? 'success' : 'neutral'}>{r.open === null ? t('pending') : t(r.open ? 'open' : 'closed')}</StatusPill>
             </button>
           </li>
         ))}

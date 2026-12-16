@@ -14,6 +14,7 @@
     "list": "Restaurantes",
     "open": "Caja abierta",
     "closed": "Caja cerrada",
+    "pending": "Caja sin confirmar",
     "change": "Cambiar de restaurante",
     "here": "Este dispositivo: {name}"
   },

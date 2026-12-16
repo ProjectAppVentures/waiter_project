@@ -6,6 +6,7 @@ import LoginPage from '@/app/(waiter)/login/page'
 import { here, leaveTo } from '@/lib/domain/tenant'
 import { messages } from '@/lib/i18n/messages'
 import { universalActivate, universalLogin, universalRequestCode, universalVerify2fa, type AccessDestination } from '@/lib/services/core/access'
+import { toAccessRestaurant } from '@/lib/services/core/bridge'
 import { CoreError } from '@/lib/services/core/http'
 import { platformMe } from '@/lib/services/core/platform'
 import { useAuthStore, type ActiveEmployee } from '@/lib/stores/authStore'
@@ -239,16 +240,33 @@ it.each([
   expect(leaveTo).not.toHaveBeenCalled()
 })
 
-// Falla si el encargado de varios restaurantes no elige en cuál trabaja, o si al elegir no entra a ese restaurante.
-it('el encargado de varios restaurantes elige uno y entra', async () => {
+// Falla si ambas sedes se pintan cerradas o la elección pierde el destino del encargado.
+it('WT-132 muestra la caja de cada sede y entra a la elegida', async () => {
   at('frisby.localhost:3000')
-  const restaurants = [{ id: 1, name: 'Poblado' }, { id: 2, name: 'Laureles' }] as never
+  const restaurants = [
+    toAccessRestaurant({ id: '1', name: 'Poblado', cash_open: false }),
+    toAccessRestaurant({ id: '2', name: 'Laureles', cash_open: true }),
+  ]
   const chooseRestaurant = jest.fn(async (r) => { useAuthStore.setState({ restaurant: r }) })
   useAuthStore.setState({ user: account('admin'), employee: person('admin'), session: null, restaurants, chooseRestaurant })
   wrap()
-  await userEvent.click(await screen.findByRole('button', { name: /Laureles/ }))
+  expect(await screen.findByRole('button', { name: 'Poblado Caja cerrada' })).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Laureles Caja abierta' }))
   expect(chooseRestaurant).toHaveBeenCalledWith({ id: 2, name: 'Laureles' })
   await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard'))
+})
+
+// Falla si un contrato sin estado confirmado se pinta como caja cerrada.
+it('WT-132 muestra una caja sin confirmar cuando falta su estado', async () => {
+  at('frisby.localhost:3000')
+  const restaurants = [
+    toAccessRestaurant({ id: '1', name: 'Poblado' }),
+    toAccessRestaurant({ id: '2', name: 'Laureles', cash_open: true }),
+  ]
+  useAuthStore.setState({ user: account('admin'), employee: person('admin'), restaurants })
+  wrap()
+  expect(await screen.findByRole('button', { name: 'Poblado Caja sin confirmar' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Poblado Caja cerrada' })).not.toBeInTheDocument()
 })
 
 // Falla si una persona de ProjectApp con su sesión viva no vuelve a su consola al abrir el inicio.

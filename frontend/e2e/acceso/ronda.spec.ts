@@ -136,3 +136,114 @@ test('WT-003-C01 · cierra sesión desde caja cerrada tras cancelar una vez', {
   })
   expect(Date.parse(after.attendance[0].check_out!)).toBeGreaterThanOrEqual(Date.parse(before.attendance[0].check_in))
 })
+
+type SelectorActor = { org: string; accountId: number; a1: number; a2: number; b1: number; shiftId: number; email: string; password: string }
+type SelectorState = {
+  sessions: number[]
+  attendance: ClosedCashState['attendance']
+  cash: {
+    shifts: { id: number; restaurant_id: number; state: string; opening_cash: string }[]
+    orders: number
+    payments: number
+    moves: number
+  }
+}
+
+// Falla si el selector ignora la caja real, expone B1 o pierde la sede al volver a entrar o usar Cambiar.
+test('WT-132 · A-07 elige y recuerda sede con el estado de caja real', {
+  tag: ['@flow:pos-login-logout', '@outcome:success'],
+}, async ({ page }) => {
+  const actor = cashFixture<SelectorActor>('seed-selector')
+  const baseline = cashFixture<SelectorState>('state-selector', String(actor.accountId))
+  const origin = new URL(process.env.POS_URL ?? 'http://127.0.0.1:3117').origin
+  const readMe = async () => {
+    const response = await page.request.get(origin + '/experience/api/pos/v1/auth/me', {
+      headers: { 'X-Waiter-Org': actor.org },
+    })
+    expect(response.status()).toBe(200)
+    return response.json()
+  }
+  const remembered = () => page.evaluate(() => JSON.parse(localStorage.getItem('waiter.device-restaurant') ?? 'null'))
+  const picker = page.getByRole('list', { name: 'Restaurantes', exact: true })
+  const a1 = picker.getByRole('button', { name: /A1 selector QA/ })
+  const a2 = picker.getByRole('button', { name: /A2 selector QA/ })
+  const showPicker = async () => {
+    await expect(picker.getByRole('button')).toHaveCount(2)
+    await expect(a1).toHaveText(/Caja cerrada/)
+    await expect(a2).toHaveText(/Caja abierta/)
+    await expect(picker.getByText('B1 selector QA', { exact: true })).toHaveCount(0)
+  }
+  const signIn = async () => {
+    await page.getByLabel('Usuario o correo', { exact: true }).fill(actor.email)
+    await page.getByLabel('Contraseña', { exact: true }).fill(actor.password)
+    const pass = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/auth/pass') &&
+      response.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Entrar', exact: true }).click()
+    const response = await pass
+    expect(response.ok()).toBe(true)
+    const identity = await response.json()
+    expect(identity.account).toMatchObject({ id: actor.accountId, role: 'admin', restaurant_ids: [actor.a1, actor.a2] })
+    expect(identity.restaurants).toEqual([
+      { id: actor.a1, name: 'A1 selector QA', cash_open: false },
+      { id: actor.a2, name: 'A2 selector QA', cash_open: true },
+    ])
+  }
+  const confirmLogout = async () => {
+    const logout = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/auth/logout') &&
+      response.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Sí, salir', exact: true }).click()
+    expect((await logout).ok()).toBe(true)
+    await expect(page.getByLabel('Usuario o correo', { exact: true })).toBeVisible()
+  }
+
+  expect(baseline).toMatchObject({
+    sessions: [], attendance: [],
+    cash: { shifts: [{ id: actor.shiftId, restaurant_id: actor.a2, state: 'open', opening_cash: '0.00' }],
+      orders: 0, payments: 0, moves: 0 },
+  })
+  await page.goto(origin + '/login')
+  await signIn()
+  await showPicker()
+  await a1.click()
+  await expect(page).toHaveURL(origin + '/dashboard')
+  expect(await remembered()).toEqual({ id: actor.a1, name: 'A1 selector QA' })
+
+  await page.goto(origin + '/caja')
+  await expect(page.getByText('A1 selector QA', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Cerrar sesión', exact: true }).click()
+  await confirmLogout()
+  await signIn()
+  await expect(page).toHaveURL(origin + '/dashboard')
+  expect(await remembered()).toEqual({ id: actor.a1, name: 'A1 selector QA' })
+  const attendance = (await readMe()).attendance_id
+  expect(attendance).not.toBeNull()
+
+  await page.goto(origin + '/caja')
+  await expect(page.getByText('A1 selector QA', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Cambiar', exact: true }).click()
+  await expect(page).toHaveURL(origin + '/login')
+  await showPicker()
+  expect(await remembered()).toBeNull()
+  const identity = await readMe()
+  expect(identity.attendance_id).toBe(attendance)
+  expect(identity.restaurants.map((row: { id: number }) => row.id)).toEqual([actor.a1, actor.a2])
+
+  const a2Cash = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname.endsWith('/shifts/open') && url.searchParams.get('restaurant_id') === String(actor.a2)
+  })
+  await a2.click()
+  expect(await (await a2Cash).json()).toMatchObject({ shift: { id: actor.shiftId, restaurant_id: actor.a2 } })
+  await expect(page).toHaveURL(origin + '/dashboard')
+  expect(await remembered()).toEqual({ id: actor.a2, name: 'A2 selector QA' })
+  expect((await readMe()).attendance_id).toBe(attendance)
+  await page.getByRole('button', { name: /^Encargada A-07 QA \/ / }).click()
+  await page.getByRole('dialog', { name: 'Ajustes', exact: true }).getByRole('button', { name: 'Cerrar sesión', exact: true }).click()
+  await confirmLogout()
+
+  const after = cashFixture<SelectorState>('state-selector', String(actor.accountId))
+  expect(after.sessions).toEqual([])
+  expect(after.attendance).toHaveLength(2)
+  expect(after.attendance.every((row) => row.check_out)).toBe(true)
+  expect(after.cash).toEqual(baseline.cash)
+})

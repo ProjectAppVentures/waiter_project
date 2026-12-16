@@ -74,7 +74,7 @@ export default function LoginPage() {
   // Ya se va a cambiar el pase: el botón sigue ocupado hasta que cargue la otra dirección.
   const leaving = useRef(false)
 
-  useEffect(() => { void hydrate() }, [hydrate])
+  useEffect(() => { void hydrate(true) }, [hydrate])
   const platformHydrate = platform.hydrate
   useEffect(() => { void platformHydrate() }, [platformHydrate])
   // Una persona de ProjectApp con su sesión viva vuelve a su consola.

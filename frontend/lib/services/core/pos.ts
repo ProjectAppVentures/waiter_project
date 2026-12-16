@@ -10,7 +10,7 @@ export interface CoreAccount { id: string; name: string; username: string; email
   // Plan Y5: valor de la hora, base de la nómina (null: sin definir).
   hourly_rate?: number | string | null }
 export interface CoreRestaurant { id: string; slug: string; name: string; street: string; city: string; phone: string; latitude: string; longitude: string; access_margin_minutes: number }
-export interface LoginResult { account: CoreAccount; attendance_id: string | null; session_ends: string; restaurants: { id: string; name: string }[]
+export interface LoginResult { account: CoreAccount; attendance_id: string | null; session_ends: string; restaurants: { id: string; name: string; cash_open?: boolean }[]
   // Plan W: módulos activos de la organización y de cada local de la cuenta.
   modules?: string[]; restaurant_modules?: Record<string, string[]>
   // Plan Y4: presente solo en una sesión de soporte de ProjectApp.
@@ -23,7 +23,7 @@ export const login = (login: string, password: string, restaurantId?: string) =>
 // El pase del inicio universal: la persona ya se identificó en el inicio común y aquí abre su sesión.
 export const enterPass = (pass: string) => coreFetch<LoginResult>('auth/pass', { method: 'POST', body: { pass } })
 export const logout = () => coreFetch<{ ok: true; worked_hours: number }>('auth/logout', { method: 'POST' })
-export const me = () => coreFetch<LoginResult>('auth/me')
+export const me = (options?: { offlineFallback?: boolean }) => coreFetch<LoginResult>('auth/me', options)
 export const requestCode = (login: string) => coreFetch<{ ok: true }>('auth/request_code', { method: 'POST', body: { login } })
 export const activate = (login: string, code: string, password: string) => coreFetch<{ ok: true }>('auth/activate', { method: 'POST', body: { login, code, password } })
 export const changePassword = (current: string, next: string) => coreFetch<{ ok: true }>('auth/change_password', { method: 'POST', body: { current, next } })
