@@ -78,7 +78,7 @@ def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=Fa
     return (data, digest) if with_digest else data
 
 
-def mysql_client_environment(config):
+def mysql_client_environment(config, *, check_file=True):
     client = config.get("mysql_client")
     if client is None:
         return {}
@@ -88,6 +88,8 @@ def mysql_client_environment(config):
     path = private_path(client["plugin"])
     require(path.name == "caching_sha2_password.so" and Path(config["state_dir"]) in path.parents,
             "El complemento de autenticación debe pertenecer al estado privado de la copia.")
+    if not check_file:
+        return {}
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -151,7 +153,7 @@ def load_config(path):
     return validate_config(private_json(path))
 
 
-def validate_config(raw, *, check_checkout=True, unassigned_container=False):
+def validate_config(raw, *, check_checkout=True, check_runtime=True, unassigned_container=False):
     require(
         type(raw.get("version")) is int and raw["version"] == 1
         and raw.get("profile") in (PROFILE, *ISOLATED_SCHEMA_PROFILES)
@@ -248,7 +250,7 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
     if "mysql_client" in raw:
         require(raw["profile"] in SEED_PROFILES and raw["mysql_client"] is not None,
                 "El cliente MySQL cualificado requiere una copia sintética de admisión.")
-        mysql_client_environment(raw)
+        mysql_client_environment(raw, check_file=check_runtime)
         keys += ("mysql_client",)
     if "runtime_qa" in raw:
         from entorno_qa import validate_runtime
@@ -267,14 +269,14 @@ def deadline_utc(value):
     raise ProfileError("El límite operativo del intento requiere una hora UTC verificable.")
 
 
-def remaining(config, maximum):
+def remaining(config, maximum, *, allow_expired=False):
     admission = config.get("admission")
     ordinary = (config.get("runtime_qa") or {}).get("ordinary")
     if not admission and not ordinary:
         return maximum
     cutoff = ordinary["deadline"] if ordinary else admission["operational_deadline_utc"]
     left = (deadline_utc(cutoff) - datetime.now(timezone.utc)).total_seconds()
-    require(left > 0, "Se agotó la ventana operativa del intento; revisa la devolución propia.")
+    require(allow_expired or left > 0, "Se agotó la ventana operativa del intento; revisa la devolución propia.")
     return left if maximum is None else min(left, maximum)
 
 
@@ -334,12 +336,12 @@ def docker_command(config=None, *, client=None, environment=None):
     return command
 
 
-def qualified_mysql_image(config, docker, *, actual=None):
+def qualified_mysql_image(config, docker, *, actual=None, env=None):
     """Resuelve el digest nominado en el motor privado sin descargar imágenes."""
     ordinary = (config.get("runtime_qa") or {}).get("ordinary")
     image = (ordinary["image"] if ordinary else
              config["admission"]["manifest"]["selectores"]["verificador_imagen"]["imagen"])
-    metadata, = json.loads(capture([*docker, "image", "inspect", actual or image], timeout=15))
+    metadata, = json.loads(capture([*docker, "image", "inspect", actual or image], env=env, timeout=15))
     image_id = metadata["Id"]
     require(matches(image_id, r"sha256:[a-f0-9]{64}", 71)
             and any(ref.rsplit("/", 1)[-1] == image for ref in metadata["RepoDigests"] or [])
@@ -348,11 +350,11 @@ def qualified_mysql_image(config, docker, *, actual=None):
     return image_id
 
 
-def mysql_container(config, *, docker=None):
+def mysql_container(config, *, docker=None, env=None):
     db = config["db"]
     docker = docker if docker is not None else docker_command(config)
-    container, = json.loads(capture([*docker, "inspect", "--type", "container", db["container_id"]]))
-    volume, = json.loads(capture([*docker, "volume", "inspect", db["volume"]]))
+    container, = json.loads(capture([*docker, "inspect", "--type", "container", db["container_id"]], env=env))
+    volume, = json.loads(capture([*docker, "volume", "inspect", db["volume"]], env=env))
     mount_id = config["mount_id"]
     require(
         container["Id"] == db["container_id"]
@@ -368,16 +370,20 @@ def mysql_container(config, *, docker=None):
         "La ruta de datos MySQL no usa el volumen acreditado.",
     )
     if (config.get("admission") or {}).get("manifest"):
-        qualified_mysql_image(config, docker, actual=container["Image"])
+        qualified_mysql_image(config, docker, actual=container["Image"], env=env)
     return container, volume
 
 
-def inspect_mysql(config):
+def check_mysql_binding(config, container):
     db = config["db"]
-    container, volume = mysql_container(config)
     binding = [{"HostIp": db["host"], "HostPort": str(db["port"])}]
     require(container["State"]["Running"] and container["NetworkSettings"]["Ports"].get("3306/tcp") == binding,
             "MySQL no escucha exclusivamente en el puerto local acreditado.")
+
+
+def inspect_mysql(config):
+    container, volume = mysql_container(config)
+    check_mysql_binding(config, container)
     return {"container_id": container["Id"], "volume": volume["Name"], "volume_created_at": volume["CreatedAt"]}
 
 

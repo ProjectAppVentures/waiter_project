@@ -157,7 +157,7 @@ def return_product(packet, config, config_path, log, usage_path, *, measurement_
                 if progress != result:
                     publish(progress_path, result, fd)
                 return result
-            mount = Mount(config, fd, config_path)
+            mount = Mount(config, fd, config_path, stopping=True)
             require(mount.receipt and mount.receipt.get("database"), "Falta el recibo de pertenencia de la pila.")
             try:
                 if mount.receipt["state"] != "detenido":
@@ -172,6 +172,8 @@ def return_product(packet, config, config_path, log, usage_path, *, measurement_
             stage = {"utc": mount.receipt["stopped_at"], "puertos": mount.receipt["ports"],
                      "servicios": mount.receipt["parada_servicios"], "volumen": mount.receipt["database"],
                      "medicion_previa_sha256": measured_sha, "retenciones": retentions}
+            if client := mount.receipt.get("cliente_docker_parada") or mount.docker_identity():
+                stage["cliente_docker"] = client
             publish(progress_path, {**pending, "parada": stage}, fd)
 
         release = {**stage, "volumen_en_custodia": True, "parada_canonica_utc": stage["utc"]}

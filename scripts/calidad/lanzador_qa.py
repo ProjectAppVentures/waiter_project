@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True
 from perfil_caja_cerrada import validate_passwords
 from entorno_qa import STOP_ENVIRONMENT, check_service_runtime, service_environment
-from procesos_estabilidad_qa import GRANT_LIMIT, ProcessFailure, ordinary_data_budget, run_private
+from procesos_estabilidad_qa import DataBudgetFailure, GRANT_LIMIT, ProcessFailure, ordinary_data_budget, run_private
 from recursos_qa import (
     assert_identity,
     await_service,
@@ -43,6 +43,7 @@ from seed_perfil_qa import (
     ROOT,
     ProfileError,
     capture,
+    check_mysql_binding,
     docker_client,
     docker_command,
     inspect_mysql,
@@ -112,8 +113,10 @@ class Mount:
         ordinary = (config.get("runtime_qa") or {}).get("ordinary")
         product_windows = self.manifest and self.qualification and self.qualification["system"] == "wsl2"
         self.docker_client = None
+        self.docker_env = None
         if ordinary or product_windows:
-            environment = STOP_ENVIRONMENT if stopping else service_environment(config)
+            self.docker_env = STOP_ENVIRONMENT if stopping else None
+            environment = self.docker_env if stopping else service_environment(config)
             self.docker_client = docker_client(environment)
             self.docker = docker_command(config, client=self.docker_client, environment=environment)
         else:
@@ -133,6 +136,12 @@ class Mount:
         if self.receipt is not None:
             require(self.receipt.get("version") == 1 and self.receipt.get("config") == config,
                     "El recibo pertenece a otra configuración o montaje.")
+
+    def docker_identity(self):
+        if self.docker_client is None:
+            return None
+        return {**self.docker_client, "socket": self.qualification["socket"],
+                "engine_id": self.qualification["engine_id"]}
 
     def save(self):
         publish(self.directory / RECEIPT, self.receipt, self.directory_fd)
@@ -220,8 +229,8 @@ class Mount:
 
     def check_new_database(self):
         volume = self.config["db"]["volume"]
-        containers = capture([*self.docker, "ps", "-a", "--format", "{{.Names}}"]).splitlines()
-        volumes = capture([*self.docker, "volume", "ls", "--format", "{{.Name}}"]).splitlines()
+        containers = capture([*self.docker, "ps", "-a", "--format", "{{.Names}}"], env=self.docker_env).splitlines()
+        volumes = capture([*self.docker, "volume", "ls", "--format", "{{.Name}}"], env=self.docker_env).splitlines()
         require(self.container_name not in containers and volume not in volumes,
                 "El nombre de contenedor o volumen ya está en uso. Se conserva el recurso existente.")
 
@@ -240,12 +249,12 @@ class Mount:
         require(self.receipt.get("database"), "Falta el recibo de pertenencia de MySQL.")
         saved = self.receipt["database"]
         config = self.resolve_config(saved["container_id"])
-        container, volume = mysql_container(config, docker=self.docker)
+        container, volume = mysql_container(config, docker=self.docker, env=self.docker_env)
         require(volume["CreatedAt"] == saved["volume_created_at"] and volume["Name"] == saved["volume"]
                 and container["HostConfig"]["RestartPolicy"]["Name"] == "no",
                 "El volumen o la política de reinicio difiere del montaje acreditado.")
         if container["State"]["Running"]:
-            inspect_mysql(config)
+            check_mysql_binding(config, container)
         return config, container
 
     def wait_mysql(self, container_id):
@@ -625,10 +634,10 @@ class Mount:
                 self.check_storage(config["db"]["container_id"])
                 if frontend is not None and frontend.done() and frontend.exception() is not None:
                     self.wait_frontend(frontend)
-                if new_profile and ordinary:
-                    ordinary_data_budget(self.config, reserve=GRANT_LIMIT)
                 with self.phase("preparacion_datos" if new_profile else "verificacion_datos"):
                     if new_profile:
+                        if ordinary:
+                            ordinary_data_budget(self.config, reserve=GRANT_LIMIT)
                         if config["profile"] in ISOLATED_SCHEMA_PROFILES:
                             self.grant_restore_database(config, root_password, password)
                         else:
@@ -742,7 +751,8 @@ class Mount:
                 if owned_database is not None:
                     config, container = owned_database
                     if container["State"]["Running"]:
-                        capture([*self.docker, "stop", "--time", "15", config["db"]["container_id"]], timeout=30)
+                        capture([*self.docker, "stop", "--time", "15", config["db"]["container_id"]],
+                                env=self.docker_env, timeout=30)
                     _, stopped = self.database()
                     require(not stopped["State"]["Running"], "El MySQL propio sigue activo.")
                 self.ensure_free(("mysql",))
@@ -751,12 +761,15 @@ class Mount:
         self.receipt.update(state="incompleto" if errors else "detenido", stopped_at=now(),
                             stop_issues=errors, parada_servicios=stopped_services)
         require(not errors, "Parada incompleta. " + " ".join(errors))
+        if client := self.docker_identity():
+            self.receipt["cliente_docker_parada"] = client
         return "detenido"
 
 
 def load_mount_config(path, *, check_runtime=True):
     raw = private_json(path)
-    config = validate_config(raw, check_checkout=check_runtime, unassigned_container=True)
+    config = validate_config(raw, check_checkout=check_runtime, check_runtime=check_runtime,
+                             unassigned_container=True)
     if check_runtime:
         require(urlsplit(config["origins"]["central"]).scheme == "http",
                 "El lanzador QA local sólo sirve HTTP. Un origen HTTPS requiere terminación TLS.")
@@ -785,13 +798,14 @@ def main():
         if args.action in ("qualify", "precondition"):
             result, receipt = "entorno_verificado" if args.action == "qualify" else "precondicion_tecnica", result
         output = {"result": result, "receipt": receipt, "timings": mount.timings}
-        if mount.docker_client is not None:
-            output["cliente_docker"] = {
-                **mount.docker_client, "socket": mount.qualification["socket"],
-                "engine_id": mount.qualification["engine_id"],
-            }
+        if client := mount.docker_identity():
+            output["cliente_docker"] = client
         print(json.dumps(output, ensure_ascii=False))
         return 0
+    except DataBudgetFailure as exc:
+        print(f"Montaje QA: {exc}", file=sys.stderr)
+        print(exc.report(), file=sys.stderr)
+        return exc.status
     except ProfileError as exc:
         print(f"Montaje QA: {exc}", file=sys.stderr)
         return 2

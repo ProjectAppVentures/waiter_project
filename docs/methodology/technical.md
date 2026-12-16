@@ -501,8 +501,11 @@ Estabilidad. Si se vuelve a arrancar el motor, se acredita de nuevo su red
 para el mismo reparto. El motor usa el socket y el digest nominados. `arrancar` devuelve
 `perfil_verificado` tras validar la salida y los recibos de lanzador y lector.
 El resultado incluye los ejecutables, el entorno efectivo y el MySQL propio.
-Un fallo de un proceso conserva su código de salida. `devolver` usa los
-mismos sellos aun vencida la ventana y valida el montaje original.
+Si el socket nominado ya existe, `dependencias` lee la identidad del motor
+antes de preparar npm y registra el motor en el recibo. Un fallo de proceso
+conserva su código de salida. La negativa por falta de margen guarda su fase,
+causa y segundos disponibles en el diagnóstico exterior de la copia.
+`devolver` usa los mismos sellos aun vencida la ventana y valida el montaje original.
 
 ### Entrega Windows y retorno
 
@@ -544,6 +547,9 @@ incluyen el cotejo de FE y API desde los orígenes de POS y Plataforma.
 Al regresar, QA cierra sus contextos. Estabilidad detiene primero el
 puente propio mediante `bash scripts/calidad/entrada_windows_qa.sh retirar COPIA`
 y después confirma el retorno con `scripts/dev.sh qa down --config CONFIG`.
-Conserva el manifiesto y volumen en custodia de la copia. Bitácora
-anota la devolución, el saldo de puertos en ambos hosts y la pérdida
-de vigencia del intento. La evidencia Windows se acredita en su turno.
+Conserva el manifiesto y volumen en custodia de la copia. En la devolución
+por evento, `scripts/dev.sh qa admision devolver` usa la medición previa y la
+configuración originales. El recibo de parada Windows registra la ruta y
+versión del cliente de parada, el socket, el motor y el volumen verificados.
+Una nueva ejecución con el saldo de Windows y WSL cierra la devolución tras
+retirar el puente. Bitácora asienta el saldo y el cierre del intento.

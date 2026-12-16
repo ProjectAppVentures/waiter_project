@@ -16,13 +16,17 @@ sys.dont_write_bytecode = True
 from admision_qa import instant
 from contrato_admision_qa import MYSQL_DIGEST, WINDOWS_QA_ROOT, check_owner
 from entorno_qa import (
-    STOP_ENVIRONMENT, check_ordinary_network, docker_preflight, file_sha, probe_node, probe_python, resolve_runtime,
+    STOP_ENVIRONMENT, check_available_motor, check_ordinary_network, docker_preflight, file_sha, probe_node, probe_python,
+    resolve_runtime,
     service_environment, verify_plugin_source,
 )
 from receta_admision_qa import (
     qualified_dependencies, qualified_interpreter, validate_npm_installation, verify_frontend_source,
 )
-from procesos_estabilidad_qa import MOUNT_DEADLINE_ENV, MOUNT_LIMIT, STOP_LIMIT, ProcessFailure, run_private
+from procesos_estabilidad_qa import (
+    DATA_MARGIN_CAUSE, DATA_MARGIN_PHASE, MOUNT_DEADLINE_ENV, MOUNT_LIMIT, STOP_LIMIT, ProcessFailure,
+    refused_data_margin, run_private,
+)
 from recursos_qa import native_storage, now
 from seed_perfil_qa import (
     PROFILE, ROOT, ProfileError, capture, deadline_utc, docker_command, lock_state, matches, private_json, private_path,
@@ -157,6 +161,8 @@ class FailedStage(ProcessFailure):
 
     def archive(self, config):
         state = private_path(config["state_dir"])
+        if ordinary := (config.get("runtime_qa") or {}).get("ordinary"):
+            self.diagnostic["reparto"] = ordinary
         trace = state / f"diagnostico-entorno-{uuid4().hex}.json"
         with lock_state(state, write=True) as fd:
             mount = private_json(state / "montaje-qa.json", missing_ok=True, with_digest=True)
@@ -187,8 +193,10 @@ def stage_result(config, script, arguments, stage):
     command = [python, "-B", str(ROOT / "scripts/calidad" / script), *arguments]
     started = now(), monotonic()
 
-    def failure(cause, observation=None, status=2):
+    def failure(cause, observation=None, status=2, *, margin=None):
         error = FailedStage(stage, status, cause=cause, start=started, limit=limit, observation=observation)
+        if margin is not None:
+            error.diagnostic.update(fase_hijo=DATA_MARGIN_PHASE, **margin)
         try:
             error.archive(config)
         except (OSError, ProfileError):
@@ -203,7 +211,9 @@ def stage_result(config, script, arguments, stage):
     except OSError as error:
         raise failure("hijo_inejecutable", error) from None
     if result.returncode:
-        raise failure("salida_hijo", result, result.returncode)
+        margin = refused_data_margin(result) if mounting else None
+        cause = DATA_MARGIN_CAUSE if margin is not None else "salida_hijo"
+        raise failure(cause, result, result.returncode, margin=margin)
     if not result.stdout.strip():
         raise failure("recibo_ausente", result)
     try:
@@ -310,6 +320,8 @@ def apply_ordinary(args):
             existing = private_json(npm_proof, missing_ok=True)
             require(existing is None or existing.get("reparto") == binding,
                     "Las dependencias existentes pertenecen a otro reparto.")
+            if motor := check_available_motor(config, clients["arranque"], service_environment(config)):
+                validation["motor"] = motor
             inputs = resources["dependencias"].copy()
             if existing is not None:
                 inputs["lock_instalado"] = npm_result(existing)["lock_instalado"]

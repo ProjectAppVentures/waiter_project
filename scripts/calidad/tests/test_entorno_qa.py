@@ -1,6 +1,8 @@
+import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import subprocess
@@ -24,6 +26,7 @@ import red_estabilidad_qa as motor_network
 import seed_perfil_qa as seed
 from test_contrato_admision_qa import RESOURCES_SHA, product_packet
 from entorno_qa import file_sha, resolve_runtime, service_environment
+from perfil_caja_cerrada import ACTORS
 from seed_perfil_qa import ProfileError
 
 
@@ -137,6 +140,180 @@ def test_entrada_ordinaria_resuelve_dos_raices_y_el_entorno_reducido(ordinary_in
             target.mkdir(parents=True, exist_ok=True)
             write_json(target / f"wt-127-motor-cliente-{case}.json",
                        {"sha": os.getenv("WAITER_QA_PROOF_SHA"), "validacion": receipt})
+
+
+def ordinary_argv(args, action):
+    return ["arranque_estabilidad_qa.py", action, "--reparto", str(args.reparto),
+            "--reparto-sha256", args.reparto_sha256, "--recursos", str(args.recursos),
+            "--recursos-sha256", args.recursos_sha256, "--config", str(args.config)]
+
+
+@pytest.fixture
+def nominated_ordinary(ordinary_inputs, monkeypatch):
+    nominate, files = ordinary_inputs
+    executable(files["python"], (
+        'if [ "$2" = -c ]; then\n'
+        '  test "$MARIADB_PLUGIN_DIR" = "$LD_LIBRARY_PATH" || exit 8\n'
+        '  printf qa-abi\n'
+        'else\n'
+        f'  exec {shlex.quote(sys.executable)} "$@"\n'
+        'fi'
+    ))
+    args, state, release = nominate(48)
+    state.mkdir(mode=0o700)
+    (state / "owner").write_text(release["estabilidad"], encoding="utf-8")
+    checkout = state / "runtime"
+    shutil.copytree(ordinary.ROOT, checkout)
+    for module in (ordinary, recipe, seed):
+        monkeypatch.setattr(module, "ROOT", checkout)
+
+    git = executable(files["node"].parent / "git", 'if [ "$4" = rev-parse ]; then printf "%s\\n" ' + "a" * 40 + "; fi")
+    monkeypatch.setenv("PATH", f"{git.parent}:/usr/bin:/bin")
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    reservation = release["reserva"]
+    endpoint = Path(reservation["socket_previsto"])
+    endpoint.parent.mkdir()
+    monkeypatch.chdir(endpoint.parent)
+    engine = "motor-nominado"
+    identity = state / "identidad-motor"
+    identity.write_text(engine, encoding="utf-8")
+    probes = state / "sondas-docker"
+    executable(files["docker"], (
+        'if [ "$1" = --version ]; then printf "Docker version 29.0.0, build fixture"; exit; fi\n'
+        f'test "$1" = --host && test "$2" = {shlex.quote("unix://" + str(endpoint))} || exit 9\n'
+        f'printf "%s\\n" "$3" >> {shlex.quote(str(probes))}\n'
+        f'test "$3" = info && cat {shlex.quote(str(identity))}'
+    ))
+    resources = json.loads(args.recursos.read_text(encoding="utf-8"))
+    destination = resources["destino"]
+    plugin = Path(destination["plugin"])
+    plugin.parent.mkdir(parents=True)
+    shutil.copy2(files["plugin"], plugin)
+    shutil.copy2(files["python"], destination["python"])
+
+    frontend = checkout / "frontend"
+    next_module = frontend / "node_modules/next"
+    next_module.mkdir(parents=True)
+    next_cli = executable(next_module / "cli.js", "exit 9")
+    next_bin = frontend / "node_modules/.bin"
+    next_bin.mkdir()
+    (next_bin / "next").symlink_to(next_cli)
+    package = {"name": "next", "version": "1.0.0", "bin": {"next": "cli.js"}}
+    write_json(next_module / "package.json", package)
+    lock = {"packages": {"node_modules/next": package}}
+    write_json(frontend / "node_modules/.package-lock.json", lock)
+    resources["dependencias"]["lock_node"] = file_sha(write_json(frontend / "package-lock.json", lock))
+    args.recursos_sha256 = file_sha(write_json(args.recursos, resources))
+    args.config = write_json(state / "config-original.json", {
+        "version": 1, "profile_version": 1, "profile": seed.PROFILE, "environment": "development",
+        "mount_id": release["copia"], "owner": release["estabilidad"], "namespace": reservation["namespace"],
+        "sha": release["sha"], "checkout": str(checkout), "state_dir": str(state),
+        "credentials_ref": str(write_json(state / "credenciales.json", {
+            "db_password": "fixture-mysql", "accounts": {actor: "fixture-cuenta" for actor in ACTORS},
+        })),
+        "origins": reservation["origenes"],
+        "qualification": {"system": resources["system"], "socket": f"unix://{endpoint}", "engine_id": engine},
+        "db": {"host": "127.0.0.1", "port": reservation["puertos"]["mysql"], "source": seed.SOURCE_DB,
+               "name": reservation["schema_previsto"], "container_id": None,
+               "volume": reservation["volumen_previsto"], "user": "root"},
+    })
+    return args, state, release, endpoint, identity, probes
+
+
+@pytest.mark.parametrize("engine_mode", ("ausente", "propio", "ajeno"))
+def test_dependencias_coteja_motor(nominated_ordinary, monkeypatch, capsys, engine_mode):
+    # Falla si la CLI ordinaria publica dependencias contra un motor ajeno o exige un motor aún inexistente.
+    args, state, release, endpoint, identity, probes = nominated_ordinary
+    if engine_mode == "ajeno":
+        identity.write_text("motor-ajeno", encoding="utf-8")
+        monkeypatch.setattr(ordinary, "qualified_dependencies",
+                            Mock(side_effect=AssertionError("Se prepararon dependencias del motor ajeno.")))
+    monkeypatch.setattr(sys, "argv", ordinary_argv(args, "dependencias"))
+    mount_proof = state / "dependencias-entorno.json"
+    with socket.socket(socket.AF_UNIX) as socket_fixture:
+        if engine_mode != "ausente":
+            socket_fixture.bind(endpoint.name)
+        status = ordinary.main()
+    output = capsys.readouterr()
+    if engine_mode == "ajeno":
+        assert status == 2 and not output.out
+        assert "motor Docker ajeno" in output.err
+        assert not mount_proof.exists()
+    else:
+        assert status == 0 and not output.err
+        receipt = json.loads(output.out)
+        assert json.loads(mount_proof.read_text()) == receipt
+        assert receipt["estado"] == "entorno_compatible"
+        assert receipt["reparto"]["R"] == release["R"]
+        if engine_mode == "propio":
+            assert receipt["motor"] == {"socket": f"unix://{endpoint}", "engine_id": "motor-nominado"}
+        else:
+            assert "motor" not in receipt
+    if engine_mode == "ausente":
+        assert not probes.exists()
+    else:
+        assert probes.read_text() == "info\n"
+    assert not (state / launcher.RECEIPT).exists()
+    if directory := os.getenv("WAITER_QA_PROOF_DIR"):
+        target = Path(directory)
+        target.mkdir(parents=True, exist_ok=True)
+        write_json(target / f"wt-127-motor-dependencias-{engine_mode}.json", {
+            "sha": os.getenv("WAITER_QA_PROOF_SHA"), "estado": status, "reparto_R": release["R"],
+            "motor_leido": probes.exists(), "recepcion_dependencias": mount_proof.exists(),
+            "diagnostico": output.err.strip(),
+        })
+
+
+def test_cli_ordinaria_conserva_saldo_sin_abrir_datos(nominated_ordinary, monkeypatch, capsys):
+    # Falla si la CLI exterior pierde la causa del lanzador o un reparto sin margen abre el perfil.
+    args, state, release, endpoint, _, probes = nominated_ordinary
+    checkout = state / "runtime"
+    scripts = checkout / "scripts/calidad"
+    scripts.mkdir(parents=True)
+    launcher_dir = Path(launcher.__file__).parent
+    (scripts / "lanzador_qa.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        f"sys.path.insert(0, {str(launcher_dir)!r})\n"
+        "import lanzador_qa as launcher\nimport seed_perfil_qa as seed\n"
+        "launcher.ROOT = seed.ROOT = Path(__file__).resolve().parents[2]\n"
+        "launcher.native_storage = lambda *_: {}\n"
+        "launcher.port_occupied = lambda _: False\n"
+        "raise SystemExit(launcher.main())\n", encoding="utf-8",
+    )
+    resources = json.loads(args.recursos.read_text(encoding="utf-8"))
+    release["corte_utc"] = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+    args.reparto_sha256 = file_sha(write_json(args.reparto, release))
+    resources["reparto_sha256"] = args.reparto_sha256
+    args.recursos_sha256 = file_sha(write_json(args.recursos, resources))
+
+    with socket.socket(socket.AF_UNIX) as socket_fixture:
+        socket_fixture.bind(endpoint.name)
+        monkeypatch.setattr(sys, "argv", ordinary_argv(args, "dependencias"))
+        assert ordinary.main() == 0
+        capsys.readouterr()
+        monkeypatch.setattr(sys, "argv", ordinary_argv(args, "arrancar"))
+        assert ordinary.main() == 2
+    output = capsys.readouterr()
+    assert not output.out and "margen_datos_insuficiente" in output.err
+    trace, = state.glob("diagnostico-entorno-*.json")
+    diagnostic = json.loads(trace.read_text())
+    assert diagnostic["reparto"]["copy"] == release["copia"]
+    assert diagnostic["reparto"]["R"] == release["R"]
+    assert diagnostic["reparto"]["release_sha256"] == args.reparto_sha256
+    assert diagnostic["fase"] == "lanzador" and diagnostic["fase_hijo"] == "preparacion_datos"
+    assert diagnostic["causa"] == "margen_datos_insuficiente" and diagnostic["codigo_hijo"] == 2
+    assert 0 < diagnostic["saldo_disponible_s"] <= 30
+    assert diagnostic["margen_requerido_s"] == 40
+    assert diagnostic["stdout_sha256"] == hashlib.sha256(b"").hexdigest()
+    assert set(probes.read_text().splitlines()) == {"info"}
+    assert not any((state / filename).exists() for filename in (launcher.RECEIPT, launcher.RESOLVED, launcher.MANIFEST))
+    if directory := os.getenv("WAITER_QA_PROOF_DIR"):
+        target = Path(directory)
+        target.mkdir(parents=True, exist_ok=True)
+        write_json(target / "wt-127-motor-margen-entrada.json", {
+            "sha": os.getenv("WAITER_QA_PROOF_SHA"), "diagnostico": diagnostic,
+            "recibo_sha256": file_sha(trace), "perfil_abierto": False,
+        })
 
 
 @pytest.fixture
@@ -481,7 +658,7 @@ def test_vinculo_obligatorio_con_la_red_del_motor_antes_de_lanzar(tmp_path, monk
 ))
 def test_presupuesto_del_perfil_frio_respeta_el_reparto_y_su_lanzador(monkeypatch, left, outer, budget):
     # Falla si el perfil vuelve a cortarse a 120 s o si se queda con el margen del lanzador.
-    monkeypatch.setattr(processes, "remaining", lambda config, cap: left)
+    monkeypatch.setattr(processes, "remaining", lambda config, cap, **kwargs: left)
     monkeypatch.setattr(processes, "monotonic_ns", lambda: 1_000_000_000)
     monkeypatch.setenv(processes.MOUNT_DEADLINE_ENV, str((1 + outer) * 1_000_000_000))
     assert processes.ordinary_data_budget({}) == budget
@@ -494,7 +671,7 @@ def test_preparacion_ordinaria_supera_120_s_y_acredita_el_perfil(tmp_path, monke
     mount = SimpleNamespace(config=config, admission=None, source=tmp_path / "config.json",
                             docker=["docker", "unix:///prueba.sock"], timings=[])
     clock = [100.0]
-    monkeypatch.setattr(processes, "remaining", lambda config, cap: 230)
+    monkeypatch.setattr(processes, "remaining", lambda config, cap, **kwargs: 230)
     monkeypatch.setattr(launcher.time, "monotonic", lambda: clock[0])
     monkeypatch.delenv(processes.MOUNT_DEADLINE_ENV, raising=False)
     manifest = {"config": {"runtime_qa": config["runtime_qa"]}}
@@ -510,15 +687,17 @@ def test_preparacion_ordinaria_supera_120_s_y_acredita_el_perfil(tmp_path, monke
     assert mount.timings[-1]["seconds"] == 200
 
 
-def test_perfil_ordinario_sin_margen_no_abre_el_perfil(tmp_path, monkeypatch):
-    # Falla si una copia sin plazo prepara archivos o lanza datos.
-    monkeypatch.setattr(processes, "remaining", lambda config, cap: 7)
+@pytest.mark.parametrize("remaining_seconds", (7, -1))
+def test_perfil_ordinario_sin_margen_no_abre_el_perfil(tmp_path, monkeypatch, remaining_seconds):
+    # Falla si una copia sin plazo prepara archivos o lanza datos al alcanzar o agotar su margen.
+    monkeypatch.setattr(processes, "remaining", lambda config, cap, **kwargs: remaining_seconds)
     monkeypatch.delenv(processes.MOUNT_DEADLINE_ENV, raising=False)
     monkeypatch.setattr(launcher, "run_private", Mock(side_effect=AssertionError("Se abrió el perfil.")))
     mount = SimpleNamespace(config={"runtime_qa": {"ordinary": {"copy": "prueba"}}}, admission=None,
                             data_config=Mock(side_effect=AssertionError("Se publicó el perfil.")))
-    with pytest.raises(ProfileError, match="No queda margen"):
+    with pytest.raises(processes.DataBudgetFailure, match="No queda margen") as error:
         launcher.Mount.profile(mount, {}, prepare=True, register=True)
+    assert error.value.diagnostic["saldo_disponible_s"] == max(0, remaining_seconds)
     assert not tuple(tmp_path.iterdir())
 
 
@@ -629,6 +808,8 @@ def test_devolver_identifica_el_volumen_antes_de_cambiar_el_recibo(monkeypatch, 
     mount.receipt = {"state": "incompleto", "services": {}, "database": {"volume": "parcial-propio"}}
     mount.timings = []
     mount.docker = ["/cliente/docker", "--host", "unix:///propio.sock"]
+    mount.docker_env = ordinary.STOP_ENVIRONMENT
+    mount.docker_client = None
     writes = []
     mount.save = lambda: writes.append(mount.receipt["state"])
     config = {"db": {"container_id": "c" * 64, "volume": "parcial-propio"}}
@@ -648,7 +829,8 @@ def test_devolver_identifica_el_volumen_antes_de_cambiar_el_recibo(monkeypatch, 
         assert mount.receipt["state"] == "incompleto"
     else:
         assert mount.down() == "detenido"
-        stop.assert_called_once_with([*mount.docker, "stop", "--time", "15", config["db"]["container_id"]], timeout=30)
+        stop.assert_called_once_with([*mount.docker, "stop", "--time", "15", config["db"]["container_id"]],
+                                     env=ordinary.STOP_ENVIRONMENT, timeout=30)
         assert mount.receipt["state"] == "detenido"
         assert mount.receipt["database"]["volume"] == "parcial-propio"
         assert {call.args[0] for call in mount.ensure_free.call_args_list} == {("frontend",), ("api",), ("mysql",)}

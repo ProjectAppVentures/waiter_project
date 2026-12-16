@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 from copy import deepcopy
@@ -18,8 +19,12 @@ from test_lanzador_qa import ROOT, write_private
 sys.path.insert(0, str(ROOT / "scripts/calidad"))
 import admision_qa as admission
 import contrato_admision_qa as contract
+import entorno_qa as runtime_environment
+import lanzador_qa as launcher
 import receta_admision_qa as recipe
+import seed_perfil_qa as seed
 from contrato_admision_qa import CASES, case_contexts, copy_prefix, digest, windows_route
+from devolucion_admision_qa import WINDOWS_UNITS, measurement_id
 from entrega_admision_qa import OBSERVED_FIELDS
 from seed_perfil_qa import PRODUCT_PROFILE, ProfileError, validate_config
 
@@ -71,6 +76,155 @@ def state_root(tmp_path, monkeypatch):
     # Los casos de contrato usan un motor ficticio. test_entorno_qa comprueba el ejecutable del entorno.
     monkeypatch.setattr(recipe, "docker_preflight", lambda _config: {})
     return tmp_path
+
+
+@pytest.mark.parametrize("fault", ("ninguno", "motor", "volumen"))
+def test_devolver_producto_windows_sin_bibliotecas(state_root, monkeypatch, capsys, fault):
+    # Falla si devolver v2 usa el runtime de la aplicación o detiene un motor o volumen ajeno.
+    state = state_root / ".qa-wt022-c01-parada"
+    state.mkdir(mode=0o700)
+    socket_path = state_root / "motor.sock"
+    engine = {"system": "wsl2", "socket": f"unix://{socket_path}", "engine_id": "motor-propio"}
+    packet, resources = product_packet(state, "WT-022-C01", engine=engine)
+    (state / "owner").write_text(packet["estabilidad"], encoding="utf-8")
+    library = state / "bibliotecas"
+    library.mkdir(mode=0o700)
+    plugin = library / "caching_sha2_password.so"
+    plugin.write_bytes(b"plugin de la prueba de devolucion")
+    resources["dependencias"].update(node="v24.20.0", node_path=sys.executable, library_dirs=[str(library)])
+    monkeypatch.setattr(recipe, "native_storage", lambda *_: None)
+    config = recipe.generated_config(packet, resources, RESOURCES_SHA)
+    config["mysql_client"] = {"plugin": str(plugin), "sha256": hashlib.sha256(plugin.read_bytes()).hexdigest()}
+    config_path = state / "montaje-config.json"
+    write_private(config_path, config)
+    release_path = state / "reparto.json"
+    write_private(release_path, packet)
+    write_private(state / launcher.ADMISSION_SEAL, contract.product_seal(config))
+    plugin.unlink()
+    library.rmdir()
+
+    manifest = config["admission"]["manifest"]
+    ports = manifest["puertos"]
+    copy = config["mount_id"]
+    volume = {"Name": config["db"]["volume"], "Driver": "local", "CreatedAt": packet["R"],
+              "Labels": {seed.MOUNT_LABEL: copy}, "Mountpoint": str(state / "volumen")}
+    image = "sha256:" + "d" * 64
+    container = {
+        "Id": "c" * 64, "Image": image, "State": {"Running": True}, "Config": {"Labels": {seed.MOUNT_LABEL: copy}},
+        "HostConfig": {"RestartPolicy": {"Name": "no"}},
+        "Mounts": [{"Destination": "/var/lib/mysql", "Type": "volume", "Name": volume["Name"],
+                    "Source": volume["Mountpoint"], "RW": True}],
+        "NetworkSettings": {"Ports": {"3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(ports["mysql"])}]}},
+    }
+    db = {"container_id": container["Id"], "volume": volume["Name"], "volume_created_at": volume["CreatedAt"]}
+    mount_path = state / launcher.RECEIPT
+    mount = {"version": 1, "state": "listo", "config": config, "database": db, "services": {}, "ports": ports}
+    write_private(mount_path, mount)
+    if fault == "volumen":
+        volume["CreatedAt"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+
+    key = admission.binding(packet)
+    recorded = admission.ledger(state / "registro.json", packet, packet["R"])
+    contexts = {name: {"sesion_navegador": f"sesion-{name}"} for name in packet["contextos"]}
+    delivery = {**key, "L": packet["R"], "contextos_cargados": contexts}
+    log = state / "registro.json"
+    write_private(log, {**recorded, "entrega": delivery})
+    usage = state / "fin-de-uso.json"
+    write_private(usage, {
+        "version": 1, "estado": "fin_de_uso", "admision": key, "R": packet["R"], "utc": packet["R"], "qa": packet["qa"],
+        "manifiesto_sha256": manifest["sha256"], "entrega_sha256": digest(delivery),
+        "punto_seguro": "Contextos cerrados en la prueba.", "efectos": {"estado": "conciliados", "evidencia_sha256": "3" * 64},
+        "contextos": {name: {**details, "cerrado": True, "utc": packet["R"], "evidencia_sha256": "4" * 64}
+                      for name, details in contexts.items()},
+    })
+    measured = state / "medicion.json"
+    write_private(measured, {"admision": key, "estabilidad": packet["estabilidad"], "utc": packet["R"],
+                             "medicion_previa_id": measurement_id(packet), "evidencia_sha256": "5" * 64})
+
+    stop_bin = state_root / "parada"
+    stop_bin.mkdir()
+    docker = stop_bin / "docker"
+    docker.touch(mode=0o700)
+    monkeypatch.setitem(runtime_environment.STOP_ENVIRONMENT, "PATH", str(stop_bin))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr(launcher, "port_occupied", lambda _: False)
+    calls = []
+
+    def docker_capture(command, *, env, timeout=15):
+        assert command[0] == str(docker)
+        assert env == {"PATH": str(stop_bin)}
+        if command[1:] == ["--version"]:
+            return "Docker version 29.0.0, build parada"
+        assert command[1:3] == ["--host", engine["socket"]]
+        action = command[3:]
+        calls.append(action[0])
+        if action == ["info", "--format", "{{.ID}}"]:
+            return "motor-ajeno" if fault == "motor" else engine["engine_id"]
+        if action == ["inspect", "--type", "container", container["Id"]]:
+            return json.dumps([container])
+        if action == ["volume", "inspect", volume["Name"]]:
+            return json.dumps([volume])
+        if action == ["image", "inspect", image]:
+            return json.dumps([{"Id": image, "RepoDigests": [resources["imagen_mysql"]]}])
+        if action == ["stop", "--time", "15", container["Id"]]:
+            assert json.loads(mount_path.read_text())["state"] == "deteniendo"
+            container["State"]["Running"] = False
+            return container["Id"]
+        pytest.fail(f"Comando Docker inesperado: {action}")
+
+    monkeypatch.setattr(seed, "capture", docker_capture)
+    monkeypatch.setattr(launcher, "capture", docker_capture)
+    args = ["admision_qa.py", "devolver", "--reparto", str(release_path), "--registro", str(log),
+            "--config", str(config_path), "--recibo", str(usage), "--medicion-previa", str(measured)]
+    monkeypatch.setattr(sys, "argv", args)
+    with socket.socket(socket.AF_UNIX) as endpoint:
+        endpoint.bind(str(socket_path))
+        status = admission.main()
+    socket_path.unlink()
+    result = capsys.readouterr()
+    if fault == "motor":
+        assert status == 2 and not result.out and "motor Docker ajeno" in result.err
+        assert calls == ["info"]
+        receipt = {"estado": "rechazado", "diagnostico": result.err.strip()}
+    elif fault == "volumen":
+        assert status == 0
+        receipt = json.loads(result.out)
+        assert receipt["estado"] == "pendiente" and "volumen" in receipt["detalle"]
+        assert "stop" not in calls and "parada" not in receipt
+    else:
+        assert status == 0 and not result.err
+        stage = json.loads(result.out)["parada"]
+        assert stage["volumen"] == db and calls.count("stop") == 1
+        assert stage["cliente_docker"] == {"ruta": str(docker), "version": "Docker version 29.0.0, build parada",
+                                          "socket": engine["socket"], "engine_id": engine["engine_id"]}
+        assert json.loads(mount_path.read_text())["cliente_docker_parada"] == stage["cliente_docker"]
+        checked = datetime.now(timezone.utc).isoformat()
+        balance = state / "saldo-windows.json"
+        write_private(balance, {
+            "admision": key, "estabilidad": packet["estabilidad"], "manifiesto_sha256": manifest["sha256"],
+            "utc": checked, "wsl_utc": checked, "windows_utc": checked, "puertos": ports,
+            "listeners_windows": [], "listeners_wsl": [], "cgroup_populated": False, "docker_socket_present": False,
+            "evidencia_sha256": "6" * 64,
+            "puente": {"estado": "detenido", "copia": copy, "sha": config["sha"], "manifiesto_sha256": manifest["sha256"],
+                       "puertos": [ports["frontend"], ports["api"]], "utc": checked},
+            "unidades": {unit: {"Id": f"waiter-{copy}-{unit}.service", "ActiveState": "inactive", "MainPID": "0"}
+                         for unit in WINDOWS_UNITS},
+        })
+        monkeypatch.setattr(sys, "argv", [*args, "--saldo", str(balance)])
+        assert admission.main() == 0
+        receipt = json.loads(capsys.readouterr().out)
+        assert receipt["estado"] == "devuelto" and receipt["liberable"] is True
+        assert receipt["devolucion"]["cliente_docker"] == stage["cliente_docker"]
+        assert receipt["devolucion"]["volumen"] == db
+        assert calls.count("stop") == 1
+    if fault != "ninguno":
+        assert json.loads(mount_path.read_text()) == mount
+    if directory := os.getenv("WAITER_QA_PROOF_DIR"):
+        target = Path(directory)
+        target.mkdir(parents=True, exist_ok=True)
+        write_private(target / f"wt-127-motor-devolucion-v2-{fault}.json",
+                      {"sha": os.getenv("WAITER_QA_PROOF_SHA"), "recibo": receipt, "docker": calls,
+                       "bibliotecas_disponibles": library.exists(), "estado_montaje_original": fault != "ninguno"})
 
 
 @pytest.mark.parametrize("case", ("WT-022-C01", "WT-084-C01"))

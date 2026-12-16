@@ -25,6 +25,8 @@ El lanzador conserva WT-124 y usa el contrato de producto para los dos casos té
 
 El auxiliar versionado de Estabilidad reutiliza el entorno cualificado en la vía ordinaria y en admisión de producto. El reparto fija la raíz, el motor y el presupuesto. La señal de perfil exige recibos válidos del lanzador y del lector. El control dirigido registra copia de módulos y npm ci, con resolución y verificación separadas.
 
+La devolución canónica v2 registra el cliente de parada y acredita su motor y volumen aunque falten bibliotecas de la aplicación. La entrada ordinaria lee la identidad del motor disponible antes de preparar dependencias. Si falta margen para los datos, el recibo exterior conserva la fase, la causa y los segundos disponibles del reparto.
+
 ## WT-128 · FOCO DEL MENÚ MÓVIL DE LANDING
 
 El foco pasa al botón de cierre al montar el diálogo. Los cierres por botón y Escape lo devuelven al disparador visible tras desmontar. La regresión conserva la navegación a una sección en móvil y a 1280 px.

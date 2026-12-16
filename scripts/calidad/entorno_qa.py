@@ -77,14 +77,20 @@ def service_environment(config):
     return environment
 
 
-def docker_preflight(config):
-    environment = service_environment(config)
-    clients = {"arranque": docker_client(environment), "devolucion": docker_client(STOP_ENVIRONMENT)}
+def check_available_motor(config, client, environment):
     qualification = config.get("qualification")
     if qualification:
         socket = Path(qualification["socket"].removeprefix("unix://"))
         if socket.exists() or socket.is_symlink():
-            docker_command(config, client=clients["arranque"], environment=environment)
+            docker_command(config, client=client, environment=environment)
+            return {"socket": qualification["socket"], "engine_id": qualification["engine_id"]}
+    return None
+
+
+def docker_preflight(config):
+    environment = service_environment(config)
+    clients = {"arranque": docker_client(environment), "devolucion": docker_client(STOP_ENVIRONMENT)}
+    check_available_motor(config, clients["arranque"], environment)
     return clients
 
 
