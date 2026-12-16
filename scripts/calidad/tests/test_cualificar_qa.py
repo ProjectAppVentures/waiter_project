@@ -40,10 +40,17 @@ def test_motor_explicito_rechaza_socket_ausente_o_ajeno(monkeypatch, tmp_path):
         seed.docker_command(cfg)
     with socket.socket(socket.AF_UNIX) as endpoint:
         endpoint.bind(str(path))
-        monkeypatch.setattr(seed, "capture", lambda argv: "motor-ajeno")
+        engine = "motor-ajeno"
+
+        def inspect_engine(argv, *, env):
+            assert argv == ["docker", "--host", origin, "info", "--format", "{{.ID}}"]
+            assert env is None
+            return engine
+
+        monkeypatch.setattr(seed, "capture", inspect_engine)
         with pytest.raises(seed.ProfileError, match="motor Docker ajeno"):
             seed.docker_command(cfg)
-        monkeypatch.setattr(seed, "capture", lambda argv: "motor-propio")
+        engine = "motor-propio"
         assert seed.docker_command(cfg) == ["docker", "--host", origin]
         monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/otro.sock")
         with pytest.raises(seed.ProfileError, match="socket ajeno"):
