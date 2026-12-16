@@ -61,14 +61,21 @@ def test_api_hereda_el_mismo_socket_que_usa_el_lanzador(monkeypatch, tmp_path):
     monkeypatch.setattr(mount, "save", lambda: None)
     monkeypatch.setattr(mount, "phase", lambda name: nullcontext())
     monkeypatch.setattr(mount, "check_proxy", lambda: None)
-    monkeypatch.setattr(launcher, "await_service", lambda service, origins: None)
+    received = []
+
+    def await_owned_service(service, origins, *, config):
+        received.append(config)
+
+    monkeypatch.setattr(launcher, "await_service", await_owned_service)
     monkeypatch.setattr(launcher, "launch", lambda cfg, name, port, cmd, cwd, log, env: {
         "socket": env.get("DOCKER_HOST")})
     origins = {"central": "http://qa-a.waiter.localhost:3011", "platform": "http://platform.qa-a.waiter.localhost:3011",
                "menu": "http://menu.qa-a.waiter.localhost:3011", "organizations": {},
                "api": "http://127.0.0.1:8011"}
-    mount.services({"origins": origins, "python": sys.executable,
-                    "db": {"name": "test", "host": "127.0.0.1", "port": 3306, "user": "fixture"}}, "ficticio")
+    config = {"origins": origins, "python": sys.executable,
+              "db": {"name": "test", "host": "127.0.0.1", "port": 3306, "user": "fixture"}}
+    mount.services(config, "ficticio")
+    assert received == [config, config]
     assert mount.receipt["services"] == {"api": {"socket": mount.docker[-1]}, "frontend": {"socket": None}}
 
 

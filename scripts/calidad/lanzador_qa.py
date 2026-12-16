@@ -385,8 +385,7 @@ class Mount:
                 self.receipt["services"][name] = service
                 self.save()
             if not config.get("admission"):
-                budget = {"config": config} if (config.get("runtime_qa") or {}).get("ordinary") else {}
-                self.wait_component(name, origins, **budget)
+                self.wait_component(name, origins, config=config)
         if config.get("admission"):
             for name, *_ in versions:
                 self.wait_component(name, origins, config=config)
