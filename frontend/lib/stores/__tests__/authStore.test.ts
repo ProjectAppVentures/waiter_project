@@ -84,6 +84,7 @@ it('WT-132 descarta la sede recordada ajena a las asignaciones actuales', async 
  localStorage.setItem('waiter.device-restaurant', JSON.stringify({ id: 3, name: 'Sede revocada' }))
  jest.mocked(core.me).mockResolvedValue(manager)
  await useAuthStore.getState().hydrate(true)
+ expect(useAuthStore.getState().restaurants?.map((r) => r.id)).toEqual([1, 2])
  expect(useAuthStore.getState().restaurant).toBeNull()
  expect(localStorage.getItem('waiter.device-restaurant')).toBeNull()
  expect(getOpenSession).not.toHaveBeenCalled()

@@ -8,7 +8,6 @@ from rest_framework.test import APIClient
 from accounts.models import Attendance, Session
 from accounts.services import access_window
 from notifications.models import Notification
-from sales.models import CashShift
 from tenancy.tests.helpers import PASSWORD, account, organization, pos_client, restaurant
 
 pytestmark = pytest.mark.django_db
@@ -123,23 +122,6 @@ def test_me_does_not_open_attendance_logout_closes_it():
     attendance.refresh_from_db()
     assert attendance.check_out and not Session.objects.exists()
     assert client.get(BASE+'/auth/me').status_code == 401
-
-
-def test_me_publica_una_sola_sede_si_la_otra_dejo_de_estar_asignada():
-    # Falla si la identidad reutiliza la selección anterior del dispositivo para devolver una sede revocada.
-    org = organization()
-    a1, a2 = restaurant(org, 'a1'), restaurant(org, 'a2')
-    person = account(org, 'admin', 'encargada', [a1, a2])
-    shift = CashShift.objects.create(restaurant=a2, opened_by=person)
-    client = pos_client(person)
-
-    person.restaurants.remove(a2)
-    response = client.get(BASE+'/auth/me')
-    assert response.status_code == 200
-    assert response.data['restaurants'] == [{'id': a1.pk, 'name': a1.name, 'cash_open': False}]
-    assert client.get(BASE+'/shifts/open', {'restaurant_id': a2.pk}).status_code == 404
-    shift.refresh_from_db()
-    assert shift.state == 'open'
 
 
 def test_session_is_bound_to_organization():

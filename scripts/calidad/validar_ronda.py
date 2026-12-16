@@ -13,8 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
     'qa/wt-qa-20261216-01a27f5a': [
-        'experience/accounts/tests/test_access.py',
-        'experience/accounts/tests/test_inicio_universal.py',
+        'experience/accounts/tests/views/test_wt132_selector_sedes.py',
         'frontend/app/(waiter)/login/__tests__/page.test.tsx',
         'frontend/lib/stores/__tests__/authStore.test.ts',
         'frontend/e2e/acceso/ronda.spec.ts',

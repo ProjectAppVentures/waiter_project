@@ -12,7 +12,6 @@ from rest_framework.test import APIClient
 from accounts.models import Attendance, LoginPass, Session
 from accounts.services import revoke
 from notifications.models import Notification
-from sales.models import CashShift
 from tenancy.models import Organization, PlatformSession
 from tenancy.tests.helpers import PASSWORD, account, organization, platform_user, restaurant
 from tenancy.tests.test_seguridad_y_soporte import activar
@@ -54,41 +53,6 @@ def test_el_inicio_comun_entrega_un_pase_y_el_subdominio_lo_cambia_por_la_sesion
     assert not LoginPass.objects.exists()
     _, otra_vez = canjear(org.slug, destino['pass'])
     assert otra_vez.status_code == 401 and otra_vez.data['error'] == 'invalid_pass'
-
-
-@pytest.mark.parametrize('via', ['login', 'pase'])
-def test_estado_caja_para_las_sedes_asignadas_de_la_encargada(via):
-    # Falla si el ingreso o la sesión confunden una caja cerrada con una abierta o exponen una sede ajena.
-    org = organization()
-    a1, a2 = restaurant(org, 'a1'), restaurant(org, 'a2')
-    otra = organization('otra')
-    b1 = restaurant(otra, 'b1')
-    person = account(org, 'admin', 'encargada', [a1, a2])
-    witness = account(otra, 'admin', 'encargada-b', [b1])
-    CashShift.objects.create(restaurant=a1, state='closed', opened_by=person, closed_by=person, closed_at=timezone.now())
-    a2_shift = CashShift.objects.create(restaurant=a2, opened_by=person)
-    CashShift.objects.create(restaurant=b1, opened_by=witness)
-    cash_before = list(CashShift.objects.values('id', 'restaurant_id', 'state', 'opening_cash').order_by('id'))
-
-    if via == 'pase':
-        [destination] = entrar(person.username).data['destinations']
-        client, entry = canjear(org.slug, destination['pass'])
-    else:
-        client = APIClient()
-        client.credentials(HTTP_X_WAITER_ORG=org.slug)
-        entry = client.post(S + 'auth/login', {'login': person.username, 'password': PASSWORD}, format='json')
-
-    expected = [{'id': a1.pk, 'name': a1.name, 'cash_open': False}, {'id': a2.pk, 'name': a2.name, 'cash_open': True}]
-    assert entry.status_code == 200 and entry.data['account']['id'] == person.id
-    assert entry.data['restaurants'] == expected
-    current = client.get(S + 'auth/me')
-    assert current.status_code == 200 and current.data['restaurants'] == expected
-    assert current.data['attendance_id'] == entry.data['attendance_id']
-    assert person.sessions.count() == 1 and person.attendances.count() == 1
-    assert client.get(S + 'shifts/open', {'restaurant_id': a1.pk}).data['shift'] is None
-    assert client.get(S + 'shifts/open', {'restaurant_id': a2.pk}).data['shift']['id'] == a2_shift.pk
-    assert client.get(S + 'shifts/open', {'restaurant_id': b1.pk}).status_code == 404
-    assert list(CashShift.objects.values('id', 'restaurant_id', 'state', 'opening_cash').order_by('id')) == cash_before
 
 
 def test_el_pase_no_sirve_en_otra_organizacion_ni_en_la_consola():
