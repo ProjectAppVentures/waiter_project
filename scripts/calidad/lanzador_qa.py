@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -16,7 +17,8 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 from perfil_caja_cerrada import validate_passwords
-from entorno_qa import check_service_runtime, service_environment
+from entorno_qa import STOP_ENVIRONMENT, check_service_runtime, service_environment
+from procesos_estabilidad_qa import GRANT_LIMIT, ProcessFailure, ordinary_data_budget, run_private
 from recursos_qa import (
     assert_identity,
     await_service,
@@ -41,6 +43,7 @@ from seed_perfil_qa import (
     ROOT,
     ProfileError,
     capture,
+    docker_client,
     docker_command,
     inspect_mysql,
     isolated_runtime_environment,
@@ -98,18 +101,26 @@ def private_storage(path):
 
 
 class Mount:
-    def __init__(self, config, directory_fd, source):
+    def __init__(self, config, directory_fd, source, *, stopping=False):
         self.config = config
         self.source = source
         self.directory = Path(config["state_dir"])
         self.directory_fd = directory_fd
-        self.docker = docker_command(config)
         self.qualification = config.get("qualification")
         self.admission = config.get("admission")
+        self.manifest = (self.admission or {}).get("manifest")
+        ordinary = (config.get("runtime_qa") or {}).get("ordinary")
+        product_windows = self.manifest and self.qualification and self.qualification["system"] == "wsl2"
+        self.docker_client = None
+        if ordinary or product_windows:
+            environment = STOP_ENVIRONMENT if stopping else service_environment(config)
+            self.docker_client = docker_client(environment)
+            self.docker = docker_command(config, client=self.docker_client, environment=environment)
+        else:
+            self.docker = docker_command(config)
         self.filesystems = {}
         self.front = ROOT / "frontend"
         self.api = ROOT / "experience"
-        self.manifest = (self.admission or {}).get("manifest")
         self.ports = self.manifest["puertos"] if self.manifest else {
             "frontend": urlsplit(config["origins"]["central"]).port,
             "api": urlsplit(config["origins"]["api"]).port, "mysql": config["db"]["port"],
@@ -140,11 +151,16 @@ class Mount:
     @contextmanager
     def phase(self, name):
         started_at, started = now(), time.monotonic()
+        failure = {}
         try:
             yield
+        except ProcessFailure as error:
+            if name != "total":
+                failure["fallo"] = error.diagnostic
+            raise
         finally:
             self.timings.append({"phase": name, "started_at": started_at, "finished_at": now(),
-                                 "seconds": round(time.monotonic() - started, 3)})
+                                 "seconds": round(time.monotonic() - started, 3), **failure})
 
     def new_receipt(self, *, template=False):
         self.receipt = {
@@ -213,7 +229,7 @@ class Mount:
         return {**self.config, "db": {**self.config["db"], "container_id": container_id}}
 
     def register_db(self, config):
-        container, volume = mysql_container(config)
+        container, volume = mysql_container(config, docker=self.docker)
         require(container["HostConfig"]["RestartPolicy"]["Name"] == "no",
                 "El MySQL de QA debe estar configurado sin reinicio automático.")
         self.receipt["database"] = {"container_id": container["Id"], "volume": volume["Name"],
@@ -224,7 +240,7 @@ class Mount:
         require(self.receipt.get("database"), "Falta el recibo de pertenencia de MySQL.")
         saved = self.receipt["database"]
         config = self.resolve_config(saved["container_id"])
-        container, volume = mysql_container(config)
+        container, volume = mysql_container(config, docker=self.docker)
         require(volume["CreatedAt"] == saved["volume_created_at"] and volume["Name"] == saved["volume"]
                 and container["HostConfig"]["RestartPolicy"]["Name"] == "no",
                 "El volumen o la política de reinicio difiere del montaje acreditado.")
@@ -319,26 +335,46 @@ class Mount:
         return path
 
     def profile(self, config, *, prepare=False, register=False, external=False, template=False):
-        path = self.source if external else self.data_config(config, register=register)
+        ordinary = (self.config.get("runtime_qa") or {}).get("ordinary")
         command = "template" if template else "prepare" if prepare else "verify"
         expected = {"template": "plantilla", "prepare": "creado", "verify": "verificado"}[command]
         limit = None if (prepare or template) and self.admission else 120
-        execution = subprocess.run(
-            [config["python"], str(ROOT / "scripts/calidad/seed_perfil_qa.py"), command, "--config", str(path)],
-            cwd=ROOT, capture_output=True, text=True, timeout=remaining(self.config, limit),
-            env={**service_environment(config), "DOCKER_HOST": self.docker[-1]},
-        )
+        budget = ordinary_data_budget(self.config) if ordinary and prepare else remaining(self.config, limit)
+        path = self.source if external else self.data_config(config, register=register)
+        arguments = [config["python"], str(ROOT / "scripts/calidad/seed_perfil_qa.py"), command, "--config", str(path)]
+        environment = {**service_environment(config), "DOCKER_HOST": self.docker[-1]}
+        started = now(), time.monotonic()
+
+        def failure(message, cause, observation=None):
+            return ProcessFailure(message, phase="perfil_datos", cause=cause, start=started, limit=budget,
+                                  observation=observation)
+
+        try:
+            if ordinary:
+                execution = run_private(arguments, cwd=ROOT, env=environment, timeout=budget)
+            else:
+                execution = subprocess.run(arguments, cwd=ROOT, env=environment, timeout=budget,
+                                           capture_output=True, text=True)
+        except subprocess.TimeoutExpired as error:
+            raise failure("Venció el plazo del proceso de datos.", "plazo_perfil", error) from None
+        except InterruptedError as error:
+            raise failure("La operación de datos fue interrumpida.", "perfil_interrumpido", error) from None
+        except OSError as error:
+            raise failure("No se pudo ejecutar el proceso de datos.", "perfil_inejecutable", error) from None
         if execution.returncode:
             diagnostic = next((line for line in execution.stderr.splitlines() if line.startswith("Perfil QA: ")), "")
-            raise ProfileError(diagnostic or "El perfil de datos devolvió un conflicto.")
+            raise failure(diagnostic or "El perfil de datos devolvió un conflicto.", "salida_hijo", execution)
+        if not execution.stdout.strip():
+            raise failure("El perfil de datos terminó sin recibo JSON.", "recibo_ausente", execution)
         try:
             data = json.loads(execution.stdout)
         except json.JSONDecodeError:
-            raise ProfileError("El perfil de datos no devolvió un recibo JSON válido. Revisa la traza privada.") from None
-        require(data["result"] == expected
-                and data["manifest"]["config"] == {key: value for key, value in config.items() if key != "python"},
-                "El manifiesto de datos no acredita el perfil esperado.")
-        return data["manifest"]
+            raise failure("El perfil de datos no devolvió un recibo JSON válido.", "recibo_invalido", execution) from None
+        manifest = data.get("manifest") if isinstance(data, dict) else None
+        if (not isinstance(manifest, dict) or data.get("result") != expected
+                or manifest.get("config") != {key: value for key, value in config.items() if key != "python"}):
+            raise failure("El manifiesto de datos no acredita el perfil esperado.", "recibo_invalido", execution)
+        return manifest
 
     def services(self, config, password):
         origins = config["origins"]
@@ -543,7 +579,10 @@ class Mount:
                 "Faltan las dependencias de Python o Next de la copia.")
         password = self.credentials()
         new_profile = not deferred and self.config["db"]["container_id"] is None
+        ordinary = (self.config.get("runtime_qa") or {}).get("ordinary")
         if new_profile:
+            if ordinary:
+                ordinary_data_budget(self.config, reserve=GRANT_LIMIT)
             if self.admission and self.admission["seed"]["mode"] == "reuso" and not self.admission.get("cold_fallback"):
                 from semilla_qa import read_seed
                 read_seed(self.config)
@@ -586,6 +625,8 @@ class Mount:
                 self.check_storage(config["db"]["container_id"])
                 if frontend is not None and frontend.done() and frontend.exception() is not None:
                     self.wait_frontend(frontend)
+                if new_profile and ordinary:
+                    ordinary_data_budget(self.config, reserve=GRANT_LIMIT)
                 with self.phase("preparacion_datos" if new_profile else "verificacion_datos"):
                     if new_profile:
                         if config["profile"] in ISOLATED_SCHEMA_PROFILES:
@@ -677,6 +718,11 @@ class Mount:
 
     def down(self):
         require(self.receipt is not None, "El montaje aún no tiene un recibo operativo.")
+        owned_database = None
+        if self.receipt.get("database"):
+            owned_database = self.database()
+        else:
+            self.check_new_database()
         self.receipt["state"] = "deteniendo"
         self.save()
         self.record_operation = True
@@ -693,14 +739,12 @@ class Mount:
                 errors.append(str(exc))
         try:
             with self.phase("parada_mysql"):
-                if self.receipt.get("database"):
-                    config, container = self.database()
+                if owned_database is not None:
+                    config, container = owned_database
                     if container["State"]["Running"]:
                         capture([*self.docker, "stop", "--time", "15", config["db"]["container_id"]], timeout=30)
                     _, stopped = self.database()
                     require(not stopped["State"]["Running"], "El MySQL propio sigue activo.")
-                else:
-                    self.check_new_database()
                 self.ensure_free(("mysql",))
         except ProfileError as exc:
             errors.append(str(exc))
@@ -735,12 +779,18 @@ def main():
         if args.action == "up":
             check_service_runtime(config)
         with locked(Path(config["state_dir"]), write=args.action in ("up", "down")) as fd:
-            mount = Mount(config, fd, args.config.absolute())
+            mount = Mount(config, fd, args.config.absolute(), stopping=args.action == 'down')
             result = mount.execute(args.action, args.prepare)
         receipt = mount.receipt
         if args.action in ("qualify", "precondition"):
             result, receipt = "entorno_verificado" if args.action == "qualify" else "precondicion_tecnica", result
-        print(json.dumps({"result": result, "receipt": receipt, "timings": mount.timings}, ensure_ascii=False))
+        output = {"result": result, "receipt": receipt, "timings": mount.timings}
+        if mount.docker_client is not None:
+            output["cliente_docker"] = {
+                **mount.docker_client, "socket": mount.qualification["socket"],
+                "engine_id": mount.qualification["engine_id"],
+            }
+        print(json.dumps(output, ensure_ascii=False))
         return 0
     except ProfileError as exc:
         print(f"Montaje QA: {exc}", file=sys.stderr)
@@ -751,5 +801,10 @@ def main():
         return 1
 
 
+def interrupt_mount(_signum, _frame):
+    raise InterruptedError("El proceso que coordina la copia agotó su plazo.")
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupt_mount)
     raise SystemExit(main())

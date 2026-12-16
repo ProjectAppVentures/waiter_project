@@ -8,23 +8,25 @@ import sys
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from time import monotonic_ns
+from time import monotonic, monotonic_ns
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 from admision_qa import instant
 from contrato_admision_qa import MYSQL_DIGEST, WINDOWS_QA_ROOT, check_owner
 from entorno_qa import (
-    SYSTEM_PATH, check_ordinary_network, file_sha, probe_node, probe_python, resolve_runtime, service_environment,
-    verify_plugin_source,
+    STOP_ENVIRONMENT, check_ordinary_network, docker_preflight, file_sha, probe_node, probe_python, resolve_runtime,
+    service_environment, verify_plugin_source,
 )
 from receta_admision_qa import (
     qualified_dependencies, qualified_interpreter, validate_npm_installation, verify_frontend_source,
 )
+from procesos_estabilidad_qa import MOUNT_DEADLINE_ENV, MOUNT_LIMIT, STOP_LIMIT, ProcessFailure, run_private
 from recursos_qa import native_storage, now
 from seed_perfil_qa import (
-    PROFILE, ROOT, ProfileError, capture, deadline_utc, lock_state, matches, private_json, private_path, publish,
-    remaining, require, validate_config, validate_origins,
+    PROFILE, ROOT, ProfileError, capture, deadline_utc, docker_command, lock_state, matches, private_json, private_path,
+    publish, remaining, require, validate_config, validate_origins,
 )
 
 
@@ -104,11 +106,12 @@ def preflight(release, resources, state, binding):
     copy_dependencies(state, resources["destino"])
     runtime = resolve_runtime(inputs, named_node=True)
     sources = {"runtime_qa": runtime, "state_dir": str(state), "python": inputs["python"]}
+    clients = docker_preflight(sources)
     qualified_interpreter(sources, inputs)
     node = probe_node(sources)
     verify_frontend_source(inputs, node)
     verify_plugin_source(inputs["mysql_plugin"])
-    return runtime
+    return runtime, clients
 
 
 def copy_dependencies(state, destination):
@@ -147,27 +150,79 @@ def materialized(release, resources, state, binding, runtime, path):
     return config
 
 
-class FailedStage(ProfileError):
-    def __init__(self, stage, status):
-        super().__init__(f"Falló {stage} (salida {status}). Revisa su diagnóstico en la copia.")
-        self.status = status if 0 < status <= 125 else 1
+class FailedStage(ProcessFailure):
+    def __init__(self, stage, status, *, cause, start, limit, observation=None):
+        super().__init__(f"Falló {stage} ({cause}, salida {status}). Revisa su diagnóstico en la copia.",
+                         phase=stage, cause=cause, start=start, limit=limit, observation=observation, status=status)
+
+    def archive(self, config):
+        state = private_path(config["state_dir"])
+        trace = state / f"diagnostico-entorno-{uuid4().hex}.json"
+        with lock_state(state, write=True) as fd:
+            mount = private_json(state / "montaje-qa.json", missing_ok=True, with_digest=True)
+            if mount is not None and mount[0].get("config") == config:
+                record, digest = mount
+                if self.diagnostic["causa"] == "plazo_lanzador" and record.get("state") == "preparando":
+                    self.diagnostic["montaje_anterior_sha256"] = digest
+                    record["state"] = "incompleto"
+                    publish(state / "montaje-qa.json", record, fd)
+                    digest = file_sha(state / "montaje-qa.json")
+                self.diagnostic["montaje_sha256"] = digest
+                child = next((phase["fallo"] for phase in reversed(record.get("last_operation", []))
+                              if phase.get("fallo", {}).get("inicio_utc", "") >= self.diagnostic["inicio_utc"]), None)
+                if child is not None:
+                    self.diagnostic["fallo_hijo"] = child
+            publish(trace, self.diagnostic, fd)
+            self.args = (f"{self} Recibo {trace.name} ({file_sha(trace)}).",)
 
 
 def stage_result(config, script, arguments, stage):
     stopping = arguments[0] == "down"
+    mounting = script == "lanzador_qa.py" and arguments[0] == "up"
     python = sys.executable if stopping else config["python"]
-    environment = {"PATH": SYSTEM_PATH} if stopping else service_environment(config)
-    result = subprocess.run([python, "-B", str(ROOT / "scripts/calidad" / script), *arguments],
-                            cwd=ROOT, env=environment, capture_output=True, text=True,
-                            timeout=120 if stopping else remaining(config, 300), check=False)
+    environment = STOP_ENVIRONMENT.copy() if stopping else service_environment(config)
+    limit = STOP_LIMIT if stopping else remaining(config, MOUNT_LIMIT if mounting else 300)
+    if mounting:
+        environment[MOUNT_DEADLINE_ENV] = str(monotonic_ns() + int(limit * 1_000_000_000))
+    command = [python, "-B", str(ROOT / "scripts/calidad" / script), *arguments]
+    started = now(), monotonic()
+
+    def failure(cause, observation=None, status=2):
+        error = FailedStage(stage, status, cause=cause, start=started, limit=limit, observation=observation)
+        try:
+            error.archive(config)
+        except (OSError, ProfileError):
+            error.args = (f"{error} No se pudo archivar el recibo del diagnóstico.",)
+        return error
+
+    try:
+        result = run_private(command, cwd=ROOT, env=environment, timeout=limit)
+    except subprocess.TimeoutExpired as error:
+        cause = "plazo_lanzador" if mounting else "plazo_devolucion" if stopping else "plazo_lector"
+        raise failure(cause, error) from None
+    except OSError as error:
+        raise failure("hijo_inejecutable", error) from None
     if result.returncode:
-        raise FailedStage(stage, result.returncode)
+        raise failure("salida_hijo", result, result.returncode)
+    if not result.stdout.strip():
+        raise failure("recibo_ausente", result)
     try:
         receipt = json.loads(result.stdout)
     except ValueError:
-        raise ProfileError(f"{stage} terminó sin un recibo JSON válido.") from None
-    require(isinstance(receipt, dict), f"{stage} no acreditó un recibo de la copia.")
+        raise failure("recibo_invalido", result) from None
+    if not isinstance(receipt, dict):
+        raise failure("recibo_invalido", result)
     return receipt
+
+
+def docker_receipt(config, result):
+    proof = result.get("cliente_docker")
+    qualification = config["qualification"]
+    require(isinstance(proof, dict) and isinstance(proof.get("ruta"), str) and Path(proof["ruta"]).is_absolute()
+            and matches(proof.get("version"), r"Docker version [^\r\n]+", 160)
+            and proof.get("socket") == qualification["socket"] and proof.get("engine_id") == qualification["engine_id"],
+            "El lanzador no acreditó el cliente y el motor Docker propios.")
+    return proof
 
 
 def start_and_verify(config, path):
@@ -178,6 +233,7 @@ def start_and_verify(config, path):
             and receipt.get("state") == "listo" and receipt.get("config") == config
             and isinstance(receipt.get("services"), dict) and set(receipt["services"]) == {"api", "frontend"},
             "El lanzador volvió sin la identidad de los servicios de la copia.")
+    client = docker_receipt(config, mount)
     identity = receipt.get("database")
     require(isinstance(identity, dict) and matches(identity.get("container_id"), r"[a-f0-9]{64}", 64)
             and identity.get("volume") == config["db"]["volume"], "El lanzador no acreditó el MySQL propio.")
@@ -204,7 +260,7 @@ def start_and_verify(config, path):
                 and check_ordinary_network(config) == network,
                 "Los procesos acreditados o el lector perdieron la red del motor nominado.")
     return {"estado": "perfil_verificado", "verificado_utc": now(), "reparto": config["runtime_qa"]["ordinary"],
-            "namespace_motor": network,
+            "namespace_motor": network, "cliente_docker": client,
             "servicios": {name: {**service["runtime"], "ejecucion": service["ejecucion"]}
                           for name, service in receipt["services"].items()},
             "mysql": {**identity, "server_uuid": manifest["database"]["server_uuid"]}, "tramos": mount["timings"]}
@@ -230,13 +286,20 @@ def apply_ordinary(args):
         saved = private_json(configuration)
         require(saved.get("runtime_qa", {}).get("ordinary") == binding,
                 "La devolución debe usar la configuración y el reparto originales.")
-        return stage_result(saved, "lanzador_qa.py", ["down", "--config", str(configuration)], "devolución")
+        stopped = stage_result(saved, "lanzador_qa.py", ["down", "--config", str(configuration)], "devolución")
+        receipt = stopped.get("receipt")
+        require(stopped.get("result") == "detenido" and isinstance(receipt, dict)
+                and receipt.get("state") == "detenido" and receipt.get("config") == saved,
+                "La parada no acreditó la devolución de la copia propia.")
+        docker_receipt(saved, stopped)
+        return stopped
 
     started = monotonic_ns()
-    runtime = preflight(release, resources, state, binding)
+    runtime, clients = preflight(release, resources, state, binding)
     validation = {"estado": "entorno_compatible", "reparto": binding, "raiz": str(state),
                   "puertos": release["reserva"]["puertos"], "socket": release["reserva"]["socket_previsto"],
-                  "node": runtime["node"], "version_node": runtime["version"], "resolucion_ns": monotonic_ns() - started}
+                  "node": runtime["node"], "version_node": runtime["version"], "cliente_docker": clients,
+                  "resolucion_ns": monotonic_ns() - started}
     if args.action == "validar":
         return validation
     require(args.config is not None, "Las operaciones del montaje requieren su configuración privada.")
@@ -254,6 +317,7 @@ def apply_ordinary(args):
             publish(npm_proof, validation, fd)
         return validation
     check_ordinary_network(config)
+    docker_command(config, client=clients["arranque"], environment=service_environment(config))
     proof = private_json(npm_proof)
     require(proof.get("estado") == "entorno_compatible" and proof.get("reparto") == binding,
             "Falta el recibo de dependencias del mismo reparto.")

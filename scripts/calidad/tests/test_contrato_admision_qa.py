@@ -68,6 +68,8 @@ def product_packet(path, case, *, sha=SHA, mode="frio", engine=None, port=14379,
 @pytest.fixture
 def state_root(tmp_path, monkeypatch):
     monkeypatch.setattr(contract, "WINDOWS_QA_ROOT", tmp_path)
+    # Los casos de contrato usan un motor ficticio. test_entorno_qa comprueba el ejecutable del entorno.
+    monkeypatch.setattr(recipe, "docker_preflight", lambda _config: {})
     return tmp_path
 
 

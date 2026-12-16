@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -307,16 +308,28 @@ def publish(path, data, directory_fd):
             temporary.unlink(missing_ok=True)
 
 
-def docker_command(config=None):
+def docker_client(environment):
+    path = shutil.which("docker", path=environment.get("PATH", os.defpath))
+    require(path and Path(path).is_absolute(), "Falta el cliente Docker ejecutable en el PATH efectivo.")
+    executable = Path(path).resolve(strict=True)
+    require(executable.is_file() and os.access(executable, os.X_OK),
+            "El cliente Docker del entorno efectivo no se puede ejecutar.")
+    version = capture([str(executable), "--version"], env=environment, timeout=10).strip()
+    require(matches(version, r"Docker version [^\r\n]+", 160),
+            "El cliente Docker no acreditó su versión en el entorno efectivo.")
+    return {"ruta": str(executable), "version": version}
+
+
+def docker_command(config=None, *, client=None, environment=None):
     qualification = (config or {}).get("qualification")
     inherited = os.getenv("DOCKER_HOST")
     socket = qualification["socket"] if qualification else inherited or "unix:///var/run/docker.sock"
     require(socket.startswith("unix:///"), "Se requiere un socket Docker local.")
-    command = ["docker", "--host", socket]
+    command = [client["ruta"] if client else "docker", "--host", socket]
     if qualification:
         require(not inherited or inherited == socket, "DOCKER_HOST apunta a un socket ajeno a la copia.")
         require(Path(socket.removeprefix("unix://")).is_socket(), "El socket Docker acreditado está ausente.")
-        engine = capture([*command, "info", "--format", "{{.ID}}"]).strip()
+        engine = capture([*command, "info", "--format", "{{.ID}}"], env=environment).strip()
         require(engine == qualification["engine_id"], "El socket responde con un motor Docker ajeno a la copia.")
     return command
 
@@ -335,9 +348,9 @@ def qualified_mysql_image(config, docker, *, actual=None):
     return image_id
 
 
-def mysql_container(config):
+def mysql_container(config, *, docker=None):
     db = config["db"]
-    docker = docker_command(config)
+    docker = docker if docker is not None else docker_command(config)
     container, = json.loads(capture([*docker, "inspect", "--type", "container", db["container_id"]]))
     volume, = json.loads(capture([*docker, "volume", "inspect", db["volume"]]))
     mount_id = config["mount_id"]

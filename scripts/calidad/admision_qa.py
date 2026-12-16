@@ -330,12 +330,15 @@ def main():
             from receta_admision_qa import preflight_config
 
             resources, resources_sha = load_resources(packet, args.recursos)
-            config = preflight_config(packet, resources, resources_sha)
+            docker_proof = {}
+            config = preflight_config(packet, resources, resources_sha, docker_proof=docker_proof)
             result = {"estado": "compatible", "admision": binding(packet), "perfil": config["profile"],
                       "reparto_sha256": digest(packet), "recursos_sha256": resources_sha,
                       "estado_copia": config["state_dir"], "titular": config["owner"],
                       "sistema": config["qualification"]["system"],
                       "origen_central": config["origins"]["central"], "windows": config["admission"].get("windows")}
+            if docker_proof:
+                result["cliente_docker"] = docker_proof
             if "manifest" in config["admission"]:
                 result["manifiesto"] = config["admission"]["manifest"]
         elif args.action in {"preparar-copia", "preparar-base"}:

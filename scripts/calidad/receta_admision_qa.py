@@ -13,7 +13,8 @@ from urllib.parse import quote, urlsplit
 
 from admision_qa import instant
 from entorno_qa import (
-    NODE_PROBE, probe_node, probe_python, qualified_npm, resolve_runtime, service_environment, verify_plugin_source,
+    NODE_PROBE, docker_preflight, probe_node, probe_python, qualified_npm, resolve_runtime, service_environment,
+    verify_plugin_source,
 )
 from lanzador_qa import (
     ADMISSION_SEAL, NODE_RECEIPT, PREPARATION_FAILURE, PREPARATION_RECEIPT, RECEIPT, Mount, load_mount_config, locked,
@@ -285,7 +286,7 @@ def mount_config(packet, resources, state, namespace, origins, ports, profile, a
     }
 
 
-def preflight_config(packet, resources, resource_sha):
+def preflight_config(packet, resources, resource_sha, *, docker_proof=None):
     from contrato_admision_qa import product_packet
     if product_packet(packet):
         config = generated_config(packet, resources, resource_sha)
@@ -306,6 +307,10 @@ def preflight_config(packet, resources, resource_sha):
             except (FileNotFoundError, ProfileError):
                 if not config["admission"].get("cold_fallback"):
                     raise
+        if config["qualification"]["system"] == "wsl2":
+            clients = docker_preflight(config)
+            if docker_proof is not None:
+                docker_proof.update(clients)
     else:
         config = generated_config(packet, resources)
         validate_config(config, unassigned_container=True)
@@ -323,7 +328,8 @@ def prepare_copy(packet, resources, resource_sha):
     before_release = max(0, min(completed, release) - beginning)
     since_release = completed - beginning - before_release
     from contrato_admision_qa import check_owner, product_packet, product_seal
-    config = preflight_config(packet, resources, resource_sha)
+    docker_proof = {}
+    config = preflight_config(packet, resources, resource_sha, docker_proof=docker_proof)
     manifest = config["admission"].get("manifest")
     state = Path(config["state_dir"])
     if manifest and not (state / RECEIPT).exists():
@@ -353,7 +359,8 @@ def prepare_copy(packet, resources, resource_sha):
             require(previous_proof == proof, "La preparación pertenece a otro intento o a otros recursos.")
 
         image = resources["imagen_mysql"]
-        docker = docker_command(config)
+        docker = (docker_command(config, client=docker_proof["arranque"], environment=service_environment(config))
+                  if docker_proof else docker_command(config))
         manifest = config["admission"].get("manifest")
         if manifest:
             from seed_perfil_qa import qualified_mysql_image

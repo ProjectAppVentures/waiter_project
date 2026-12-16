@@ -7,13 +7,17 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from seed_perfil_qa import ProfileError, capture, matches, mysql_client_environment, private_path, remaining, require
+from seed_perfil_qa import (
+    ProfileError, capture, docker_client, docker_command, matches, mysql_client_environment, private_path, remaining,
+    require,
+)
 
 NODE_PROBE = (
     "JSON.stringify({version:process.version,os:process.platform,cpu:process.arch,"
     "libc:process.report.getReport().header.glibcVersionRuntime?'glibc':'musl'})"
 )
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
+STOP_ENVIRONMENT = {"PATH": SYSTEM_PATH}
 
 
 def file_sha(path):
@@ -71,6 +75,17 @@ def service_environment(config):
     environment = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TZ") if key in os.environ}
     environment.update(runtime_environment(config))
     return environment
+
+
+def docker_preflight(config):
+    environment = service_environment(config)
+    clients = {"arranque": docker_client(environment), "devolucion": docker_client(STOP_ENVIRONMENT)}
+    qualification = config.get("qualification")
+    if qualification:
+        socket = Path(qualification["socket"].removeprefix("unix://"))
+        if socket.exists() or socket.is_symlink():
+            docker_command(config, client=clients["arranque"], environment=environment)
+    return clients
 
 
 def validate_runtime(config):

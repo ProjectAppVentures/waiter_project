@@ -2,18 +2,23 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arranque_estabilidad_qa as ordinary
 import contrato_admision_qa as contract
+import entorno_qa as runtime_environment
+import lanzador_qa as launcher
+import procesos_estabilidad_qa as processes
 import receta_admision_qa as recipe
 import red_estabilidad_qa as motor_network
 import seed_perfil_qa as seed
@@ -52,6 +57,11 @@ def ordinary_inputs(tmp_path, monkeypatch):
         "version": "v24.20.0", "os": "linux", "cpu": "x64", "libc": "glibc",
     })))
     fake_python = executable(tmp_path / "python", 'test "$MARIADB_PLUGIN_DIR" = "$LD_LIBRARY_PATH" || exit 8\nprintf qa-abi')
+    engine_client = executable(tmp_path / "docker", 'test "$1" = --version && printf "Docker version 29.0.0, build fixture"')
+    stop_bin = tmp_path / "parada"
+    stop_bin.mkdir()
+    stop_client = executable(stop_bin / "docker", 'test "$1" = --version && printf "Docker version 29.0.0, build parada"')
+    monkeypatch.setitem(runtime_environment.STOP_ENVIRONMENT, "PATH", str(stop_bin))
     plugin = tmp_path / "caching_sha2_password.so"
     plugin.write_bytes(b"complemento-sintetico")
     npm = tmp_path / "npm-cli.js"
@@ -105,7 +115,8 @@ def ordinary_inputs(tmp_path, monkeypatch):
                                reparto_sha256=file_sha(dispatch), recursos_sha256=file_sha(resource))
         return args, state, release
 
-    return nominate, {"node": fake_node, "python": fake_python, "plugin": plugin, "npm": npm}
+    return nominate, {"node": fake_node, "python": fake_python, "plugin": plugin, "npm": npm,
+                      "docker": engine_client, "docker_stop": stop_client}
 
 
 def test_entrada_ordinaria_resuelve_dos_raices_y_el_entorno_reducido(ordinary_inputs):
@@ -116,9 +127,16 @@ def test_entrada_ordinaria_resuelve_dos_raices_y_el_entorno_reducido(ordinary_in
         receipt = ordinary.apply_ordinary(args)
         assert receipt["estado"] == "entorno_compatible"
         assert receipt["node"] == str(files["node"])
+        assert receipt["cliente_docker"]["arranque"]["ruta"] == str(files["docker"])
+        assert receipt["cliente_docker"]["devolucion"]["ruta"] == str(files["docker_stop"])
         assert receipt["raiz"] == str(state)
         assert receipt["reparto"]["R"] == release["R"]
         assert not state.exists()
+        if directory := os.getenv("WAITER_QA_PROOF_DIR"):
+            target = Path(directory)
+            target.mkdir(parents=True, exist_ok=True)
+            write_json(target / f"wt-127-motor-cliente-{case}.json",
+                       {"sha": os.getenv("WAITER_QA_PROOF_SHA"), "validacion": receipt})
 
 
 @pytest.fixture
@@ -285,6 +303,86 @@ def test_cache_incompleta_falla_en_ambas_entradas_antes_de_efectos(
     assert not state.exists()
 
 
+@pytest.mark.parametrize("target", ("docker", "docker_stop"))
+@pytest.mark.parametrize("fault", ("ausente", "inejecutable"))
+@pytest.mark.parametrize("action", ("validar", "arrancar"))
+def test_cliente_docker_ausente_o_inejecutable_se_rechaza_en_la_entrada(
+    ordinary_inputs, monkeypatch, capsys, target, fault, action,
+):
+    # Falla si validar o arrancar aceptan el PATH del operador sin un cliente para los dos entornos.
+    nominate, files = ordinary_inputs
+    args, state, _ = nominate(48)
+    broken = files[target]
+    if fault == "ausente":
+        broken.unlink()
+    else:
+        broken.chmod(0o600)
+    # Un fallo del cliente de arranque no debe usar un docker del host como testigo.
+    monkeypatch.setattr(ordinary, "service_environment", lambda config: {"PATH": str(files["node"].parent)})
+    monkeypatch.setattr(runtime_environment, "service_environment",
+                        lambda config: {"PATH": str(files["node"].parent)})
+    monkeypatch.setattr(ordinary, "stage_result", lambda *args: pytest.fail("Se ejecutó un lanzador."))
+    monkeypatch.setattr(sys, "argv", ["arranque_estabilidad_qa.py", action, "--reparto", str(args.reparto),
+                                      "--reparto-sha256", args.reparto_sha256, "--recursos", str(args.recursos),
+                                      "--recursos-sha256", args.recursos_sha256])
+    assert ordinary.main() == 2
+    output = capsys.readouterr()
+    assert "cliente Docker ejecutable en el PATH efectivo" in output.err
+    assert output.out == ""
+    assert not state.exists()
+
+
+def test_admision_windows_acredita_cliente_antes_del_motor(tmp_path, monkeypatch):
+    # Falla si la preparación v2 espera al montaje para comprobar el ejecutable.
+    case = "WT-022-C01"
+    monkeypatch.setattr(contract, "WINDOWS_QA_ROOT", tmp_path)
+    state = tmp_path / f".qa-{contract.copy_prefix(case)}-a01"
+    config_socket = state / "engine/docker.sock"
+    engine = {"system": "wsl2", "socket": f"unix://{config_socket}", "engine_id": "motor-nominado"}
+    packet, resources = product_packet(state, case, engine=engine)
+    env = {"PATH": str(tmp_path)}
+    monkeypatch.setitem(runtime_environment.STOP_ENVIRONMENT, "PATH", str(tmp_path))
+    monkeypatch.setattr(runtime_environment, "service_environment", lambda config: env)
+    monkeypatch.setattr(recipe, "native_storage", lambda *_: None)
+    monkeypatch.setattr(recipe, "validate_config", lambda config, **kwargs: config)
+    with pytest.raises(ProfileError, match="cliente Docker"):
+        recipe.preflight_config(packet, resources, RESOURCES_SHA)
+    proof = {}
+    binary = executable(tmp_path / "docker", 'test "$1" = --version && printf "Docker version 29.0.0, build prueba"')
+    config = recipe.preflight_config(packet, resources, RESOURCES_SHA, docker_proof=proof)
+    assert config["qualification"] == engine
+    assert proof["arranque"]["ruta"] == proof["devolucion"]["ruta"] == str(binary)
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("fault", ("socket-ajeno", "identidad-ajena", "propio"))
+def test_motor_nominal_se_verifica_antes_de_la_parada(tmp_path, monkeypatch, fault):
+    # Falla si el lanzador puede adoptar un motor diferente antes de leer el recibo de la copia.
+    path = tmp_path / "docker.sock"
+    monkeypatch.setitem(runtime_environment.STOP_ENVIRONMENT, "PATH", str(tmp_path))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    engine = "otro" if fault == "identidad-ajena" else "propio"
+    script = ('case "$1" in\n--version) printf "Docker version 29.0.0, build parada";;\n'
+              f'--host) test "$3" = info && printf "{engine}";;\n*) exit 9;;\nesac')
+    binary = executable(tmp_path / "docker", script)
+    config = {"state_dir": str(tmp_path), "mount_id": "copia-prueba", "qualification": {
+        "system": "wsl2", "socket": f"unix://{path}", "engine_id": "propio",
+    }, "runtime_qa": {"ordinary": {"copy": "copia-prueba"}},
+        "origins": {"central": "http://127.0.0.1:14440", "api": "http://127.0.0.1:18440"}, "db": {"port": 13440}}
+    with socket.socket(socket.AF_UNIX) as motor:
+        motor.bind(str(path))
+        if fault == "socket-ajeno":
+            monkeypatch.setenv("DOCKER_HOST", "unix:///motor_ajeno/docker.sock")
+        if fault != "propio":
+            with pytest.raises(ProfileError, match="ajeno"):
+                launcher.Mount(config, -1, tmp_path / "montaje.json", stopping=True)
+        else:
+            mount = launcher.Mount(config, -1, tmp_path / "montaje.json", stopping=True)
+            assert mount.docker == [str(binary), "--host", f"unix://{path}"]
+            assert mount.docker_client["version"] == "Docker version 29.0.0, build parada"
+    assert not (tmp_path / launcher.RECEIPT).exists()
+
+
 def test_raiz_de_otro_reparto_se_rechaza_aun_con_sello_recalculado(ordinary_inputs):
     # Falla si copiar la raíz de Caja basta para preparar el reparto de Horarios.
     nominate, _ = ordinary_inputs
@@ -311,7 +409,8 @@ def test_la_entrada_exige_recibos_antes_de_acreditar_perfil(tmp_path, monkeypatc
     scripts.mkdir(parents=True)
     node = str(Path(sys.executable).resolve())
     config = {"python": sys.executable, "state_dir": str(tmp_path), "mount_id": "wt048-c01-fixture",
-              "sha": "a" * 40, "db": {"volume": "volumen-propio"}, "qualification": {"system": "linux-ci"},
+              "sha": "a" * 40, "db": {"volume": "volumen-propio"},
+              "qualification": {"system": "linux-ci", "socket": "unix:///propio.sock", "engine_id": "propio"},
               "runtime_qa": {"node": node, "libraries": [],
                              "ordinary": {"R": "2026-01-01T12:00:00Z", "deadline": "2099-01-01T00:00:00Z"}}}
     engine = {"container_id": "c" * 64, "volume": config["db"]["volume"]}
@@ -320,7 +419,8 @@ def test_la_entrada_exige_recibos_antes_de_acreditar_perfil(tmp_path, monkeypatc
                        "ejecucion": {"ejecutable": node}} for part in ("frontend", "api")}
     mount = {"result": "creado", "receipt": {"state": "listo", "config": config, "services": services,
                                             "database": engine, "profile_config": str(tmp_path / "perfil-config.json")},
-             "timings": []}
+             "timings": [], "cliente_docker": {"ruta": "/usr/bin/docker", "version": "Docker version 29.0.0",
+                                             "socket": "unix:///propio.sock", "engine_id": "propio"}}
     profile = {"result": "verificado", "manifest": {"state": "listo", "config": config,
                                                   "database": {**engine, "server_uuid": "mysql-fixture"}}}
     if broken == "lector-ajeno":
@@ -374,6 +474,184 @@ def test_vinculo_obligatorio_con_la_red_del_motor_antes_de_lanzar(tmp_path, monk
         with pytest.raises(ProfileError):
             ordinary.start_and_verify(config, tmp_path / "montaje.json")
     assert not (tmp_path / "montaje.json").exists()
+
+
+@pytest.mark.parametrize(("left", "outer", "budget"), (
+    (600, 600, 300), (220, 600, 210), (600, 195, 185),
+))
+def test_presupuesto_del_perfil_frio_respeta_el_reparto_y_su_lanzador(monkeypatch, left, outer, budget):
+    # Falla si el perfil vuelve a cortarse a 120 s o si se queda con el margen del lanzador.
+    monkeypatch.setattr(processes, "remaining", lambda config, cap: left)
+    monkeypatch.setattr(processes, "monotonic_ns", lambda: 1_000_000_000)
+    monkeypatch.setenv(processes.MOUNT_DEADLINE_ENV, str((1 + outer) * 1_000_000_000))
+    assert processes.ordinary_data_budget({}) == budget
+
+
+def test_preparacion_ordinaria_supera_120_s_y_acredita_el_perfil(tmp_path, monkeypatch):
+    # Falla si el frío termina cerca de 200 s pero queda cortado por el tope anterior.
+    config = {"python": sys.executable,
+              "runtime_qa": {"ordinary": {"copy": "prueba"}, "node": sys.executable, "libraries": []}}
+    mount = SimpleNamespace(config=config, admission=None, source=tmp_path / "config.json",
+                            docker=["docker", "unix:///prueba.sock"], timings=[])
+    clock = [100.0]
+    monkeypatch.setattr(processes, "remaining", lambda config, cap: 230)
+    monkeypatch.setattr(launcher.time, "monotonic", lambda: clock[0])
+    monkeypatch.delenv(processes.MOUNT_DEADLINE_ENV, raising=False)
+    manifest = {"config": {"runtime_qa": config["runtime_qa"]}}
+
+    def finish(command, *, timeout, **kwargs):
+        assert timeout == 220
+        clock[0] += 200
+        return subprocess.CompletedProcess(command, 0, json.dumps({"result": "creado", "manifest": manifest}), "")
+
+    monkeypatch.setattr(launcher, "run_private", finish)
+    with launcher.Mount.phase(mount, "preparacion_datos"):
+        assert launcher.Mount.profile(mount, config, prepare=True, external=True) == manifest
+    assert mount.timings[-1]["seconds"] == 200
+
+
+def test_perfil_ordinario_sin_margen_no_abre_el_perfil(tmp_path, monkeypatch):
+    # Falla si una copia sin plazo prepara archivos o lanza datos.
+    monkeypatch.setattr(processes, "remaining", lambda config, cap: 7)
+    monkeypatch.delenv(processes.MOUNT_DEADLINE_ENV, raising=False)
+    monkeypatch.setattr(launcher, "run_private", Mock(side_effect=AssertionError("Se abrió el perfil.")))
+    mount = SimpleNamespace(config={"runtime_qa": {"ordinary": {"copy": "prueba"}}}, admission=None,
+                            data_config=Mock(side_effect=AssertionError("Se publicó el perfil.")))
+    with pytest.raises(ProfileError, match="No queda margen"):
+        launcher.Mount.profile(mount, {}, prepare=True, register=True)
+    assert not tuple(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(("mode", "cause"), (
+    ("timeout", "plazo_perfil"), ("fallo", "salida_hijo"), ("vacio", "recibo_ausente"),
+    ("invalido", "recibo_invalido"),
+))
+def test_perfil_ordinario_conserva_evidencia_especifica_de_fallo(tmp_path, monkeypatch, mode, cause):
+    # Falla si una excepción de datos se vuelve genérica o el recibo parcial pierde fase, límite o causa.
+    config = {"python": sys.executable,
+              "runtime_qa": {"ordinary": {"copy": "prueba"}, "node": sys.executable, "libraries": []}}
+    mount = SimpleNamespace(config=config, admission=None, source=tmp_path / "config.json",
+                            docker=["docker", "unix:///prueba.sock"], timings=[])
+    monkeypatch.setattr(launcher, "ordinary_data_budget", lambda config: 205)
+
+    def run(command, *, env, timeout, **kwargs):
+        assert timeout == 205 and env["DOCKER_HOST"] == "unix:///prueba.sock"
+        if mode == "timeout":
+            raise subprocess.TimeoutExpired(command, timeout, output=b"datos parciales")
+        return subprocess.CompletedProcess(command, 7 if mode == "fallo" else 0,
+                                           "inválido" if mode == "invalido" else "", "")
+
+    monkeypatch.setattr(launcher, "run_private", run)
+    with pytest.raises(processes.ProcessFailure) as error, launcher.Mount.phase(mount, "preparacion_datos"):
+        launcher.Mount.profile(mount, config, prepare=True, external=True)
+    recorded = mount.timings[-1]["fallo"]
+    assert recorded == error.value.diagnostic
+    assert recorded["causa"] == cause
+    assert recorded["limite_s"] == 205
+    assert recorded["inicio_utc"] <= recorded["fin_utc"]
+    assert len(recorded["stdout_sha256"]) == 64
+
+
+def test_plazo_exterior_deja_recibo_distinto_del_fallo_de_perfil(tmp_path, monkeypatch):
+    # Falla si el límite del lanzador se pierde o su vencimiento devuelve un recibo de éxito.
+    config = {"python": sys.executable, "state_dir": str(tmp_path)}
+    mount = write_json(tmp_path / launcher.RECEIPT, {"state": "preparando", "config": config,
+                                                   "services": {}, "database": {"volume": "parcial"}})
+    initial_sha = file_sha(mount)
+    monkeypatch.setattr(ordinary, "remaining", lambda _config, maximum: min(370, maximum))
+
+    def expire(command, *, timeout, env, **kwargs):
+        assert timeout == 370
+        assert int(env[processes.MOUNT_DEADLINE_ENV]) > ordinary.monotonic_ns()
+        raise subprocess.TimeoutExpired(command, timeout, stderr=b"diagnostico privado")
+
+    monkeypatch.setattr(ordinary, "run_private", expire)
+    with pytest.raises(ordinary.FailedStage, match="plazo_lanzador") as error:
+        ordinary.stage_result(config, "lanzador_qa.py", ["up", "--prepare"], "lanzador")
+    [trace] = tmp_path.glob("diagnostico-entorno-*.json")
+    saved = json.loads(trace.read_text(encoding="utf-8"))
+    assert saved == error.value.diagnostic
+    assert saved["limite_s"] == 370
+    assert saved["causa"] == "plazo_lanzador"
+    assert saved["tipo_nativo"] == "TimeoutExpired"
+    assert saved["stderr_sha256"] == processes.output_sha(b"diagnostico privado")
+    assert saved["montaje_anterior_sha256"] == initial_sha
+    assert saved["montaje_sha256"] == file_sha(mount)
+    partial = json.loads(mount.read_text(encoding="utf-8"))
+    assert partial["state"] == "incompleto"
+    assert partial["database"] == {"volume": "parcial"}
+    if directory := os.getenv("WAITER_QA_PROOF_DIR"):
+        target = Path(directory)
+        target.mkdir(parents=True, exist_ok=True)
+        write_json(target / "wt-127-motor-plazo-lanzador.json",
+                   {"sha": os.getenv("WAITER_QA_PROOF_SHA"), "recibo_sha256": file_sha(trace),
+                    "diagnostico": saved, "saldo": partial})
+
+
+def test_devolucion_versionada_usa_el_plazo_y_entorno_de_parada(tmp_path, monkeypatch):
+    # Falla si el corte original o el runtime vencido impiden detener el montaje propio.
+    config = {"state_dir": str(tmp_path), "python": "/ausente/python",
+              "runtime_qa": {"ordinary": {"deadline": "2000-01-01T00:00:00Z"},
+                             "node": "/ausente/node", "libraries": ["/ausentes"]}}
+    monkeypatch.setattr(ordinary, "service_environment", Mock(side_effect=AssertionError("Busca el runtime.")))
+
+    def stop(command, *, cwd, timeout, env):
+        assert timeout == 120
+        assert env == ordinary.STOP_ENVIRONMENT and command[0] == sys.executable
+        return subprocess.CompletedProcess(command, 0, '{"result":"detenido"}', "")
+
+    monkeypatch.setattr(ordinary, "run_private", stop)
+    assert ordinary.stage_result(config, "lanzador_qa.py", ["down", "--config", str(tmp_path / "montaje.json")],
+                                 "devolución") == {"result": "detenido"}
+
+
+def test_vencimiento_termina_los_hijos_del_proceso_de_datos(tmp_path):
+    # Falla si la fase vencida deja un subproceso propio capaz de seguir escribiendo.
+    marker = tmp_path / "pid-hijo"
+    child = "import time; time.sleep(120)"
+    script = ("import pathlib, subprocess, sys, time; "
+              f"p=subprocess.Popen([sys.executable, '-c', {child!r}]); "
+              "pathlib.Path(sys.argv[1]).write_text(str(p.pid)); time.sleep(120)")
+    with pytest.raises(subprocess.TimeoutExpired):
+        processes.run_private([sys.executable, "-c", script, str(marker)], cwd=tmp_path, env=os.environ.copy(), timeout=2)
+    status = Path("/proc") / marker.read_text() / "stat"
+    try:
+        process_state = status.read_text().rsplit(") ", 1)[1].split()[0]
+    except FileNotFoundError:
+        process_state = None
+    assert process_state in (None, "Z", "X")
+
+
+@pytest.mark.parametrize("foreign", (False, True))
+def test_devolver_identifica_el_volumen_antes_de_cambiar_el_recibo(monkeypatch, foreign):
+    # Falla si la parada de un perfil parcial altera el estado antes de conciliar la identidad.
+    mount = launcher.Mount.__new__(launcher.Mount)
+    mount.receipt = {"state": "incompleto", "services": {}, "database": {"volume": "parcial-propio"}}
+    mount.timings = []
+    mount.docker = ["/cliente/docker", "--host", "unix:///propio.sock"]
+    writes = []
+    mount.save = lambda: writes.append(mount.receipt["state"])
+    config = {"db": {"container_id": "c" * 64, "volume": "parcial-propio"}}
+    if foreign:
+        mount.database = Mock(side_effect=ProfileError("Otro volumen."))
+    else:
+        mount.database = Mock(side_effect=[(config, {"State": {"Running": True}}),
+                                           (config, {"State": {"Running": False}})])
+    mount.ensure_free = Mock()
+    stop = Mock()
+    monkeypatch.setattr(launcher, "capture", stop)
+    if foreign:
+        with pytest.raises(ProfileError, match="Otro volumen"):
+            mount.down()
+        assert writes == []
+        stop.assert_not_called()
+        assert mount.receipt["state"] == "incompleto"
+    else:
+        assert mount.down() == "detenido"
+        stop.assert_called_once_with([*mount.docker, "stop", "--time", "15", config["db"]["container_id"]], timeout=30)
+        assert mount.receipt["state"] == "detenido"
+        assert mount.receipt["database"]["volume"] == "parcial-propio"
+        assert {call.args[0] for call in mount.ensure_free.call_args_list} == {("frontend",), ("api",), ("mysql",)}
 
 
 def test_el_lector_ordinario_recompone_el_complemento_con_su_entorno(tmp_path, monkeypatch):
