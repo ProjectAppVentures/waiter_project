@@ -162,6 +162,13 @@ def test_mysql_ci_usa_la_imagen_oficial_con_el_digest_nominado(monkeypatch, syst
     inspect.assert_called_once_with([*docker, "image", "inspect", prefix + image], env=None, timeout=15)
 
 
+def bind_nominal_socket(endpoint, listener, monkeypatch):
+    # La ruta absoluta del socket puede superar el límite de sockaddr_un en pytest.
+    with monkeypatch.context() as local:
+        local.chdir(endpoint.parent)
+        listener.bind(endpoint.name)
+
+
 def ordinary_argv(args, action):
     return ["arranque_estabilidad_qa.py", action, "--reparto", str(args.reparto),
             "--reparto-sha256", args.reparto_sha256, "--recursos", str(args.recursos),
@@ -193,7 +200,6 @@ def nominated_ordinary(ordinary_inputs, monkeypatch):
     reservation = release["reserva"]
     endpoint = Path(reservation["socket_previsto"])
     endpoint.parent.mkdir()
-    monkeypatch.chdir(endpoint.parent)
     engine = "motor-nominado"
     identity = state / "identidad-motor"
     identity.write_text(engine, encoding="utf-8")
@@ -252,7 +258,7 @@ def test_dependencias_coteja_motor(nominated_ordinary, monkeypatch, capsys, engi
     mount_proof = state / "dependencias-entorno.json"
     with socket.socket(socket.AF_UNIX) as socket_fixture:
         if engine_mode != "ausente":
-            socket_fixture.bind(endpoint.name)
+            bind_nominal_socket(endpoint, socket_fixture, monkeypatch)
         status = ordinary.main()
     output = capsys.readouterr()
     if engine_mode == "ajeno":
@@ -307,7 +313,7 @@ def test_cli_ordinaria_conserva_saldo_sin_abrir_datos(nominated_ordinary, monkey
     args.recursos_sha256 = file_sha(write_json(args.recursos, resources))
 
     with socket.socket(socket.AF_UNIX) as socket_fixture:
-        socket_fixture.bind(endpoint.name)
+        bind_nominal_socket(endpoint, socket_fixture, monkeypatch)
         monkeypatch.setattr(sys, "argv", ordinary_argv(args, "dependencias"))
         assert ordinary.main() == 0
         capsys.readouterr()
