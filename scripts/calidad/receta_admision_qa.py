@@ -97,21 +97,26 @@ def qualified_interpreter(config, inputs):
     return probe_python(config, inputs, timeout=remaining(config, 15), source_client=True)
 
 
-def verify_frontend_source(config, inputs):
+def verify_frontend_source(inputs, platform):
+    frontend = ROOT / "frontend"
+    installed = frontend / "node_modules"
+    source = installed if installed.exists() or installed.is_symlink() else None
     cache = inputs.get("node_modules")
-    if cache:
+    if source is None and cache:
         source = private_path(cache)
-        lock = source / ".package-lock.json"
-        require(source.is_dir() and lock.is_file() and not lock.is_symlink()
-                and sha_file(lock) == inputs.get("lock_instalado"),
-                "Falta la caché de módulos nominada o cambió su lock.")
-    elif not (ROOT / "frontend/node_modules").is_dir():
+    if source is None:
         qualified_npm(inputs)
         if inputs.get("npm_cache"):
             require((private_path(inputs["npm_cache"]) / "_cacache").is_dir(),
                     "Faltan los paquetes offline nominados para npm ci.")
-    else:
-        require(config.get("runtime_qa"), "Falta el entorno efectivo de la instalación npm.")
+        return
+    lock = source / ".package-lock.json"
+    require(lock.is_file() and not lock.is_symlink(), "Falta el lock del inventario npm nominado.")
+    lock_sha = inputs.get("lock_instalado")
+    if not lock_sha and source == installed:
+        lock_sha = sha_file(lock)
+    expected = json.loads((frontend / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    validate_npm_installation(source, expected, lock_sha, platform)
 
 
 def qualified_dependencies(config, inputs):
@@ -288,8 +293,8 @@ def preflight_config(packet, resources, resource_sha):
         if config.get("runtime_qa"):
             inputs = resources["dependencias"]
             qualified_interpreter(config, inputs)
-            probe_node(config, timeout=remaining(config, 10))
-            verify_frontend_source(config, inputs)
+            node = probe_node(config, timeout=remaining(config, 10))
+            verify_frontend_source(inputs, node)
         seed = config["admission"]["seed"]
         if seed["mode"] == "reuso":
             from restaurar_qa import verified_dump

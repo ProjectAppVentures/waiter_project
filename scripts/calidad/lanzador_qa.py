@@ -385,7 +385,8 @@ class Mount:
                 self.receipt["services"][name] = service
                 self.save()
             if not config.get("admission"):
-                self.wait_component(name, origins, config=config)
+                budget = {"config": config} if (config.get("runtime_qa") or {}).get("ordinary") else {}
+                self.wait_component(name, origins, **budget)
         if config.get("admission"):
             for name, *_ in versions:
                 self.wait_component(name, origins, config=config)
@@ -396,8 +397,9 @@ class Mount:
         with self.phase(f"espera_{name}"):
             service = self.receipt["services"][name]
             await_service(service, origins, **budget)
-            if self.config.get("runtime_qa"):
-                service["ejecucion"] = service_execution(service, self.config)
+            config = budget.get("config")
+            if config and config.get("runtime_qa"):
+                service["ejecucion"] = service_execution(service, config)
             self.save()
 
     def check_proxy(self):

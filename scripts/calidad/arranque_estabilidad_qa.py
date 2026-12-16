@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True
 from contrato_admision_qa import MYSQL_DIGEST, WINDOWS_QA_ROOT, check_owner
 from entorno_qa import (
-    SYSTEM_PATH, file_sha, probe_node, probe_python, resolve_runtime, service_environment, verify_plugin_source,
+    SYSTEM_PATH, check_ordinary_network, file_sha, probe_node, probe_python, resolve_runtime, service_environment,
+    verify_plugin_source,
 )
 from receta_admision_qa import (
     qualified_dependencies, qualified_interpreter, validate_npm_installation, verify_frontend_source,
@@ -100,8 +101,8 @@ def preflight(release, resources, state, binding):
     runtime = resolve_runtime(inputs, named_node=True)
     sources = {"runtime_qa": runtime, "state_dir": str(state), "python": inputs["python"]}
     qualified_interpreter(sources, inputs)
-    probe_node(sources)
-    verify_frontend_source(sources, inputs)
+    node = probe_node(sources)
+    verify_frontend_source(inputs, node)
     verify_plugin_source(inputs["mysql_plugin"])
     return runtime
 
@@ -166,6 +167,7 @@ def stage_result(config, script, arguments, stage):
 
 
 def start_and_verify(config, path):
+    network = check_ordinary_network(config)
     mount = stage_result(config, "lanzador_qa.py", ["up", "--prepare", "--config", str(path)], "lanzador")
     receipt = mount.get("receipt")
     require(mount.get("result") in ("creado", "reutilizado") and isinstance(receipt, dict)
@@ -193,7 +195,12 @@ def start_and_verify(config, path):
             and manifest["database"].get("container_id") == identity["container_id"]
             and manifest["database"].get("volume") == identity["volume"]
             and manifest["database"].get("server_uuid"), "El lector no acreditó el perfil y MySQL de la copia.")
+    if network:
+        require(all(service["ejecucion"].get("namespace_red") == network for service in receipt["services"].values())
+                and check_ordinary_network(config) == network,
+                "Los procesos acreditados o el lector perdieron la red del motor nominado.")
     return {"estado": "perfil_verificado", "verificado_utc": now(), "reparto": config["runtime_qa"]["ordinary"],
+            "namespace_motor": network,
             "servicios": {name: {**service["runtime"], "ejecucion": service["ejecucion"]}
                           for name, service in receipt["services"].items()},
             "mysql": {**identity, "server_uuid": manifest["database"]["server_uuid"]}, "tramos": mount["timings"]}
@@ -241,9 +248,7 @@ def apply_ordinary(args):
             validation["npm"] = qualified_dependencies(config, inputs)
             publish(npm_proof, validation, fd)
         return validation
-    if resources["system"] == "wsl2":
-        require(os.readlink("/proc/self/ns/net") != os.readlink("/proc/1/ns/net"),
-                "La aplicación ordinaria debe arrancar en la red privada del motor.")
+    check_ordinary_network(config)
     proof = private_json(npm_proof)
     require(proof.get("estado") == "entorno_compatible" and proof.get("reparto") == binding,
             "Falta el recibo de dependencias del mismo reparto.")

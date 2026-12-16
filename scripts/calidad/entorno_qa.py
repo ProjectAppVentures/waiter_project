@@ -4,9 +4,10 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
-from seed_perfil_qa import capture, matches, mysql_client_environment, private_path, remaining, require
+from seed_perfil_qa import ProfileError, capture, matches, mysql_client_environment, private_path, remaining, require
 
 NODE_PROBE = (
     "JSON.stringify({version:process.version,os:process.platform,cpu:process.arch,"
@@ -120,7 +121,23 @@ def check_interpreter(details):
             "Faltan la huella y la ABI del intérprete.")
 
 
+def check_ordinary_network(config):
+    ordinary = (config.get("runtime_qa") or {}).get("ordinary")
+    if not ordinary or config["qualification"]["system"] != "wsl2":
+        return None
+    from red_estabilidad_qa import verify_motor_network
+
+    path = Path(config["qualification"]["socket"].removeprefix("unix://"))
+    try:
+        return verify_motor_network(ordinary, path)
+    except ValueError as error:
+        raise ProfileError(str(error)) from None
+    except (OSError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+        raise ProfileError("Falta la prueba nativa vigente de red del motor de la copia.") from None
+
+
 def check_service_runtime(config):
+    check_ordinary_network(config)
     if not config.get("runtime_qa"):
         return
     probe_node(config, timeout=remaining(config, 10))

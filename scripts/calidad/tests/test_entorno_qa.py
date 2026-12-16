@@ -12,8 +12,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arranque_estabilidad_qa as ordinary
+import contrato_admision_qa as contract
 import receta_admision_qa as recipe
+import red_estabilidad_qa as motor_network
 import seed_perfil_qa as seed
+from test_contrato_admision_qa import RESOURCES_SHA, product_packet
 from entorno_qa import file_sha, resolve_runtime, service_environment
 from seed_perfil_qa import ProfileError
 
@@ -131,6 +134,45 @@ def test_entorno_incompleto_se_rechaza_antes_del_montaje(ordinary_inputs, monkey
     assert json.loads(args.reparto.read_text(encoding="utf-8"))["R"] == release["R"]
 
 
+@pytest.mark.parametrize("entrada", ("ordinaria", "producto"))
+@pytest.mark.parametrize("cache_failure", ("inventario", "ejecutable"))
+def test_cache_incompleta_falla_en_ambas_entradas_antes_de_efectos(
+        ordinary_inputs, monkeypatch, tmp_path, entrada, cache_failure):
+    # Falla si un lock correcto oculta paquetes o un ejecutable de Next ausente.
+    nominate, _ = ordinary_inputs
+    args, state, _ = nominate(48)
+    resources = json.loads(args.recursos.read_text(encoding="utf-8"))
+    locked = {"node_modules/next": {"name": "next", "version": "1.0.0", "bin": {"next": "cli.js"}}}
+    main_lock = write_json(recipe.ROOT / "frontend/package-lock.json", {"packages": locked})
+    cached = tmp_path / "cache-node"
+    cached.mkdir()
+    cache_lock = write_json(cached / ".package-lock.json", {"packages": locked})
+    if cache_failure == "ejecutable":
+        (cached / "next").mkdir()
+        write_json(cached / "next/package.json", locked["node_modules/next"])
+    inputs = resources["dependencias"]
+    inputs.update(node_modules=str(cached), lock_instalado=file_sha(cache_lock), lock_node=file_sha(main_lock))
+    monkeypatch.setattr(ordinary, "stage_result", lambda *args: pytest.fail("Se llamó al lanzador."))
+    monkeypatch.setattr(recipe, "docker_command", lambda *args: pytest.fail("Se llamó al motor."))
+    monkeypatch.setattr(recipe, "native_storage", lambda *_: None)
+    with pytest.raises(ProfileError, match=cache_failure):
+        if entrada == "ordinaria":
+            args.action = "arrancar"
+            write_json(args.recursos, resources)
+            args.recursos_sha256 = file_sha(args.recursos)
+            ordinary.apply_ordinary(args)
+        else:
+            state = tmp_path / ".qa-wt022-c01-fixture"
+            packet, product = product_packet(state, "WT-022-C01")
+            product["dependencias"].update(inputs)
+            monkeypatch.setattr(contract, "WINDOWS_QA_ROOT", tmp_path)
+            monkeypatch.setattr(seed, "ROOT", recipe.ROOT)
+            monkeypatch.setattr(recipe, "validate_config", lambda raw, **items:
+                                seed.validate_config(raw, check_checkout=False, **items))
+            recipe.prepare_copy(packet, product, RESOURCES_SHA)
+    assert not state.exists()
+
+
 def test_raiz_de_otro_reparto_se_rechaza_aun_con_sello_recalculado(ordinary_inputs):
     # Falla si copiar la raíz de Caja basta para preparar el reparto de Horarios.
     nominate, _ = ordinary_inputs
@@ -157,7 +199,7 @@ def test_la_entrada_exige_recibos_antes_de_acreditar_perfil(tmp_path, monkeypatc
     scripts.mkdir(parents=True)
     node = str(Path(sys.executable).resolve())
     config = {"python": sys.executable, "state_dir": str(tmp_path), "mount_id": "wt048-c01-fixture",
-              "sha": "a" * 40, "db": {"volume": "volumen-propio"},
+              "sha": "a" * 40, "db": {"volume": "volumen-propio"}, "qualification": {"system": "linux-ci"},
               "runtime_qa": {"node": node, "libraries": [],
                              "ordinary": {"R": "2026-01-01T12:00:00Z", "deadline": "2099-01-01T00:00:00Z"}}}
     engine = {"container_id": "c" * 64, "volume": config["db"]["volume"]}
@@ -191,6 +233,35 @@ def test_la_entrada_exige_recibos_antes_de_acreditar_perfil(tmp_path, monkeypatc
         with pytest.raises(ProfileError, match="recibo|MySQL"):
             ordinary.start_and_verify(config, tmp_path / "montaje.json")
     assert read_marker.exists() == (not broken.startswith("lanzador-"))
+
+
+@pytest.mark.parametrize("fault", ("otra_red", "motor_reiniciado", "otro_reparto", "misma_red"))
+def test_vinculo_obligatorio_con_la_red_del_motor_antes_de_lanzar(tmp_path, monkeypatch, fault):
+    # Falla si bastan una red privada cualquiera o un recibo de otro proceso.
+    binding = {"copy": "wt048-c01-fixture", "release_sha256": "c" * 64, "resources_sha256": "d" * 64}
+    identity = {"pid": 42, "arranque": "inicio-wsl", "inicio": "1100", "inode": 14}
+    proof = {"copia": binding["copy"], "motor": identity, "red": "net:[123]", "red_host": "net:[122]",
+             "reparto_sha256": binding["release_sha256"], "recursos_sha256": binding["resources_sha256"]}
+    current = {**identity, "inicio": "2200"} if fault == "motor_reiniciado" else identity
+    if fault == "otro_reparto":
+        proof["reparto_sha256"] = "e" * 64
+    real_readlink = os.readlink
+    current_ns = motor_network.PROC / "self/ns/net"
+    monkeypatch.setattr(motor_network.os, "readlink",
+                        lambda path, *args, **kwargs: ("net:[126]" if fault == "otra_red" else "net:[123]")
+                        if path == current_ns else real_readlink(path, *args, **kwargs))
+    socket = tmp_path / "engine/docker.sock"
+    monkeypatch.setattr(motor_network, "read_network_proof", lambda copy: proof if copy == binding["copy"] else {})
+    monkeypatch.setattr(motor_network, "motor_identity",
+                        lambda copy, path: current if (copy, path) == (binding["copy"], socket) else {})
+    config = {"runtime_qa": {"ordinary": binding}, "qualification": {"system": "wsl2", "socket": f"unix://{socket}"}}
+    if fault == "misma_red":
+        assert ordinary.check_ordinary_network(config) == "net:[123]"
+    else:
+        monkeypatch.setattr(ordinary, "stage_result", lambda *args: pytest.fail("Se ejecutó el lanzador."))
+        with pytest.raises(ProfileError):
+            ordinary.start_and_verify(config, tmp_path / "montaje.json")
+    assert not (tmp_path / "montaje.json").exists()
 
 
 def test_el_lector_ordinario_recompone_el_complemento_con_su_entorno(tmp_path, monkeypatch):

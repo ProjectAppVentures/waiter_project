@@ -493,7 +493,12 @@ materializada.
 En el checkout de la copia, `dependencias` y `arrancar` reciben las dos
 referencias con sus huellas y `--config MONTAJE`. El perfil ordinario mantiene
 su configuración de datos y el complemento viaja en el entorno operativo.
-El motor usa el socket y el digest del reparto. `arrancar` devuelve
+En WSL, el operador del motor usa el subcomando `sellar-red COPIA SOCKET HUELLA_R HUELLA_RECURSOS`
+de la misma entrada tras arrancar el motor. El testigo de `/run/waiter-COPIA/red-motor.json`
+vincula la unidad, el PID, su arranque, el socket propio y la red privada.
+Al iniciar la aplicación se cotejan esos valores y la red del proceso de
+Estabilidad. Si se vuelve a arrancar el motor, se acredita de nuevo su red
+para el mismo reparto. El motor usa el socket y el digest nominados. `arrancar` devuelve
 `perfil_verificado` tras validar la salida y los recibos de lanzador y lector.
 El resultado incluye los ejecutables, el entorno efectivo y el MySQL propio.
 Un fallo de un proceso conserva su código de salida. `devolver` usa los
