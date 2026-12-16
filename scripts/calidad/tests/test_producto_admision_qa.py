@@ -13,7 +13,8 @@ import pytest
 
 from test_contrato_admision_qa import copy_prefix, digest, product_packet
 from devolucion_admision_qa import measurement_id
-from test_lanzador_qa import Fixture, ROOT, docker, write_private
+from seed_perfil_qa import docker_command, qualified_mysql_image
+from test_lanzador_qa import Fixture, ROOT, docker, mysql_digest, write_private
 from test_semilla_admision_qa import cli
 
 
@@ -41,8 +42,7 @@ def product_copy(tmp_path, case, slot, *, prior=None):
         state, case, sha=mount.config["sha"], mode="reuso" if prior else "frio",
         engine=engine, port=port, api=api, mysql=mysql,
     )
-    digests = json.loads(docker("image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"))
-    resources["imagen_mysql"] = next(value for value in digests if value.rsplit("/", 1)[-1].startswith("mysql@sha256:"))
+    resources["imagen_mysql"] = mysql_digest()
     resources["dependencias"] = {
         "python": sys.executable, "python_sha256": sha256(sys.executable),
         "abi_python": sys.implementation.cache_tag,
@@ -84,7 +84,18 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
         if config.is_file():
             mount.config_path = config
     assert runtime["resultado"] == "creado"
-    assert json.loads(mount.config_path.read_text(encoding="utf-8"))["admission"]["manifest"] == manifest
+    config = json.loads(mount.config_path.read_text(encoding="utf-8"))
+    assert config["admission"]["manifest"] == manifest
+    # Falla si la referencia nominal y la inspección del contenedor acreditan imágenes distintas.
+    canonical = manifest["selectores"]["verificador_imagen"]["imagen"]
+    assert canonical == mysql_digest()
+    command = docker_command(config)
+    selected = qualified_mysql_image(config, command)
+    container = json.loads(mount.receipt_path.read_text(encoding="utf-8"))["database"]["container_id"]
+    actual = docker("inspect", "--type", "container", "--format", "{{.Image}}", container)
+    alias = docker("image", "inspect", "--format", "{{.Id}}", "mysql:8.4")
+    assert selected == actual == alias
+    assert qualified_mysql_image(config, command, actual=actual) == selected
     assert json.loads((mount.directory / "preparacion-admision.json").read_text(
         encoding="utf-8"))["manifiesto_sha256"] == manifest["sha256"]
     delivered = cli("entregar-accesos", "--reparto", packet_path, "--config", mount.config_path)
@@ -194,6 +205,7 @@ def prepare_and_exercise(mount, packet_path, packet, *, run_browser):
         results.mkdir(exist_ok=True)
         evidence = {"caso": packet["caso"], "sha": packet["sha"], "modo": packet["modalidad"],
                     "copia": packet["copia"], "validacion_entrada": "compatible",
+                    "imagen_mysql": {"referencia": canonical, "id_resuelto": selected, "id_contenedor": actual},
                     "origenes_verificados": verified_origins,
                     "recibo_tecnico_sha256": sha256(path), "navegador": receipt if run_browser else None,
                     "certificacion": certified if run_browser else None,

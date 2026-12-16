@@ -341,7 +341,11 @@ def qualified_mysql_image(config, docker, *, actual=None, env=None):
     ordinary = (config.get("runtime_qa") or {}).get("ordinary")
     image = (ordinary["image"] if ordinary else
              config["admission"]["manifest"]["selectores"]["verificador_imagen"]["imagen"])
-    metadata, = json.loads(capture([*docker, "image", "inspect", actual or image], env=env, timeout=15))
+    reference = actual or image
+    if (actual is None and config["qualification"]["system"] == "linux-ci"
+            and image == os.getenv("WAITER_QA_CI_MYSQL_DIGEST")):
+        reference = f"public.ecr.aws/docker/library/{image}"
+    metadata, = json.loads(capture([*docker, "image", "inspect", reference], env=env, timeout=15))
     image_id = metadata["Id"]
     require(matches(image_id, r"sha256:[a-f0-9]{64}", 71)
             and any(ref.rsplit("/", 1)[-1] == image for ref in metadata["RepoDigests"] or [])

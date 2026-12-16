@@ -142,6 +142,26 @@ def test_entrada_ordinaria_resuelve_dos_raices_y_el_entorno_reducido(ordinary_in
                        {"sha": os.getenv("WAITER_QA_PROOF_SHA"), "validacion": receipt})
 
 
+@pytest.mark.parametrize(("system", "digest_matches"), (("linux-ci", True), ("linux-ci", False), ("wsl2", True)))
+def test_mysql_ci_usa_la_imagen_oficial_con_el_digest_nominado(monkeypatch, system, digest_matches):
+    # Falla si la prueba toma otro digest de ECR o si la ruta Windows cambia de origen.
+    image = "mysql@sha256:" + "a" * 64
+    image_id = "sha256:" + "c" * 64
+    prefix = "public.ecr.aws/docker/library/" if system == "linux-ci" else ""
+    config = {"qualification": {"system": system}, "runtime_qa": {"ordinary": {"image": image}}}
+    monkeypatch.setenv("WAITER_QA_CI_MYSQL_DIGEST", image)
+    advertised = image if digest_matches else "mysql@sha256:" + "b" * 64
+    inspect = Mock(return_value=json.dumps([{"Id": image_id, "RepoDigests": [prefix + advertised]}]))
+    monkeypatch.setattr(seed, "capture", inspect)
+    docker = ["docker", "--host", "unix:///motor-ci.sock"]
+    if digest_matches:
+        assert seed.qualified_mysql_image(config, docker) == image_id
+    else:
+        with pytest.raises(ProfileError, match="contenido MySQL del manifiesto"):
+            seed.qualified_mysql_image(config, docker)
+    inspect.assert_called_once_with([*docker, "image", "inspect", prefix + image], env=None, timeout=15)
+
+
 def ordinary_argv(args, action):
     return ["arranque_estabilidad_qa.py", action, "--reparto", str(args.reparto),
             "--reparto-sha256", args.reparto_sha256, "--recursos", str(args.recursos),
