@@ -220,7 +220,7 @@ test('WT-132 · A-07 elige y recuerda sede con el estado de caja real', {
 
   await page.goto(origin + '/caja')
   await expect(page.getByText('A1 selector QA', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Cambiar', exact: true }).click()
+  await page.getByRole('button', { name: 'Cambiar de restaurante', exact: true }).click()
   await expect(page).toHaveURL(origin + '/login')
   await showPicker()
   expect(await remembered()).toBeNull()
