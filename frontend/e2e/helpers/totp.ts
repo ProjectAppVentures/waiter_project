@@ -14,7 +14,7 @@ function base32(secret: string): Buffer {
   for (const c of secret.replace(/=+$/, '').toUpperCase()) bits += alphabet.indexOf(c).toString(2).padStart(5, '0')
   return Buffer.from((bits.match(/.{8}/g) ?? []).map((b) => parseInt(b, 2)))
 }
-const codeAt = (secret: string, step: number) => {
+export const codeAt = (secret: string, step: number) => {
   const counter = Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(step))
   const h = createHmac('sha1', base32(secret)).update(counter).digest()
   const o = h[h.length - 1] & 0xf

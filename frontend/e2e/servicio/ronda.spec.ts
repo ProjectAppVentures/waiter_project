@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { expect, type APIResponse, type Page } from '@playwright/test'
 
-import { expectNoHorizontalDocumentOverflow, QA_ORG, qaApi } from '../helpers/ronda'
+import { expectNoHorizontalDocumentOverflow, QA_ORG, qaApi, signInPosFixture } from '../helpers/ronda'
 import { test } from '../helpers/rondaFixture'
 
 type Site = { id: number; slug: string; tableId: number; number: number; token: string }
@@ -271,6 +271,8 @@ test('WT-120 · ubica y devuelve el foco del detalle de Mesas con mouse', {
 })
 
 type LayoutFixture = {
+  organization: string; shift: number;
+  draft: { id: number; lineIds: number[] }; ready: { id: number; course: number }
   floors: [{ id: number; name: string }, { id: number; name: string }]
   free: Site; occupied: Site; plated: Site; billing: Site
   arepa: { id: number; name: string }; bowl: { id: number; name: string }
@@ -291,25 +293,33 @@ for (const viewport of layoutViewports) {
   // Falla si Servicio se superpone al selector o el plano deja la mesa fuera del alcance antes de cualquier scroll.
   test('WT-119 · cambia de piso y abre la mesa ocupada con Servicio visible · ' + viewport.width + ' px', {
     tag: ['@flow:pos-tables-service-layout', '@outcome:success'],
-  }, async ({ page, browser }, testInfo) => {
+  }, async ({ browser }, testInfo) => {
     test.setTimeout(100_000)
     const data = fixture<LayoutFixture>('seed-layout')
     const restaurantId = data.occupied.id
-    await page.goto('/dashboard')
-    const { shift } = await qaApi<{ shift: { id: number } }>(page, 'shifts', {
-      method: 'POST', data: { restaurant_id: restaurantId, opening_cash: 50_000, notes: 'QA WT-119' },
-    })
-    const ownOrder = fixture<{ id: number; lineIds: number[] }>('draft-layout',
-      ...[restaurantId, data.waiter.id, data.occupied.tableId, data.arepa.id].map(String))
-    const platedOrder = await orderAt(page, data.plated, data.bowl.id, true, 'Listo en el otro piso')
-    await ready(page, platedOrder)
-    await qaApi(page, 'tables/' + data.billing.tableId + '/call', { method: 'PUT', data: { kind: 'bill' } })
     const context = await browser.newContext({
       baseURL: pos.origin, viewport, serviceWorkers: 'block', storageState: { cookies: [], origins: [] },
     })
     try {
       const waiter = await context.newPage()
-      await signInWaiter(waiter, data.waiter)
+      const response = waiter.waitForResponse((result) => {
+        const url = new URL(result.url())
+        return url.hostname === data.organization + '.localhost' && url.pathname === '/experience/api/pos/v1/orders'
+          && url.searchParams.get('state') === 'service' && url.searchParams.get('restaurant_id') === String(restaurantId)
+      })
+      await signInPosFixture(waiter, data.organization, data.waiter, '/salon')
+      const scoped = await response
+      expect(scoped.status()).toBe(200)
+      const { orders }: { orders: { id: number; table_id: number; state: string }[] } = await scoped.json()
+      await testInfo.attach('WT-119 · pedidos del local ' + viewport.width, {
+        contentType: 'application/json',
+        body: JSON.stringify({ organization: data.organization, restaurant: restaurantId, actor: data.waiter.id, orders }),
+      })
+      expect(orders.map(({ id, table_id, state }) => ({ id, table_id, state }))).toEqual(expect.arrayContaining([
+        { id: data.draft.id, table_id: data.occupied.tableId, state: 'draft' },
+        { id: data.ready.id, table_id: data.plated.tableId, state: 'draft' },
+      ]))
+      expect(orders).toHaveLength(2)
 
       const service = waiter.getByRole('complementary', { name: 'Servicio', exact: true })
       const first = waiter.getByRole('region', { name: data.floors[0].name, exact: true })
@@ -337,9 +347,9 @@ for (const viewport of layoutViewports) {
         contentType: 'application/json',
         body: JSON.stringify({
           initial, floorBox, serviceBox, tableBox,
-          shift: shift.id, actor: data.waiter.id, floors: data.floors,
-          table: data.occupied.tableId, order: ownOrder.id, lines: ownOrder.lineIds,
-          readyCourse: platedOrder.courses[0].id, call: data.billing.tableId,
+          shift: data.shift, actor: data.waiter.id, floors: data.floors,
+          table: data.occupied.tableId, order: data.draft.id, lines: data.draft.lineIds,
+          readyCourse: data.ready.course, call: data.billing.tableId,
         }, null, 2),
       })
       const initialImage = testInfo.outputPath('wt119-plano-' + width + '.png')

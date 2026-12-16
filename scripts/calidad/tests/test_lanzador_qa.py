@@ -42,6 +42,13 @@ def docker(*args, check=True):
     return subprocess.run(["docker", *args], check=check, capture_output=True, text=True, timeout=45).stdout.strip()
 
 
+def mysql_digest():
+    digests = json.loads(docker("image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"))
+    names = [reference.rsplit("/", 1)[-1] for reference in digests]
+    nominated = os.getenv("WAITER_QA_CI_MYSQL_DIGEST")
+    return next(name for name in names if name.startswith("mysql@sha256:") and (not nominated or name == nominated))
+
+
 def new_ports():
     with ExitStack() as bindings:
         ports = []

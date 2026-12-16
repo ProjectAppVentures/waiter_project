@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { Modal } from '@/components/kit/Modal'
 import { StatusPill } from '@/components/kit/StatusPill'
@@ -23,13 +23,13 @@ const when = (iso: string) => new Date(iso).toLocaleString('es-CO', { dateStyle:
 
 // Plan T0: la ficha de un cliente. Plan y datos, suspender o reactivar, reenviar la invitación al dueño, sus restaurantes
 // y lo que ha pasado con la cuenta.
-interface OrganizationSheetProps { slug: string; justCreated?: boolean }
+interface OrganizationSheetProps { slug: string; justCreated?: boolean; metrics?: ReactNode }
 
 export function OrganizationSheet(props: OrganizationSheetProps) {
   return <OrganizationSheetContent key={props.slug} {...props} />
 }
 
-function OrganizationSheetContent({ slug, justCreated = false }: OrganizationSheetProps) {
+function OrganizationSheetContent({ slug, justCreated = false, metrics }: OrganizationSheetProps) {
   const role = usePlatformStore((s) => s.user?.role)
   const [loaded, setLoaded] = useState<{ data: OrganizationDetail; version: number } | null>(null)
   const [readError, setReadError] = useState<{ message: string; version: number } | null>(null)
@@ -104,6 +104,7 @@ function OrganizationSheetContent({ slug, justCreated = false }: OrganizationShe
           {restaurants.length === 0 ? <p className="text-soft">El dueño todavía no ha creado ninguno.</p>
             : <ul className="flex flex-col gap-1">{restaurants.map((r) => <li key={r.id} className="flex justify-between text-[15px]"><span className="font-medium">{r.name}</span><span className="text-dim">{r.slug}</span></li>)}</ul>}</section>
       </div>
+      {metrics}
       <OrganizationModulesPanel slug={o.slug} canEdit={role === 'admin'} onSaved={refresh} />
       <OrganizationUsagePanel slug={o.slug} />
       <OrganizationCreditsPanel slug={o.slug} canEdit={role === 'admin'} />

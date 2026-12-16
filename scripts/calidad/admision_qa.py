@@ -9,13 +9,14 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from lanzador_qa import Mount, load_mount_config, locked
 from recursos_qa import now
-from seed_perfil_qa import ADMISSION_PROFILE, ProfileError, lock_state, matches, private_json, private_path, publish, require
+from seed_perfil_qa import (ADMISSION_PROFILE, PRODUCT_PROFILE, ProfileError, lock_state, matches, private_json,
+                            private_path, publish, require)
 
 CONTEXTS = ("mesero", "comensal")
 TESTIGOS = ("otra_mesa", "otra_sede", "otra_organizacion")
 EFECTOS = {"calls", "payments", "payment_attempts", "courses", "mail"}
 EVENTOS = ("D", "I", "F", "preparacion_inicio", "preparacion_fin", "fallo", "reintento",
-           "primer_acto_tecnico", "parada", "devolucion")
+           "primer_acto_tecnico", "fin_uso", "parada", "devolucion")
 ATTACHMENTS = ("tecnico", "navegador")
 TERMINALES = {"fallo", "parada", "devolucion"}
 CONTEXT_FIELDS = {"mesero": ("usuario", "rol", "organizacion", "sede_slug"),
@@ -36,10 +37,19 @@ def instant(value):
 
 
 def binding(packet):
-    return {key: packet[key] for key in ("reparto", "intento", "copia", "sha")}
+    from contrato_admision_qa import product_packet
+
+    keys = ("reparto", "intento", "copia", "sha")
+    if product_packet(packet):
+        keys += ("caso",)
+    return {key: packet[key] for key in keys}
 
 
 def validate_receipts(packet, technical, browser, checked_at):
+    from contrato_admision_qa import product_packet
+    if product_packet(packet):
+        from entrega_admision_qa import validate_product_receipts
+        return validate_product_receipts(packet, technical, browser, checked_at)
     expected = binding(packet)
     require(technical.get("admision") == expected and browser.get("admision") == expected,
             "Las evidencias pertenecen a otro reparto, intento, copia o SHA.")
@@ -100,8 +110,14 @@ def mark_delivery(result, issued_at):
     end = instant(issued_at)
     elapsed = end - instant(result["R"])
     result["duraciones_ns"]["F_L"] = end - instant(result["F"])
+    if "ultima_carga_utc" in result:
+        result["duraciones_ns"]["ultima_carga_L"] = end - instant(result["ultima_carga_utc"])
+    threshold = 300
+    if "origen_evidencia" in result:
+        threshold = 360
+        result["bajo_300_s"] = elapsed < 300 * NANO
     result.update(L=issued_at, duracion_ns=elapsed,
-                  resultado="cumplido" if elapsed < 300 * NANO else "fuera_de_meta")
+                  resultado="cumplido" if elapsed < threshold * NANO else "fuera_de_meta")
 
 
 def event(packet, name, when, source, recorded):
@@ -111,12 +127,17 @@ def event(packet, name, when, source, recorded):
 def ledger(path, packet, recorded):
     require(instant(packet.get("R")) <= instant(recorded) and packet.get("fuente"),
             "El reparto requiere su sello nativo efectivo.")
+    from contrato_admision_qa import product_packet
+
+    case = packet.get("caso") if product_packet(packet) else None
     state = private_json(path, missing_ok=True)
     if state is None:
         require(not packet.get("reintento_de"), "El reintento requiere el registro del intento anterior.")
         return {"version": 1, "reparto": packet["reparto"], "R": packet["R"],
-                "eventos": [event(packet, "R", packet["R"], packet["fuente"], recorded)], "entrega": None}
+                "eventos": [event(packet, "R", packet["R"], packet["fuente"], recorded)], "entrega": None,
+                **({"caso": case} if case else {})}
     require(state.get("version") == 1 and state.get("reparto") == packet["reparto"] and state.get("R") == packet["R"]
+            and state.get("caso") == case
             and state["eventos"][0]["fuente"] == packet["fuente"],
             "El registro conserva el reparto y el sello R originales.")
     return state
@@ -201,14 +222,22 @@ def certify(path, packet, technical, browser, refs, live):
         require(live.get("admision") == binding(packet) and
                 all(live.get(k) == technical.get(k) for k in ("contextos", "semilla", "efectos"))
                 and live.get("entorno", {}).get("identity") == technical.get("entorno", {}).get("identity")
+                and live.get("reparto_sha256") == technical.get("reparto_sha256")
+                and live.get("manifiesto_sha256") == technical.get("manifiesto_sha256")
+                and live.get("windows") == technical.get("windows")
                 and instant(technical.get("entrega_utc")) <= instant(live.get("entrega_utc")) <= instant(recorded),
                 "Los recibos no pertenecen al arranque vigente o cambió su contexto.")
         previous = state["entrega"]
         if previous is not None:
-            require(all(previous[key] == value for key, value in binding(packet).items())
-                    and previous["evidencias"] == refs,
-                    "La primera entrega ya quedó registrada con sus propias evidencias.")
-            return previous
+            expected = binding(packet)
+            if all(previous.get(key) == value for key, value in expected.items()):
+                require(previous["evidencias"] == refs, "La primera entrega conserva sus propias evidencias.")
+                return previous
+            require("caso" in expected and any(row["evento"] == "reintento" for row in current)
+                    and any(row["evento"] == "devolucion" and row["intento"] == previous["intento"]
+                            for row in state["eventos"]),
+                    "La primera entrega sólo se sustituye por un reintento acreditado tras la devolución.")
+            state.setdefault("entregas_anteriores", []).append(previous)
         result = validate_receipts(packet, technical, browser, recorded)
         result["vigencia_utc"] = live["entrega_utc"]
         for phase in ("I", "F"):
@@ -220,6 +249,8 @@ def certify(path, packet, technical, browser, refs, live):
                                     "contexto": context})
         issued_at = now()
         require(instant(issued_at) >= instant(recorded), "El reloj retrocedió durante la comprobación de la entrega.")
+        if "vence_utc" in technical and "origen_evidencia" in result:
+            require(instant(issued_at) <= instant(technical["vence_utc"]), "El acceso venció antes de certificar L.")
         mark_delivery(result, issued_at)
         state["eventos"].append(event(packet, "L", issued_at, refs, issued_at))
         state["entrega"] = {**result, "evidencias": refs}
@@ -228,7 +259,13 @@ def certify(path, packet, technical, browser, refs, live):
 
 
 def load_packet(path):
+    from contrato_admision_qa import CASES, VERSION, product_packet
+
     packet = private_json(private_path(path))
+    require(("version" not in packet and packet.get("caso", "WT-124") == "WT-124")
+            or (type(packet.get("version")) is int and packet["version"] == 1 and packet.get("caso", "WT-124") == "WT-124")
+            or (product_packet(packet) and isinstance(packet.get("caso"), str) and packet["caso"] in CASES),
+            f"El ID real requiere la receta WT-124 o un contrato de producto versión {VERSION}.")
     fields = ("reparto", "intento", "copia", "sha", "R", "fuente", "qa", "estabilidad", "pr",
               "modalidad", "guion", "criterio", "contextos", "datos", "origenes", "reserva",
               "dependencias", "primer_acto", "devolucion")
@@ -255,15 +292,23 @@ def load_resources(packet, requested):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("anotar", "certificar", "preparar-copia", "entregar-accesos"):
+    for action in ("anotar", "certificar", "devolver", "preparar-copia", "preparar-base", "entregar-accesos",
+                   "recibir-carga", "validar"):
         sub = commands.add_parser(action)
         sub.add_argument("--reparto", required=True, type=Path)
-        if action != "entregar-accesos":
+        if action not in {"entregar-accesos", "validar"}:
             sub.add_argument("--registro", required=True, type=Path)
-        if action == "preparar-copia":
+        if action in {"preparar-copia", "preparar-base", "validar"}:
             sub.add_argument("--recursos", type=Path)
         elif action == "entregar-accesos":
             sub.add_argument("--config", required=True, type=Path)
+            sub.add_argument("--puente", type=Path)
+        elif action in {"devolver", "recibir-carga"}:
+            sub.add_argument("--config", required=True, type=Path)
+            sub.add_argument("--recibo", required=True, type=Path)
+            if action == "devolver":
+                sub.add_argument("--medicion-previa", type=Path)
+                sub.add_argument("--saldo", type=Path)
         elif action == "anotar":
             sub.add_argument("--evento", choices=EVENTOS, required=True)
             sub.add_argument("--utc", required=True)
@@ -274,27 +319,67 @@ def main():
             sub.add_argument("--navegador", required=True, type=Path)
     args = parser.parse_args()
     try:
-        packet = load_packet(args.reparto.absolute())
-        log = private_path(args.registro.absolute()) if args.action != "entregar-accesos" else None
-        if args.action == "preparar-copia":
-            from receta_admision_qa import start_copy
+        from contrato_admision_qa import product_packet, require_comparable_clock
 
-            record_event(log, packet, "I", now(), "preparar-copia: comprobación de los recursos reservados")
+        packet = load_packet(args.reparto.absolute())
+        if product_packet(packet) and args.action in {"validar", "preparar-copia", "preparar-base"}:
+            require_comparable_clock(packet)
+        log = private_path(args.registro.absolute()) if hasattr(args, "registro") else None
+        if args.action == "validar":
+            from contrato_admision_qa import digest
+            from receta_admision_qa import preflight_config
+
+            resources, resources_sha = load_resources(packet, args.recursos)
+            docker_proof = {}
+            config = preflight_config(packet, resources, resources_sha, docker_proof=docker_proof)
+            result = {"estado": "compatible", "admision": binding(packet), "perfil": config["profile"],
+                      "reparto_sha256": digest(packet), "recursos_sha256": resources_sha,
+                      "estado_copia": config["state_dir"], "titular": config["owner"],
+                      "sistema": config["qualification"]["system"],
+                      "origen_central": config["origins"]["central"], "windows": config["admission"].get("windows")}
+            if docker_proof:
+                result["cliente_docker"] = docker_proof
+            if "manifest" in config["admission"]:
+                result["manifiesto"] = config["admission"]["manifest"]
+        elif args.action in {"preparar-copia", "preparar-base"}:
+            from receta_admision_qa import prepare_template, start_copy
+
+            source = f"{args.action}: comprobación de los recursos reservados"
+            record_event(log, packet, "I", now(), source)
             resources, digest = load_resources(packet, args.recursos)
-            result = start_copy(packet, resources, digest)
+            prepare = prepare_template if args.action == "preparar-base" else start_copy
+            result = prepare(packet, resources, digest)
         elif args.action == "entregar-accesos":
             from receta_admision_qa import access_handoff
 
-            result = access_handoff(packet, private_path(args.config.absolute()))
+            bridge = private_path(args.puente.absolute()) if args.puente else None
+            result = access_handoff(packet, private_path(args.config.absolute()), bridge=bridge)
+        elif args.action == "recibir-carga":
+            from entrega_admision_qa import receive_load
+
+            config_path = private_path(args.config.absolute())
+            result = receive_load(packet, load_mount_config(config_path), config_path, log, args.recibo.absolute())
+        elif args.action == "devolver":
+            from devolucion_admision_qa import return_product
+
+            config_path = private_path(args.config.absolute())
+            measurement = private_path(args.medicion_previa.absolute()) if args.medicion_previa else None
+            balance = private_path(args.saldo.absolute()) if args.saldo else None
+            result = return_product(packet, load_mount_config(config_path, check_runtime=False), config_path, log,
+                                    private_path(args.recibo.absolute()), measurement_path=measurement,
+                                    balance_path=balance)
         elif args.action == "anotar":
             result = record_event(log, packet, args.evento, args.utc, args.fuente)
         else:
-            require(packet.get("reloj_comparable") is True,
-                    "N/D: falta cotejar la precisión de las marcas Windows y WSL.")
+            require_comparable_clock(packet)
             technical, technical_sha = private_json(private_path(args.tecnico.absolute()), with_digest=True)
             browser, browser_sha = private_json(private_path(args.navegador.absolute()), with_digest=True)
             config = load_mount_config(private_path(args.config.absolute()))
-            require(config.get("profile") == ADMISSION_PROFILE, "Se requiere el montaje propio del ensayo WT-124.")
+            from contrato_admision_qa import match_product_mount
+            if product_packet(packet):
+                match_product_mount(packet, config)
+            else:
+                require(config.get("profile") == ADMISSION_PROFILE, "Se requiere el montaje propio del ensayo WT-124.")
             with locked(Path(config["state_dir"]), write=False) as fd:
                 live = Mount(config, fd, args.config.absolute()).precondition()
                 result = certify(log, packet, technical, browser, {"tecnico": technical_sha, "navegador": browser_sha},

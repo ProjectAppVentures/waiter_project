@@ -2,7 +2,7 @@
 // Navegación en pill, como la de projectapp.co: flota centrada a 24 px del borde, translúcida con desenfoque, y un
 // resaltado que se desliza al enlace de la sección que se está viendo (en ProjectApp marca la página activa). En
 // pantallas angostas es una barra completa con un botón que abre el menú a pantalla completa, también como ProjectApp.
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { gsap } from 'gsap'
 
 import { INICIAR_SESION } from '@landing/lib/sesion'
@@ -37,6 +37,9 @@ export function Nav({ waHref, inicio }: { waHref: string; inicio: boolean }) {
   const [actual, setActual] = useState(-1)
   const [menu, setMenu] = useState(false)
   const capa = useRef<HTMLDivElement>(null)
+  const disparador = useRef<HTMLButtonElement>(null)
+  const botonCerrar = useRef<HTMLButtonElement>(null)
+  const cierre = useRef<'devolver-foco' | 'navegar' | null>(null)
 
   // El resaltado sigue a la sección visible (solo en el inicio; en las páginas legales no hay sección activa)
   useEffect(() => {
@@ -67,11 +70,32 @@ export function Nav({ waHref, inicio }: { waHref: string; inicio: boolean }) {
   }, [inicio])
 
   const cerrar = useCallback((despues?: () => void) => {
+    if (cierre.current) return
+    cierre.current = despues ? 'navegar' : 'devolver-foco'
     const el = capa.current
-    const fin = () => { fijarPagina(false); setMenu(false); despues?.() }
+    const fin = () => {
+      fijarPagina(false)
+      setMenu(false)
+      despues?.()
+    }
     if (!el || reducido()) { fin(); return }
-    gsap.to(el, { opacity: 0, duration: 0.25, ease: 'power2.in', onComplete: fin })
+    gsap.to(el, { opacity: 0, duration: 0.25, ease: 'power2.in', overwrite: true, onComplete: fin })
   }, [])
+
+  // Mueve el foco con el diálogo ya montado o desmontado, incluso cuando se omite el fundido.
+  useLayoutEffect(() => {
+    if (menu) {
+      botonCerrar.current?.focus({ preventScroll: true })
+      return
+    }
+
+    const devolverFoco = cierre.current === 'devolver-foco'
+    cierre.current = null
+    const boton = disparador.current
+    if (devolverFoco && boton?.isConnected && boton.getClientRects().length > 0) {
+      boton.focus({ preventScroll: true })
+    }
+  }, [menu])
 
   // Menú de pantalla completa: entra con un fundido y los enlaces suben uno tras otro
   useEffect(() => {
@@ -84,7 +108,14 @@ export function Nav({ waHref, inicio }: { waHref: string; inicio: boolean }) {
     }
     const tecla = (e: KeyboardEvent) => { if (e.key === 'Escape') cerrar() }
     window.addEventListener('keydown', tecla)
-    return () => { window.removeEventListener('keydown', tecla); fijarPagina(false) }
+    return () => {
+      window.removeEventListener('keydown', tecla)
+      fijarPagina(false)
+      if (el) {
+        gsap.killTweensOf(el)
+        gsap.killTweensOf(el.querySelectorAll('[data-menu-item]'))
+      }
+    }
   }, [menu, cerrar])
 
   // En el inicio, un enlace del menú cierra el menú y luego baja a la sección
@@ -112,7 +143,7 @@ export function Nav({ waHref, inicio }: { waHref: string; inicio: boolean }) {
         <Logo inicio={inicio} />
         <div className="wn-barra-acciones">
           <a href={waHref} target="_blank" rel="noopener noreferrer" className="wn-cta wn-cta-chica">Agenda una demo</a>
-          <button type="button" className="wn-boton-menu" aria-label="Abrir el menú" aria-expanded={menu} aria-controls="menu-movil" onClick={() => setMenu(true)}>
+          <button ref={disparador} type="button" className="wn-boton-menu" aria-label="Abrir el menú" aria-expanded={menu} aria-controls="menu-movil" onClick={() => setMenu(true)}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" /></svg>
           </button>
         </div>
@@ -124,7 +155,7 @@ export function Nav({ waHref, inicio }: { waHref: string; inicio: boolean }) {
           <div className="wn-menu-panel">
             <div className="wn-menu-cabecera">
               <Logo inicio={inicio} onClick={e => irDesdeMenu(e, 'producto')} />
-              <button type="button" className="wn-boton-cerrar" aria-label="Cerrar el menú" onClick={() => cerrar()}>
+              <button ref={botonCerrar} type="button" className="wn-boton-cerrar" aria-label="Cerrar el menú" onClick={() => cerrar()}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" /></svg>
               </button>
             </div>

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,11 +12,15 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import quote, urlsplit
 
 from admision_qa import instant
+from entorno_qa import (
+    NODE_PROBE, docker_preflight, probe_node, probe_python, qualified_npm, resolve_runtime, service_environment,
+    verify_plugin_source,
+)
 from lanzador_qa import (
-    ADMISSION_SEAL, NODE_RECEIPT, PREPARATION_FAILURE, PREPARATION_RECEIPT, Mount, load_mount_config, locked,
+    ADMISSION_SEAL, NODE_RECEIPT, PREPARATION_FAILURE, PREPARATION_RECEIPT, RECEIPT, Mount, load_mount_config, locked,
 )
 from perfil_caja_cerrada import ACTORS, SITES, validate_passwords
-from recursos_qa import native_storage, now
+from recursos_qa import native_storage, now, port_occupied
 from seed_perfil_qa import (
     ADMISSION_PROFILE, ROOT, SOURCE_DB, ProfileError, capture, docker_command, lock_state, matches,
     mysql_client_environment, private_json, private_path, publish, remaining, require, validate_config,
@@ -53,6 +58,7 @@ def matches_platform(limits, effective):
 
 def validate_npm_installation(directory, locked, lock_sha, platform):
     started = time.monotonic_ns()
+    require(directory.is_dir() and not directory.is_symlink(), "La instalación npm debe ser un directorio propio.")
     installed_lock = directory / ".package-lock.json"
     require(installed_lock.is_file() and not installed_lock.is_symlink(), "Falta el lock de la instalación npm.")
     content = installed_lock.read_bytes()
@@ -89,44 +95,98 @@ def qualified_interpreter(config, inputs):
     require(inputs.get("lock_node") == sha_file(ROOT / "frontend/package-lock.json")
             and inputs.get("lock_python") == sha_file(ROOT / "experience/requirements.txt"),
             "El paquete cualificado de dependencias difiere de los locks de este SHA.")
-    python = config["python"]
-    require(os.path.isabs(python) and os.access(python, os.X_OK)
-            and sha_file(Path(python)) == inputs.get("python_sha256"),
-            "Falta el intérprete cualificado de la copia o cambió su huella.")
-    probe = capture([python, "-c",
-                     'import sys, django, MySQLdb, rest_framework; print(sys.implementation.cache_tag)'],
-                    timeout=remaining(config, 15)).strip()
-    require(probe == inputs.get("abi_python"), "Cambió la ABI de Python del paquete cualificado.")
+    return probe_python(config, inputs, timeout=remaining(config, 15), source_client=True)
+
+
+def verify_frontend_source(inputs, platform):
+    frontend = ROOT / "frontend"
+    installed = frontend / "node_modules"
+    source = installed if installed.exists() or installed.is_symlink() else None
+    cache = inputs.get("node_modules")
+    if source is None and cache:
+        source = private_path(cache)
+    if source is None:
+        qualified_npm(inputs)
+        if inputs.get("npm_cache"):
+            require((private_path(inputs["npm_cache"]) / "_cacache").is_dir(),
+                    "Faltan los paquetes offline nominados para npm ci.")
+        return
+    lock = source / ".package-lock.json"
+    require(lock.is_file() and not lock.is_symlink(), "Falta el lock del inventario npm nominado.")
+    lock_sha = inputs.get("lock_instalado")
+    if not lock_sha and source == installed:
+        lock_sha = sha_file(lock)
+    expected = json.loads((frontend / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    validate_npm_installation(source, expected, lock_sha, platform)
 
 
 def qualified_dependencies(config, inputs):
+    started = time.monotonic_ns()
     frontend = ROOT / "frontend"
     npm_lock = frontend / "package-lock.json"
     require(inputs.get("lock_node") == sha_file(npm_lock), "Cambió el lock npm del checkout.")
-    node = json.loads(capture(["node", "-p",
-                               "JSON.stringify({ version: process.version, os: process.platform, cpu: process.arch, "
-                               "libc: process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl' })"],
-                              timeout=remaining(config, 10)))
-    require(node["version"] == inputs.get("node"), "Cambió la versión de Node del paquete cualificado.")
-
+    if config.get("runtime_qa"):
+        node = probe_node(config, timeout=remaining(config, 10))
+    else:
+        node = json.loads(capture(["node", "-p", NODE_PROBE], timeout=remaining(config, 10)))
+        require(node["version"] == inputs.get("node"), "Cambió la versión de Node del paquete cualificado.")
     locked = json.loads(npm_lock.read_text(encoding="utf-8"))["packages"]
     installed = frontend / "node_modules"
     lock_sha = inputs.get("lock_instalado")
-    require(not installed.is_symlink(), "La copia de Next requiere dependencias en almacenamiento propio.")
-    if installed.exists():
-        return {"local": validate_npm_installation(installed, locked, lock_sha, node)}
-    source = private_path(inputs["node_modules"])
-    native_storage({"dependencias": source}, config["qualification"]["system"])
-    origin = validate_npm_installation(source, locked, lock_sha, node)
+    cache = inputs.get("node_modules")
+    if installed.exists() or installed.is_symlink():
+        if not lock_sha and config.get("runtime_qa"):
+            lock_sha = sha_file(installed / ".package-lock.json")
+        resolution_time = time.monotonic_ns() - started
+        report = validate_npm_installation(installed, locked, lock_sha, node)
+        return {"local": {**report, "resolucion_ns": resolution_time, "node": node["version"],
+                          "materializacion_ns": 0, "verificacion_ns": report["duracion_ns"],
+                          "lock_instalado": lock_sha}}
+
+    result = {}
+    if cache:
+        source = private_path(cache)
+        native_storage({"dependencias": source}, config["qualification"]["system"])
+        result["origen"] = validate_npm_installation(source, locked, lock_sha, node)
+    else:
+        npm = qualified_npm(inputs)
+        require(config.get("runtime_qa"), "npm ci requiere el Node cualificado del mismo entorno.")
+    resolution_time = time.monotonic_ns() - started
+
     with TemporaryDirectory(prefix=".qa-node-", dir=frontend) as staging:
-        copied = Path(staging) / "node_modules"
-        start = time.monotonic_ns()
-        capture(["cp", "-a", "--reflink=auto", "--", str(source), str(copied)], timeout=remaining(config, 120))
-        copy_time = time.monotonic_ns() - start
-        destination = validate_npm_installation(copied, locked, lock_sha, node)
-        destination["materializacion_ns"] = copy_time
-        os.rename(copied, installed)
-    return {"origen": origin, "copia": destination}
+        staging = Path(staging)
+        staged = staging / "node_modules"
+        started = time.monotonic_ns()
+        if cache:
+            capture(["cp", "-a", "--reflink=auto", "--", str(source), str(staged)],
+                    timeout=remaining(config, 120))
+            mode = "copia"
+        else:
+            for file in ("package.json", "package-lock.json"):
+                shutil.copyfile(frontend / file, staging / file)
+            npm_cache = staging / ".npm-cache"
+            if inputs.get("npm_cache"):
+                source_cache = private_path(inputs["npm_cache"])
+                native_storage({"cache_npm": source_cache}, config["qualification"]["system"])
+                shutil.copytree(source_cache / "_cacache", npm_cache / "_cacache")
+            npm_started = time.monotonic_ns()
+            capture([config["runtime_qa"]["node"], str(npm), "--prefix", str(staging),
+                     "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+                     "--cache", str(npm_cache)], env=service_environment(config), timeout=remaining(config, 180))
+            npm_time = time.monotonic_ns() - npm_started
+            lock_sha = sha_file(staged / ".package-lock.json")
+            mode = "instalacion"
+        materialization = time.monotonic_ns() - started
+        destination = validate_npm_installation(staged, locked, lock_sha, node)
+        result[mode] = {**destination, "resolucion_ns": resolution_time,
+                        "materializacion_ns": materialization, "verificacion_ns": destination["duracion_ns"],
+                        "node": node["version"], "lock_instalado": lock_sha}
+        if mode == "instalacion":
+            result[mode]["npm_ci_ns"] = npm_time
+        require(not installed.exists() and not installed.is_symlink(),
+                "Apareció una instalación npm distinta en el destino.")
+        os.rename(staged, installed)
+    return result
 
 
 def private_client(config, reference):
@@ -156,7 +216,24 @@ def private_client(config, reference):
     mysql_client_environment(config)
 
 
-def generated_config(packet, resources):
+def generated_config(packet, resources, resource_sha=None):
+    from contrato_admision_qa import digest, product_fields, product_manifest, product_packet
+    if product_packet(packet):
+        from seed_perfil_qa import PRODUCT_PROFILE
+        state, namespace, origins, ports, admission = product_fields(packet, resources, resource_sha)
+        native_storage({"estado": state if state.exists() else state.parent}, resources["motor"]["system"])
+        config = mount_config(packet, resources, state, namespace, origins, ports, PRODUCT_PROFILE, admission)
+        dependencies = resources["dependencias"]
+        if any(field in dependencies for field in ("node", "node_path", "npm_cli", "library_dirs")):
+            config["runtime_qa"] = resolve_runtime(dependencies)
+        manifest = product_manifest(config, release=packet["R"], qa=packet["qa"], image=resources["imagen_mysql"])
+        nominated = resources.get("selectores", {})
+        require(isinstance(nominated, dict) and all(key in manifest["selectores"]
+                and digest(value) == digest(manifest["selectores"][key]) for key, value in nominated.items()),
+                "Un selector auxiliar no corresponde a esta copia. Regenera su configuración desde el manifiesto.")
+        admission["manifest"] = manifest
+        return config
+    require(packet.get("caso", "WT-124") == "WT-124", "La receta heredada corresponde al caso WT-124.")
     reserve = packet["reserva"]
     copied = packet["copia"]
     state = private_path(reserve["raiz_ext4_propuesta"])
@@ -187,20 +264,57 @@ def generated_config(packet, resources):
     seed = {"mode": plan["modo"], "directory": plan["directorio"]}
     if seed["mode"] == "reuso":
         seed["manifest_sha256"] = plan["manifest_sha256"]
+    origins = {"central": "http://" + central, "platform": "http://platform." + central,
+               "menu": expected["menu"], "api": expected["api"], "organizations": orgs}
+    admission = {"reparto": packet["reparto"], "intento": packet["intento"], "seed": seed,
+                 "operational_deadline_utc": packet["operational_deadline_utc"]}
+    return mount_config(packet, resources, state, namespace, origins, ports, ADMISSION_PROFILE, admission)
+
+
+def mount_config(packet, resources, state, namespace, origins, ports, profile, admission):
+    copied = packet["copia"]
     return {
         "version": 1, "environment": "development", "mount_id": copied, "owner": packet["estabilidad"],
-        "checkout": str(ROOT), "sha": packet["sha"], "profile": ADMISSION_PROFILE,
+        "checkout": str(ROOT), "sha": packet["sha"], "profile": profile,
         "profile_version": 1, "namespace": namespace, "state_dir": str(state),
         "credentials_ref": str(state / "credenciales-montaje.json"), "python": resources["dependencias"]["python"],
-        "origins": {"central": "http://" + central, "platform": "http://platform." + central,
-                    "menu": expected["menu"], "api": expected["api"], "organizations": orgs},
+        "origins": origins,
         "db": {"host": "127.0.0.1", "port": ports["MySQL"], "source": SOURCE_DB,
                "name": "test_waiter_qa_" + copied.replace("-", "_"), "container_id": None,
                "volume": "waiter-qa-" + copied, "user": "waiter_qa"},
-        "qualification": qualification,
-        "admission": {"reparto": packet["reparto"], "intento": packet["intento"], "seed": seed,
-                      "operational_deadline_utc": packet["operational_deadline_utc"]},
+        "qualification": resources["motor"], "admission": admission,
     }
+
+
+def preflight_config(packet, resources, resource_sha, *, docker_proof=None):
+    from contrato_admision_qa import product_packet
+    if product_packet(packet):
+        config = generated_config(packet, resources, resource_sha)
+        validate_config(config, unassigned_container=True)
+        if config.get("runtime_qa"):
+            inputs = resources["dependencias"]
+            qualified_interpreter(config, inputs)
+            node = probe_node(config, timeout=remaining(config, 10))
+            verify_frontend_source(inputs, node)
+        seed = config["admission"]["seed"]
+        if seed["mode"] == "reuso":
+            from restaurar_qa import verified_dump
+            from semilla_qa import read_seed
+            try:
+                manifest = read_seed(config)
+                with verified_dump(Path(seed["directory"]) / "snapshot.sql", manifest["dump_sha256"]):
+                    pass
+            except (FileNotFoundError, ProfileError):
+                if not config["admission"].get("cold_fallback"):
+                    raise
+        if config["qualification"]["system"] == "wsl2":
+            clients = docker_preflight(config)
+            if docker_proof is not None:
+                docker_proof.update(clients)
+    else:
+        config = generated_config(packet, resources)
+        validate_config(config, unassigned_container=True)
+    return config
 
 
 def prepare_copy(packet, resources, resource_sha):
@@ -213,12 +327,29 @@ def prepare_copy(packet, resources, resource_sha):
     require(beginning <= completed <= instant(started), "Las marcas de cualificación del paquete son incoherentes.")
     before_release = max(0, min(completed, release) - beginning)
     since_release = completed - beginning - before_release
-    config = generated_config(packet, resources)
-    validate_config(config, unassigned_container=True)
+    from contrato_admision_qa import check_owner, product_packet, product_seal
+    docker_proof = {}
+    config = preflight_config(packet, resources, resource_sha, docker_proof=docker_proof)
+    manifest = config["admission"].get("manifest")
     state = Path(config["state_dir"])
+    if manifest and not (state / RECEIPT).exists():
+        for name, port in manifest["puertos"].items():
+            require(not port_occupied(port), f"El puerto de {name} ya tiene un listener.")
+    inputs = resources["dependencias"]
+    if not config.get("runtime_qa"):
+        qualified_interpreter(config, inputs)
+        if product_packet(packet):
+            require(inputs.get("node"), "Falta el entorno Node cualificado del producto.")
+    plugin = inputs.get("mysql_plugin")
+    if plugin is not None:
+        verify_plugin_source(plugin)
+    if product_packet(packet):
+        check_owner(state, config["owner"])
+        native_storage({"checkout": ROOT, "estado": state}, config["qualification"]["system"])
     path = state / "montaje-config.json"
     seal = state / ADMISSION_SEAL
-    proof = {"reparto": packet["reparto"], "intento": packet["intento"], "sha": packet["sha"], "recursos": resource_sha}
+    proof = (product_seal(config) if product_packet(packet) else
+             {"reparto": packet["reparto"], "intento": packet["intento"], "sha": packet["sha"], "recursos": resource_sha})
     with lock_state(state, write=True) as fd:
         previous_proof = private_json(seal, missing_ok=True)
         if previous_proof is None:
@@ -228,15 +359,23 @@ def prepare_copy(packet, resources, resource_sha):
             require(previous_proof == proof, "La preparación pertenece a otro intento o a otros recursos.")
 
         image = resources["imagen_mysql"]
-        require(matches(image, r"mysql@sha256:[a-f0-9]{64}", 77),
-                "Falta el digest de la imagen MySQL verificada.")
-        docker = docker_command(config)
-        digests = capture([*docker, "image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"],
-                           timeout=remaining(config, 15))
-        require(any(item.rsplit("/", 1)[-1] == image for item in json.loads(digests) or []),
-                "El motor privado no tiene la imagen MySQL cualificada en su etiqueta 8.4.")
-        qualified_interpreter(config, resources["dependencias"])
-        plugin = resources["dependencias"].get("mysql_plugin")
+        docker = (docker_command(config, client=docker_proof["arranque"], environment=service_environment(config))
+                  if docker_proof else docker_command(config))
+        manifest = config["admission"].get("manifest")
+        if manifest:
+            from seed_perfil_qa import qualified_mysql_image
+
+            if not (state / RECEIPT).exists():
+                for component, port in manifest["puertos"].items():
+                    require(not port_occupied(port), f"El puerto de {component} ya tiene un listener.")
+            qualified_mysql_image(config, docker)
+        else:
+            require(matches(image, r"mysql@sha256:[a-f0-9]{64}", 77),
+                    "Falta el digest de la imagen MySQL verificada.")
+            digests = capture([*docker, "image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"],
+                               timeout=remaining(config, 15))
+            require(any(item.rsplit("/", 1)[-1] == image for item in json.loads(digests) or []),
+                    "El motor privado no tiene la imagen MySQL cualificada en su etiqueta 8.4.")
         if plugin is not None:
             private_client(config, plugin)
         validated = validate_config(config, unassigned_container=True)
@@ -244,8 +383,12 @@ def prepare_copy(packet, resources, resource_sha):
             publish(seal, proof, fd)
         credentials = Path(config["credentials_ref"])
         if not credentials.exists():
-            publish(credentials, {"db_password": secrets.token_urlsafe(32),
-                                  "accounts": {actor: secrets.token_urlsafe(20) for actor in ACTORS}}, fd)
+            access = {"db_password": secrets.token_urlsafe(32),
+                      "accounts": {actor: secrets.token_urlsafe(20) for actor in ACTORS}}
+            if config["admission"].get("caso") == "WT-084-C01":
+                from perfil_caso_qa import platform_credentials
+                access.update(platform_credentials())
+            publish(credentials, access, fd)
         access = private_json(credentials)
         require(isinstance(access.get("db_password"), str) and access["db_password"] and validate_passwords(access.get("accounts")),
                 "Las credenciales existentes difieren de la receta privada.")
@@ -335,9 +478,27 @@ def start_copy(packet, resources, digest):
         return {"preparacion": preparation, "config": str(path), "resultado": result, "fases": mount.timings}
 
 
-def access_handoff(packet, config_path):
+def prepare_template(packet, resources, resource_sha):
+    from contrato_admision_qa import product_packet
+
+    require(product_packet(packet) and packet["semilla"]["modo"] == "frio",
+            "La base migrada necesita una reserva técnica de producto en frío.")
+    path, preparation = prepare_copy(packet, resources, resource_sha)
+    config = load_mount_config(path)
+    with locked(path.parent, write=True) as fd:
+        mount = Mount(config, fd, path)
+        receipt = mount.execute("template", False)
+        return {"preparacion": preparation, "base_migrada": receipt, "fases": mount.timings}
+
+
+def access_handoff(packet, config_path, *, bridge=None):
     config = load_mount_config(config_path)
     state = Path(config["state_dir"])
+    from contrato_admision_qa import product_packet
+    if product_packet(packet):
+        from entrega_admision_qa import publish_access
+        return publish_access(packet, config, config_path, bridge=bridge)
+    require(bridge is None, "El recibo Windows por evento pertenece a la admisión de producto.")
     admission = config.get("admission")
     require(admission and config["owner"] == packet["estabilidad"]
             and (admission["reparto"], admission["intento"], config["mount_id"], config["sha"])

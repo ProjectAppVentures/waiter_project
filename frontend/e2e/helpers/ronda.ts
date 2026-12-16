@@ -33,6 +33,21 @@ export async function qaApi<T>(page: Page, path: string, init: ApiInit = {}): Pr
   }, [path, init] as const) as Promise<T>
 }
 
+// Abre la sesión real de un actor ficticio en el origen de su propia organización antes de cargar la vista.
+export async function signInPosFixture(page: Page, organization: string, actor: { id: number; login: string; password: string }, home: string) {
+  const origin = new URL(process.env.POS_URL ?? 'http://127.0.0.1:3117')
+  origin.hostname = organization + '.localhost'
+  const session = await page.request.post(new URL('/experience/api/pos/v1/auth/login', origin).href, {
+    headers: { 'X-Waiter-Org': organization },
+    data: { login: actor.login, password: actor.password },
+  })
+  expect(session.status()).toBe(200)
+  expect(await session.json()).toMatchObject({ account: { id: actor.id } })
+  await page.goto(new URL('/login', origin).href)
+  await expect(page).toHaveURL(new URL(home, origin).href, { timeout: 30_000 })
+  return origin
+}
+
 // El acceso pasa por login y selección visible de sede; la fixture conserva esa sesión real y cada prueba abre un contexto independiente.
 export async function signInAsQaOperator(page: Page) {
   await page.goto('/login')
