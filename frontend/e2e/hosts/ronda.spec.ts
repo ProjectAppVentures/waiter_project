@@ -723,17 +723,23 @@ test('la consola vive en platform. y sin sesión manda al inicio universal del d
 type VisitaWT133 = { sesion: Session; comensal: { id: string } }
 
 async function abrirVisitaWT133(page: Page, ruta: string) {
-  const apertura = page.waitForResponse(r => r.request().method() === 'POST' && r.url() === MENU + '/api/v1/sesiones/')
-  const lectura = page.waitForResponse(r => {
-    const url = new URL(r.url())
-    return r.request().method() === 'GET' && url.origin === MENU && /^\/api\/v1\/sesiones\/[^/]+\/carrito\/$/.test(url.pathname)
+  const base = MENU + '/api/v1/sesiones/'
+  const apertura = page.waitForResponse(r => r.request().method() === 'POST' && r.url() === base).then(async r => {
+    expect(r.status()).toBe(201)
+    return await r.json() as VisitaWT133
   })
-  const [respuesta, carrito, documento] = await Promise.all([apertura, lectura, page.goto(MENU + ruta)])
+  const lectura = page.waitForResponse(async r => {
+    if (r.request().method() !== 'GET' || !r.url().startsWith(base) || !r.url().endsWith('/carrito/')) return false
+    const { sesion } = await apertura
+    return r.url() === base + sesion.id + '/carrito/'
+  }).then(async r => {
+    expect(r.status()).toBe(200)
+    return await r.json() as Cart
+  })
+  const [visita, cart, documento] = await Promise.all([
+    apertura, lectura, page.goto(MENU + ruta, { waitUntil: 'domcontentloaded' }),
+  ])
   expect(documento?.status()).toBe(200)
-  expect(respuesta.status()).toBe(201)
-  expect(carrito.status()).toBe(200)
-  const visita = await respuesta.json() as VisitaWT133
-  const cart = await carrito.json() as Cart
   expect(cart.sesion).toBe(visita.sesion.id)
   return { visita, cart }
 }
@@ -837,9 +843,14 @@ testPortada('WT-133 · recupera al dueño y permite retirar su borrador tras vol
     } finally {
       await comensal.context().setOffline(false)
     }
-    const recuperada = comensal.waitForResponse(r => r.request().method() === 'GET' && r.url() === baseSesion + '/carrito/')
-    await comensal.reload()
-    expect(await (await recuperada).json()).toMatchObject({ mio: 14000, lineas: borrador.lineas })
+    const [recuperada] = await Promise.all([
+      comensal.waitForResponse(r => r.request().method() === 'GET' && r.url() === baseSesion + '/carrito/').then(async r => ({
+        estado: r.status(), cart: await r.json() as Cart,
+      })),
+      comensal.reload({ waitUntil: 'domcontentloaded' }),
+    ])
+    expect(recuperada.estado).toBe(200)
+    expect(recuperada.cart).toMatchObject({ mio: 14000, lineas: borrador.lineas })
     await expect(eliminar).toBeEnabled()
     const [baja] = await Promise.all([
       comensal.waitForResponse(r => r.request().method() === 'DELETE' && r.url() === lineaUrl),
@@ -857,7 +868,7 @@ testPortada('WT-133 · recupera al dueño y permite retirar su borrador tras vol
     await testInfo.attach('wt-133-continuidad.json', {
       body: JSON.stringify({
         visita: original.visita, primeraVista: retorno.cart, controlA2: visitaA2.cart, otraMesa: otraMesa.cart,
-        b1: datosB1.contexto.restaurante.slug, controlAjeno: contraste.cart, recuperada: (await recuperada).status(),
+        b1: datosB1.contexto.restaurante.slug, controlAjeno: contraste.cart, recuperada: recuperada.estado,
         retiro: baja.status(), antes, despues: desp,
       }), contentType: 'application/json',
     })

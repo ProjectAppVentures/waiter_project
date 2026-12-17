@@ -109,13 +109,17 @@ it('descarta favoritos que llegan después de abandonar la cuenta o la sede', as
 
 // Falla si una sesión abierta tarde reemplaza la visita de una mesa elegida después.
 it('descarta una apertura de sesión cuando el comensal ya cambió de mesa', async () => {
+  const vigente = { ...sesion, id: 'visita-otra-mesa', mesa: 7 }
   let terminar!: (value: Awaited<ReturnType<typeof api.openSession>>) => void
-  jest.mocked(api.openSession).mockImplementation(() => new Promise(resolve => { terminar = resolve }))
+  jest.mocked(api.openSession)
+    .mockImplementationOnce(() => new Promise(resolve => { terminar = resolve }))
+    .mockResolvedValueOnce({ sesion: vigente, comensal: { id: 'beto' } })
   const pendiente = useDinerStore.getState().ensureSession()
   useDinerStore.setState({ keys: { ...claves, token: 'OTRA' } })
+  expect(await useDinerStore.getState().ensureSession()).toEqual(vigente)
   terminar({ sesion, comensal: { id: 'ana' } })
   expect(await pendiente).toBeNull()
-  expect(useDinerStore.getState().session).toBeNull()
+  expect(useDinerStore.getState().session).toEqual(vigente)
 })
 
 // Falla si una entrada lenta de otro local reemplaza la carta que el comensal acaba de abrir.

@@ -1,7 +1,10 @@
+"""Regresiones del contrato del carrito a través de la API del comensal."""
+
 import pytest
 from django.urls import reverse
 
-from experience_app.models import CartLine, Order as DinerOrder
+from experience_app.models import CartLine
+from experience_app.models import Order as DinerOrder
 from experience_app.models.payment import PaymentAttempt
 from sales.models import CashMove, Order, Payment
 from tables.models import Floor, Table
@@ -44,6 +47,7 @@ def _enter_table(client, payload):
 @pytest.mark.django_db
 # Falla si volver a A1 conserva la mesa y el plato, pero pierde el dueño, el subtotal o la retirada.
 def test_wt133_returns_to_same_diner_and_removes_its_draft(api_client, catalog_stub):
+    """Retoma el borrador del mismo comensal y lo retira desde la mesa original."""
     a2 = Restaurant.objects.get(organization__slug='burger-house', slug='laureles')
     other_site = Table.objects.create(floor=Floor.objects.create(restaurant=a2, name='Salón A2'),
                                       number=11, token='QA133A2')

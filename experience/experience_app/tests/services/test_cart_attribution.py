@@ -1,3 +1,5 @@
+"""Pruebas de atribución, edición y continuidad del carrito de mesa."""
+
 from dataclasses import replace
 
 import pytest
@@ -41,6 +43,7 @@ def test_only_the_owner_can_change_a_line(two_diners):
 ])
 # Falla si una visita no elegible o ambigua se apropia de un borrador al abrir la mesa.
 def test_wt133_does_not_reassign_a_draft_without_unique_anonymous_continuity(control):
+    """Conserva al dueño persistido si el linaje anónimo no permite elegir un comensal."""
     destination, owner = open_session(TABLE, None)
     expected = add_line(destination, owner, LIMONADA, qty=1)
     origin = replace(TABLE, venue_slug='laureles', table_token='LAURELES', table_number=11, table_id=11)
