@@ -22,6 +22,10 @@ NEW_TESTS = {
         'frontend/diner/lib/stores/__tests__/dinerStore.flujos.test.ts',
         'frontend/diner/components/smart/__tests__/SmartOrder.flujos.test.tsx',
         'frontend/e2e/hosts/ronda.spec.ts',
+        'experience/notifications/tests/views/test_notifications.py',
+        'frontend/components/notifications/__tests__/NotificationPopover.test.tsx',
+        'frontend/lib/services/__tests__/notifications.test.ts',
+        'frontend/e2e/avisos/ronda.spec.ts',
     ],
     'qa/wt-qa-20261214': [
         'frontend/components/kit/__tests__/SettingsModal.test.tsx',

@@ -56,3 +56,11 @@ Las líneas y sus permisos se calculan con ese comensal. El store descarta las
 lecturas del carrito que llegan después de abandonar su contexto. El acumulativo
 #73 conserva WT-132 y el registro de pruebas de métricas de main. La reprueba de
 producto sigue la admisión y el reparto del SHA revisado.
+
+## WT-135 · LECTURA DE AVISOS POR CUENTA
+
+La campana confirma lecturas individuales y masivas por cuenta. La API aplica
+los mismos destinatarios y sedes. MySQL registra los vínculos de lectura
+nuevos y conserva la marca histórica con la que se presentaban los avisos.
+El acumulativo #73 incorpora las dos regresiones de WT-045-C01. La réplica
+diagnóstica de WT-134 conserva el corte anterior y su devolución.

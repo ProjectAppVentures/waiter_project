@@ -1,9 +1,9 @@
 """Destinatarios y visibilidad de avisos sin cruces entre organizaciones."""
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 
 from accounts.models import Account
 from accounts.services import restaurants_for
-from .models import Notification
+from .models import Notification, NotificationRead
 
 
 def notify_outside_hours(account, restaurant, window):
@@ -20,6 +20,12 @@ def notify_outside_hours(account, restaurant, window):
 def visible_notifications(account):
     return Notification.objects.filter(organization=account.organization).filter(
         Q(recipient=account) | Q(recipient__isnull=True, restaurant__in=restaurants_for(account))).order_by('-created_at', '-id')
+
+
+def notifications_for_account(account):
+    """Añade el estado de lectura de la cuenta a los avisos que puede ver."""
+    reads = NotificationRead.objects.filter(account=account, notification_id=OuterRef('pk'))
+    return visible_notifications(account).annotate(read_by_account=Exists(reads))
 
 
 def notify_low_stock():

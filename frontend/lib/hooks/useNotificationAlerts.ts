@@ -45,14 +45,20 @@ export function useNotificationAlerts() {
     setStation('tablet')
     primed.current = false
     seen.current = new Set()
-    if (!user) { prefs.current = null; return }
-    getNotifyPrefs(user.uid).then((p) => { prefs.current = p }).catch(() => undefined)
+    prefs.current = null
+    if (!user) return
+    let current = true
+    getNotifyPrefs(user.uid).then((p) => { if (current) prefs.current = p }).catch(() => undefined)
     void refresh().then(() => {
+      if (!current) return
       useNotificationStore.getState().items.forEach((n) => seen.current.add(n.id))
       primed.current = true
     })
     const id = setInterval(() => void poll(), busUp ? POLL_WITH_BUS_MS : POLL_MS)
-    return () => clearInterval(id)
+    return () => {
+      current = false
+      clearInterval(id)
+    }
   }, [user, refresh, poll, busUp])
 
   // El servidor avisa de que hay un aviso nuevo: se lee en el acto.
@@ -64,7 +70,7 @@ export function useNotificationAlerts() {
     items.forEach((n) => seen.current.add(n.id))
     if (fresh.length === 0) return
     const announce = (notices: typeof fresh) => {
-      if (!notices.length) return
+      if (!notices.length || useAuthStore.getState().user !== user) return
       const p = prefs.current, kind = notices[0].kind
       if (!p || p[SOUND_PREF[kind]]) play(SOUND[kind])
       notices.filter((n) => !p || p[POPUP[n.kind]]).slice(0, 3).forEach((n) => toast({ title: n.title, body: n.body, tone: TONE[n.kind] }))
