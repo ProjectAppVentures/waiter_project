@@ -247,3 +247,35 @@ test('WT-132 · A-07 elige y recuerda sede con el estado de caja real', {
   expect(after.attendance.every((row) => row.check_out)).toBe(true)
   expect(after.cash).toEqual(baseline.cash)
 })
+
+// Falla si el encargado puede enviar un margen fuera de rango o pierde el valor de A1 al volver a Configuración.
+test('WT-136 · E-09 impide guardar 241 minutos y conserva el margen de A1', {
+  tag: ['@outcome:failure'],
+}, async ({ page }) => {
+  const actor = cashFixture<{ email: string; password: string; a1: number }>('seed-selector')
+  const writes: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'PATCH' && path.endsWith(`/restaurants/${actor.a1}`)) writes.push(path)
+  })
+
+  await page.goto('/login')
+  await page.getByLabel('Usuario o correo', { exact: true }).fill(actor.email)
+  await page.getByLabel('Contraseña', { exact: true }).fill(actor.password)
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click()
+  await page.getByRole('list', { name: 'Restaurantes', exact: true }).getByRole('button', { name: /A1 selector QA/ }).click()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await page.goto('/configuracion')
+
+  await expect(page.getByLabel('Nombre', { exact: true })).toHaveValue('A1 selector QA')
+  const margin = page.getByRole('spinbutton', { name: 'Margen de acceso al turno (minutos)' })
+  await expect(margin).toHaveValue('30')
+  await margin.fill('241')
+  await expect(page.getByRole('button', { name: 'Guardar', exact: true })).toBeDisabled({ timeout: 5_000 })
+  await expect(margin).toHaveAttribute('aria-invalid', 'true')
+  await expect(page.getByRole('alert').filter({ hasText: /entero entre 0 y 240/ })).toBeVisible()
+
+  await page.reload()
+  await expect(margin).toHaveValue('30')
+  expect(writes).toEqual([])
+})

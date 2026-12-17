@@ -64,3 +64,10 @@ los mismos destinatarios y sedes. MySQL registra los vínculos de lectura
 nuevos y conserva la marca histórica con la que se presentaban los avisos.
 El acumulativo #73 incorpora las dos regresiones de WT-045-C01. La réplica
 diagnóstica de WT-134 conserva el corte anterior y su devolución.
+
+## WT-136 · MARGEN DE ACCESO POR SEDE
+
+Configuración valida el margen de acceso de 0 a 240 minutos enteros. La API
+rechaza una escritura inválida antes de guardar datos o revocar accesos. Un
+PATCH válido explícito mantiene la revocación de meseros y cajeros de la sede.
+La edición de contacto conserva el margen intacto, incluido un valor legado.

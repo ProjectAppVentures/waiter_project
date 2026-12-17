@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
     'qa/wt-qa-20261216-01a27f5a': [
         'experience/accounts/tests/views/test_wt132_selector_sedes.py',
+        'experience/accounts/tests/views/test_restaurant_access_margin.py',
+        'frontend/app/(waiter)/(pos)/configuracion/__tests__/page.test.tsx',
+        'frontend/components/settings/__tests__/RestaurantInfoForm.test.tsx',
+        'frontend/lib/services/__tests__/restaurantInfo.test.ts',
         'frontend/app/(waiter)/login/__tests__/page.test.tsx',
         'frontend/lib/stores/__tests__/authStore.test.ts',
         'frontend/e2e/acceso/ronda.spec.ts',

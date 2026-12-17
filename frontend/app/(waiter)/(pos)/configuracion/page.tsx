@@ -39,6 +39,9 @@ function ConfiguracionInner() {
     listPosEmployees(configId).then((e) => { if (alive) setEmployees(e) }).catch(() => { if (alive) setEmployees([]) })
     return () => { alive = false }
   }, [configId])
+  const confirmRestaurantInfo = (saved: RestaurantInfo) => {
+    setInfo((current) => current?.id === saved.id ? saved : current)
+  }
   if (!catalog) return null
   return (
     <>
@@ -56,7 +59,7 @@ function ConfiguracionInner() {
           <section aria-label={t(`sections.${section}`)} className="flex-1 min-w-0 m-4 rounded-lg border border-border flex flex-col overflow-hidden">
             <header className="h-14 px-5 flex items-center border-b border-border shrink-0"><h2 className="text-[16px] font-semibold text-ink">{t(`sections.${section}`)}</h2></header>
             <div className="flex-1 min-h-0 overflow-y-auto p-5">
-              {section === 'restaurant' && info && <RestaurantInfoForm key={info.id} initial={info} />}
+              {section === 'restaurant' && info?.id === configId && <RestaurantInfoForm key={info.id} initial={info} onSaved={confirmRestaurantInfo} />}
               {section === 'payments' && <div className="flex max-w-4xl flex-col gap-4"><PaymentMethodsList methods={methods} />
                 <p className="text-sm text-soft">La pasarela de pago y sus credenciales las configura el dueño en su consola (Pagos).</p></div>}
               {/* El equipo de este restaurante y quién cobra antes de cocina; asignar personas y permisos es de la consola del dueño. */}
