@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 
 import { expect, test as base, type BrowserContext, type Page, type Response } from '@playwright/test'
-import type { OrganizationMetrics, OrganizationModules, OrganizationOwner, PlatformUser, RestaurantMetrics } from '@/lib/services/core/platform'
+import type { OrganizationMetrics, OrganizationModules, OrganizationOwner, PlatformUser, PriceBook, RestaurantMetrics } from '@/lib/services/core/platform'
 
 import { expectNoHorizontalDocumentOverflow, expectReachable, qaApi, signInAsQaOperator } from '../helpers/ronda'
 import { test as ownerTest } from '../helpers/rondaFixture'
@@ -445,7 +445,8 @@ test('WT-131 · concilia sede y periodo con Plataforma y MySQL', {
       if (role === 'admin') expect(String(user.id)).toBe(String(fixture.admin.id))
 
       await actorPage.clock.setFixedTime(new Date('2026-12-15T16:00:00Z'))
-      await actorPage.goto('/platform/metricas')
+      await actorPage.goto('/platform')
+      await actorPage.getByRole('link', { name: 'Métricas', exact: true }).click()
       await actorPage.getByRole('button', { name: 'Mes pasado', exact: true }).click()
       const client = actorPage.getByRole('link', { name: fixture.name, exact: true })
       await expect(client).toHaveAttribute('href', href)
@@ -512,7 +513,11 @@ test('WT-131 · concilia sede y periodo con Plataforma y MySQL', {
     const otherPanel = page.getByRole('region', { name: 'Métricas del cliente', exact: true })
     await expect(otherPanel.getByLabel('Sede').locator('option')).toHaveText(['Todas las sedes', externa.name])
     await expect(otherPanel.locator('dd')).toHaveText(['$ 50.000', '1', '$ 50.000'])
-    await page.goto('/platform/clientes/' + fixture.other + '?period=last&from=2026-02-30&to=2026-02-30')
+    const invalidPeriod = new URL(page.url())
+    invalidPeriod.searchParams.set('period', 'last')
+    invalidPeriod.searchParams.set('from', '2026-02-30')
+    invalidPeriod.searchParams.set('to', '2026-02-30')
+    await page.goto(invalidPeriod.href)
     await expect(otherPanel.getByLabel('Periodo')).toHaveValue('month')
     await expect(otherPanel.locator('dd')).toHaveText(['$ 50.000', '1', '$ 50.000'])
 
@@ -530,5 +535,115 @@ test('WT-131 · concilia sede y periodo con Plataforma y MySQL', {
     })
   } finally {
     await Promise.all([adminContext.close(), posContext.close()])
+  }
+})
+
+// Falla si Opera o Administra no pueden filtrar Precios, o si guardar con el filtro activo pierde tarifas ocultas.
+test('WT-137 · Opera y Administra filtran Precios y Administra guarda con el filtro activo', {
+  tag: ['@outcome:success'],
+}, async ({ page, browser, baseURL }, testInfo) => {
+  test.setTimeout(120_000)
+  const api = '/experience/api/platform/v1'
+  const pricing = api + '/settings/pricing'
+  const readPrices = async (actorPage: Page): Promise<PriceBook> => {
+    const response = await actorPage.request.get(pricing)
+    expect(response.status()).toBe(200)
+    return response.json()
+  }
+  const catalog = await readPrices(page)
+  const { admin } = metricsFixture<MetricsFixture>('seed')
+  const identities: { id: PlatformUser['id']; role: PlatformUser['role']; name: string }[] = []
+  const adminContext = await browser.newContext({
+    baseURL, viewport: { width: 1440, height: 900 }, storageState: { cookies: [], origins: [] },
+  })
+  try {
+    const adminPage = await adminContext.newPage()
+    await adminPage.goto('/login')
+    await submitLogin(adminPage, admin)
+    await adminPage.getByLabel('Código de verificación', { exact: true }).fill(admin.backup)
+    await adminPage.getByRole('button', { name: 'Verificar y entrar', exact: true }).click()
+    await expect(adminPage).toHaveURL(/\/platform$/)
+
+    for (const [actorPage, role] of [[page, 'operator'], [adminPage, 'admin']] as const) {
+      const auth = await actorPage.request.get(api + '/auth/me')
+      expect(auth.status()).toBe(200)
+      const { user }: { user: PlatformUser } = await auth.json()
+      expect(user.role).toBe(role)
+      if (role === 'admin') expect(String(user.id)).toBe(String(admin.id))
+      const identity = role === 'admin' ? 'Administra' : 'Opera'
+      identities.push({ id: user.id, role, name: user.name })
+      const writes: string[] = []
+      actorPage.on('request', (request) => {
+        if (request.method() === 'PATCH' && new URL(request.url()).pathname === pricing) writes.push(request.url())
+      })
+      await actorPage.goto('/platform')
+      await actorPage.getByRole('link', { name: 'Precios', exact: true }).click()
+
+      const search = actorPage.getByRole('searchbox', { name: 'Buscar tarifa' })
+      const monthly = actorPage.getByLabel('Precio por local al mes ($)', { exact: true })
+      const unit = actorPage.getByLabel('Asistente de WhatsApp · por pedido ($)', { exact: true })
+      await expect(search).toBeEnabled()
+      await search.fill('  PRECIO POR LOCAL  ')
+      await expect(monthly).toHaveValue(String(catalog.local_monthly))
+      await expect(unit).toHaveCount(0)
+      const save = actorPage.getByRole('button', { name: 'Guardar precios', exact: true })
+      if (role === 'operator') {
+        await expect(monthly).toBeDisabled()
+        await expect(save).toHaveCount(0)
+      } else {
+        await expect(monthly).toBeEnabled()
+        await expect(save).toBeEnabled()
+      }
+
+      await search.fill('Tarifa QA inexistente')
+      await expect(actorPage.getByRole('status')).toHaveText('No se encontraron tarifas.')
+      await expect(monthly).toHaveCount(0)
+      await search.clear()
+      await expect(unit).toBeVisible()
+      await actorPage.reload()
+      await expect(monthly).toHaveValue(String(catalog.local_monthly))
+      expect(await readPrices(actorPage)).toEqual(catalog)
+      expect(writes).toEqual([])
+      console.info(`WT-137 · ${identity} · actor ${user.id} · filtro verificado con cero PATCH`)
+    }
+    expect(identities[0].id).not.toBe(identities[1].id)
+
+    const search = adminPage.getByRole('searchbox', { name: 'Buscar tarifa' })
+    const monthly = adminPage.getByLabel('Precio por local al mes ($)', { exact: true })
+    const unit = adminPage.getByLabel('Asistente de WhatsApp · por pedido ($)', { exact: true })
+    const filter = 'Precio por local'
+    const edited = { ...catalog, local_monthly: catalog.local_monthly + 1000 }
+    await search.fill(filter)
+    await expect(unit).toHaveCount(0)
+    await monthly.fill(String(edited.local_monthly))
+    let savedStatus: number
+    try {
+      const savedResponse = adminPage.waitForResponse((response) =>
+        response.request().method() === 'PATCH' && new URL(response.url()).pathname === pricing)
+      await adminPage.getByRole('button', { name: 'Guardar precios', exact: true }).click()
+      const saved = await savedResponse
+      savedStatus = saved.status()
+      expect(savedStatus).toBe(200)
+      expect(saved.request().postDataJSON()).toEqual(edited)
+      await expect(adminPage.getByRole('status')).toHaveText('Lista de precios guardada. Los clientes «Estándar» la toman desde el próximo periodo.')
+      await expect(search).toHaveValue(filter)
+      await expect(unit).toHaveCount(0)
+      expect(await readPrices(adminPage)).toEqual(edited)
+      console.info(`WT-137 · Administra · actor ${identities[1].id} · guardado con «${filter}» activo · HTTP ${savedStatus}`)
+    } finally {
+      const restored = await adminPage.request.patch(pricing, { data: { local_monthly: catalog.local_monthly } })
+      expect(restored.status()).toBe(200)
+      expect(await readPrices(adminPage)).toEqual(catalog)
+    }
+    await testInfo.attach('WT-137 · identidades, filtro, guardado y restitución', {
+      body: JSON.stringify({
+        identities, filter, http: savedStatus,
+        originalPrice: catalog.local_monthly, persistedPrice: edited.local_monthly,
+        hiddenTariffsPreserved: true, restored: true,
+      }),
+      contentType: 'application/json',
+    })
+  } finally {
+    await adminContext.close()
   }
 })

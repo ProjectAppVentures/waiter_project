@@ -15,6 +15,9 @@ NEW_TESTS = {
     'qa/wt-qa-20261216-01a27f5a': [
         'experience/accounts/tests/views/test_wt132_selector_sedes.py',
         'experience/accounts/tests/views/test_restaurant_access_margin.py',
+        'experience/tenancy/tests/test_precios_recargas.py',
+        'frontend/components/platform/__tests__/pricing.test.tsx',
+        'frontend/e2e/consolas/ronda.spec.ts',
         'frontend/app/(waiter)/(pos)/configuracion/__tests__/page.test.tsx',
         'frontend/components/settings/__tests__/RestaurantInfoForm.test.tsx',
         'frontend/lib/services/__tests__/restaurantInfo.test.ts',
