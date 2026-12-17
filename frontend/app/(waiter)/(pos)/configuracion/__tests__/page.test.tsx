@@ -12,7 +12,15 @@ jest.mock('@/lib/services/restaurantInfo', () => ({ getRestaurantInfo: jest.fn()
 jest.mock('@/lib/services/settings', () => ({ listPaymentMethods: jest.fn() }))
 jest.mock('@/lib/services/employees', () => ({ listPosEmployees: jest.fn() }))
 // Los formularios tienen sus propias pruebas; aquí basta ver qué datos reciben y en qué pestaña aparecen.
-jest.mock('@/components/settings/RestaurantInfoForm', () => ({ RestaurantInfoForm: ({ initial }: { initial: RestaurantInfo }) => <p>{`Local ${initial.name}`}</p> }))
+jest.mock('@/components/settings/RestaurantInfoForm', () => ({
+  RestaurantInfoForm: ({ initial, onSaved }: { initial: RestaurantInfo; onSaved: (saved: RestaurantInfo) => void }) => (
+    <>
+      <p>{`Local ${initial.name}`}</p>
+      <p>{`Margen ${initial.accessMargin}`}</p>
+      <button type="button" onClick={() => onSaved({ ...initial, accessMargin: 240 })}>Confirmar margen</button>
+    </>
+  ),
+}))
 jest.mock('@/components/settings/KitSettingsForms', () => ({
   PaymentMethodsList: ({ methods }: { methods: { name: string }[] }) => <ul aria-label="Medios">{methods.map((m) => <li key={m.name}>{m.name}</li>)}</ul>,
   UsersForm: ({ employees }: { employees: PosEmployee[] }) => <ul aria-label="Equipo">{employees.map((e) => <li key={e.id}>{e.name}</li>)}</ul>,
@@ -39,8 +47,8 @@ it('sin restaurante no pinta ni consulta nada', () => {
   useCatalogStore.setState({ catalog: null })
   const { container } = render(page)
   expect(container).toBeEmptyDOMElement()
-  expect(getRestaurantInfo).not.toHaveBeenCalled()
-  expect(listPosEmployees).not.toHaveBeenCalled()
+  expect(getRestaurantInfo).toHaveBeenCalledTimes(0)
+  expect(listPosEmployees).toHaveBeenCalledTimes(0)
 })
 
 // Falla si la pestaña inicial no es la del restaurante con los datos de este local, o si las pestañas no muestran su
@@ -68,6 +76,21 @@ it('muestra cada sección del restaurante en su pestaña', async () => {
 
   fireEvent.click(tab('Pantalla y sonido'))
   expect(screen.getByText('Densidad y estación')).toBeInTheDocument()
+})
+
+// Falla si al reabrir Restaurante reaparece el margen anterior o el valor guardado se muestra en otra sede.
+it('al volver a Restaurante conserva el margen confirmado de la sede activa', async () => {
+  render(page)
+  expect(await screen.findByText('Margen 15')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar margen' }))
+  fireEvent.click(tab('Pantalla y sonido'))
+  fireEvent.click(tab('Restaurante'))
+  expect(screen.getByText('Margen 240')).toBeInTheDocument()
+
+  act(() => setConfig(5))
+  expect(await screen.findByText('Local Norte')).toBeInTheDocument()
+  expect(screen.getByText('Margen 15')).toBeInTheDocument()
+  expect(screen.queryByText('Margen 240')).toBeNull()
 })
 
 // Falla si un error al leer el equipo o los datos del local rompe la pantalla en vez de dejar la sección vacía.

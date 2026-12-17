@@ -77,9 +77,16 @@ const resolveTemplate = (preview: Template | null, entry: Entry | null) => previ
 export const useDinerStore = create<DinerState>((set, get) => {
   let opening: { key: string; promise: Promise<Session | null> } | null = null
   let loadSequence = 0
-  const run = async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+  const run = async <T,>(fn: () => Promise<T>, current: () => boolean = () => true): Promise<T | null> => {
     set({ busy: true, error: null })
-    try { return await fn() } catch (e) { set({ error: message(e) }); return null } finally { set({ busy: false }) }
+    try {
+      return await fn()
+    } catch (e) {
+      if (current()) set({ error: message(e) })
+      return null
+    } finally {
+      if (current()) set({ busy: false })
+    }
   }
   return {
     favorites: [], favoritesBusy: false,
@@ -149,9 +156,16 @@ export const useDinerStore = create<DinerState>((set, get) => {
       if (session) await run(async () => set({ bill: await quoteBill(session.id) }))
     },
     refreshCart: async () => {
+      const sequence = loadSequence
       const session = await get().ensureSession()
       if (!session) return
-      await run(async () => set({ cart: await getCart(session.id) }))
+      // Una respuesta de la visita abandonada tampoco vale al regresar a la misma mesa.
+      const current = () => sequence === loadSequence && get().session === session
+      if (!current()) return
+      await run(async () => {
+        const cart = await getCart(session.id)
+        if (current()) set({ cart })
+      }, current)
     },
     add: async (productId, qty, note) => {
       if (get().preview || get().draftToken !== null) { set({ error: 'Estás viendo una vista previa. Abre el menú para realizar esta acción.' }); return  }

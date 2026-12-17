@@ -1,4 +1,4 @@
-"""Prepara y coteja una mesera ficticia con caja cerrada para WT-003-C01."""
+"""Prepara y coteja las cuentas ficticias de caja y selector de la ronda de acceso."""
 import json
 import os
 import sys
@@ -20,11 +20,12 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from accounts.models import Account
-from sales.models import CashShift, Order, Payment
+from sales.models import CashMove, CashShift, Order, Payment
 from tenancy.models import Organization, Restaurant
 
 ORG = 'qa-x0'
 ACTOR_PREFIX = 'mesera.h01.'
+SELECTOR_PREFIX = 'encargada.a07.'
 
 
 @transaction.atomic
@@ -57,6 +58,45 @@ def state(account_id):
     }
 
 
+@transaction.atomic
+def seed_selector():
+    suffix = uuid4().hex[:8]
+    org = Organization.objects.get(slug=ORG)
+    other = Organization.objects.create(slug='a07-b-' + suffix, name='Organización B de QA')
+    a1 = Restaurant.objects.create(organization=org, slug='a07-a1-' + suffix, name='A1 selector QA')
+    a2 = Restaurant.objects.create(organization=org, slug='a07-a2-' + suffix, name='A2 selector QA')
+    b1 = Restaurant.objects.create(organization=other, slug='sede-b1', name='B1 selector QA')
+    username = SELECTOR_PREFIX + suffix
+    email = f'{username}@example.test'
+    password = token_urlsafe(24)
+    manager = Account.objects.create(
+        organization=org, username=username, name='Encargada A-07 QA', email=email, role='admin',
+        activated=True, password=make_password(password),
+    )
+    manager.restaurants.add(a1, a2)
+    shift = CashShift.objects.create(restaurant=a2, opened_by=manager)
+    return {'org': org.slug, 'a1': a1.pk, 'a2': a2.pk, 'b1': b1.pk, 'shiftId': shift.pk,
+            'accountId': manager.pk, 'email': email, 'password': password}
+
+
+def selector_state(account_id):
+    manager = Account.objects.get(pk=account_id, organization__slug=ORG, username__startswith=SELECTOR_PREFIX)
+    suffix = manager.username.removeprefix(SELECTOR_PREFIX)
+    b1 = Restaurant.objects.get(organization__slug='a07-b-' + suffix, slug='sede-b1')
+    venues = [*manager.restaurants.values_list('id', flat=True), b1.pk]
+    shifts = CashShift.objects.filter(restaurant_id__in=venues).order_by('id')
+    return {
+        'sessions': list(manager.sessions.order_by('id').values_list('id', flat=True)),
+        'attendance': list(manager.attendances.order_by('id').values('id', 'check_in', 'check_out')),
+        'cash': {
+            'shifts': list(shifts.values('id', 'restaurant_id', 'state', 'opening_cash')),
+            'orders': Order.objects.filter(restaurant_id__in=venues).count(),
+            'payments': Payment.objects.filter(order__restaurant_id__in=venues).count(),
+            'moves': CashMove.objects.filter(shift__in=shifts).count(),
+        },
+    }
+
+
 if __name__ == '__main__':
     db = connection.settings_dict
     if (settings.IS_PRODUCTION or db['ENGINE'] != 'django.db.backends.mysql'
@@ -65,8 +105,12 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if args == ['seed']:
         result = seed()
+    elif args == ['seed-selector']:
+        result = seed_selector()
     elif len(args) == 2 and args[0] == 'state':
         result = state(int(args[1]))
+    elif len(args) == 2 and args[0] == 'state-selector':
+        result = selector_state(int(args[1]))
     else:
-        raise SystemExit('Usa seed o state con el ID de la mesera ficticia.')
+        raise SystemExit('Usa seed o seed-selector para preparar el caso y state o state-selector con su ID.')
     print(json.dumps(result, cls=DjangoJSONEncoder))

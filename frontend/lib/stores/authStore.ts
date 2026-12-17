@@ -5,13 +5,12 @@ import { create } from 'zustand'
 import { clearStoredEmployee, type Shift } from '@/lib/domain/employees'
 import { pickRestaurant, readDeviceRestaurant, storeDeviceRestaurant, type DeviceRestaurant } from '@/lib/domain/restaurant'
 import type { AccountRole } from '@/lib/domain/roles'
-import { cacheSessionEnded, captureCacheContext, endCacheSession, isCurrentCacheContext, startCacheSession, type CacheContext } from '@/lib/offline/cache'
+import { cacheSessionEnded, captureCacheContext, endCacheSession, isCurrentCacheContext, recall, startCacheSession, type CacheContext } from '@/lib/offline/cache'
 import { openRegister as openRegisterRequest } from '@/lib/services/cashRegister'
-import { toActiveEmployee, toAuthUser, toRestaurant } from '@/lib/services/core/bridge'
+import { toAccessRestaurant, toActiveEmployee, toAuthUser, type AccessRestaurant } from '@/lib/services/core/bridge'
 import { CoreError } from '@/lib/services/core/http'
 import * as core from '@/lib/services/core/pos'
 import { enterSupport as enterSupportRequest } from '@/lib/services/core/support'
-import { type Restaurant } from '@/lib/services/restaurants'
 import type { AuthUser, PosSession } from '@/lib/services/session'
 import { getOpenSession, logout as logoutRequest } from '@/lib/services/session'
 import { useBusStore } from '@/lib/stores/busStore'
@@ -35,7 +34,7 @@ interface AuthState {
   user: AuthUser | null
   // Plan O: el restaurante que opera este dispositivo y los que la cuenta del terminal puede operar.
   restaurant: DeviceRestaurant | null
-  restaurants: Restaurant[] | null
+  restaurants: AccessRestaurant[] | null
   session: PosSession | null
   employee: ActiveEmployee | null
   // Plan W: módulos activos de la organización (consola del dueño) y por local. null: el servidor no los manda.
@@ -45,7 +44,7 @@ interface AuthState {
   support: { until: string; agent: string } | null
   hydrated: boolean
   login: (login: string, password: string) => Promise<void>
-  hydrate: () => Promise<void>
+  hydrate: (forSelector?: boolean) => Promise<void>
   enterSupport: (token: string) => Promise<void>
   // Inicio universal: cambia el pase que trae la persona desde el inicio común por su sesión en esta dirección.
   enterPass: (pass: string) => Promise<void>
@@ -59,10 +58,9 @@ interface AuthState {
 
 // Plan T: en el sistema propio entrar ya abre el turno y trae los restaurantes de la cuenta en una sola respuesta.
 function fromCore(r: core.LoginResult): Pick<AuthState, 'user' | 'restaurants' | 'restaurant' | 'employee' | 'session' | 'modules' | 'restaurantModules' | 'support'> {
-  const restaurants = r.restaurants.map(toRestaurant)
+  const restaurants = r.restaurants.map(toAccessRestaurant)
   const chosen = pickRestaurant(restaurants, readDeviceRestaurant())
   const restaurant = chosen ? { id: chosen.id, name: chosen.name } : null
-  if (restaurant) storeDeviceRestaurant(restaurant)
   const restaurantModules = r.restaurant_modules ? Object.fromEntries(Object.entries(r.restaurant_modules).map(([id, list]) => [Number(id), list])) : null
   return { user: toAuthUser(r.account), restaurants, restaurant, employee: toActiveEmployee(r), session: null, modules: r.modules ?? null, restaurantModules, support: r.support ?? null }
 }
@@ -96,9 +94,13 @@ export const useAuthStore = create<AuthState>((set, get) => {
   }
   const restore = async (result: core.LoginResult, request: ReturnType<typeof operation>) => {
     if (!active(request)) return
+    const choice = restaurantRevision
     const base = fromCore(result)
     const session = await openShiftOf(base.restaurant)
-    if (active(request)) set({ ...base, session, hydrated: true })
+    if (active(request) && choice === restaurantRevision) {
+      storeDeviceRestaurant(base.restaurant)
+      set({ ...base, session, hydrated: true })
+    }
   }
   return {
     user: null,
@@ -118,13 +120,25 @@ export const useAuthStore = create<AuthState>((set, get) => {
       startCacheSession()
       await restore(result, operation())
     },
-    hydrate: async () => {
+    hydrate: async (forSelector = false) => {
       revision += 1
       const request = operation()
       // Tras una salida, solo un acceso explícito puede abrir otra sesión; ni la caché ni una cookie sin cerrar bastan.
       if (cacheSessionEnded(request.context)) { set(anonymous); return }
-      try { await restore(await core.me(), request) }
-      catch { if (current(request)) set(anonymous) }
+      try {
+        const result = await (forSelector ? core.me({ offlineFallback: false }).catch((error: unknown) => {
+          // La caché puede conservar la identidad, pero no confirma el estado actual de caja en el selector.
+          const cached = error instanceof CoreError && error.code === 'unreachable' && active(request)
+            ? recall('auth/me', request.context)
+            : null
+          if (cached === null) throw error
+          const identity = JSON.parse(cached) as core.LoginResult
+          return { ...identity, restaurants: identity.restaurants.map(({ id, name }) => ({ id, name })) }
+        }) : core.me())
+        await restore(result, request)
+      } catch {
+        if (current(request)) set(anonymous)
+      }
     },
     enterSupport: async (token) => {
       const request = beginAccess()
@@ -152,9 +166,17 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const request = operation()
       if (!active(request)) return
       const choice = ++restaurantRevision
-      storeDeviceRestaurant(restaurant)
       const session = restaurant ? await getOpenSession(restaurant.id) : null
-      if (active(request) && choice === restaurantRevision) set({ restaurant, session })
+      if (active(request) && choice === restaurantRevision) {
+        storeDeviceRestaurant(restaurant)
+        set((state) => ({
+          restaurant,
+          session,
+          restaurants: restaurant === null
+            ? state.restaurants?.map((row) => ({ ...row, open: null })) ?? null
+            : state.restaurants,
+        }))
+      }
     },
     openRegister: async (configId, cash, notes) => {
       const request = operation()

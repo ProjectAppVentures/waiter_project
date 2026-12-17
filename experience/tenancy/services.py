@@ -30,7 +30,9 @@ def assign_values(obj, data):
         if isinstance(field, models.CharField):
             require(isinstance(value, str), 'Indica un texto válido.', 'invalid_data', 400)
             value = value.strip()
-        if isinstance(field, (models.IntegerField, models.FloatField, models.DecimalField)) and value is not None:
+        if key == 'access_margin_minutes':
+            require(type(value) is int and 0 <= value <= 240, 'El margen de acceso debe ser un entero entre 0 y 240 minutos.', 'invalid_data', 400)
+        elif isinstance(field, (models.IntegerField, models.FloatField, models.DecimalField)) and value is not None:
             require(type(value) in (int, float) and math.isfinite(value), 'Indica un número válido.', 'invalid_data', 400)
             if isinstance(field, models.IntegerField):
                 require(type(value) is int, 'Indica un número entero.', 'invalid_data', 400)
@@ -38,8 +40,6 @@ def assign_values(obj, data):
             require(value is None or isinstance(value, str), 'Indica una fecha ISO válida.', 'invalid_data', 400)
         if key in ('latitude', 'longitude') and value is not None:
             require(abs(value) <= (90 if key == 'latitude' else 180), 'Las coordenadas no son válidas.', 'invalid_data', 400)
-        if key == 'access_margin_minutes':
-            require(type(value) is int and value >= 0, 'El margen de acceso debe ser un entero no negativo.', 'invalid_data', 400)
         if key == 'plan':
             require(value != 'inicial', 'El plan inicial está reservado; usa el plan completo.', 'invalid_data', 400)
         if key == 'plan' and value not in ('completo', 'inicial'):

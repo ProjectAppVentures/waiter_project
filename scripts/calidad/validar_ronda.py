@@ -12,6 +12,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW_TESTS = {
+    'qa/wt-qa-20261216-01a27f5a': [
+        'frontend/lib/services/__tests__/ordersKit.test.ts',
+        'experience/accounts/tests/views/test_wt132_selector_sedes.py',
+        'experience/accounts/tests/views/test_restaurant_access_margin.py',
+        'experience/tenancy/tests/test_precios_recargas.py',
+        'frontend/components/platform/__tests__/pricing.test.tsx',
+        'frontend/e2e/consolas/ronda.spec.ts',
+        'frontend/app/(waiter)/(pos)/configuracion/__tests__/page.test.tsx',
+        'frontend/components/settings/__tests__/RestaurantInfoForm.test.tsx',
+        'frontend/lib/services/__tests__/restaurantInfo.test.ts',
+        'frontend/app/(waiter)/login/__tests__/page.test.tsx',
+        'frontend/lib/stores/__tests__/authStore.test.ts',
+        'frontend/e2e/acceso/ronda.spec.ts',
+        'experience/experience_app/tests/services/test_cart_attribution.py',
+        'experience/experience_app/tests/views/test_cart.py',
+        'frontend/diner/lib/stores/__tests__/dinerStore.flujos.test.ts',
+        'frontend/diner/components/smart/__tests__/SmartOrder.flujos.test.tsx',
+        'frontend/e2e/hosts/ronda.spec.ts',
+        'experience/notifications/tests/views/test_notifications.py',
+        'frontend/components/notifications/__tests__/NotificationPopover.test.tsx',
+        'frontend/lib/services/__tests__/notifications.test.ts',
+        'frontend/e2e/avisos/ronda.spec.ts',
+    ],
     'qa/wt-qa-20261214': [
         'frontend/components/kit/__tests__/SettingsModal.test.tsx',
         'frontend/components/pantry/__tests__/pantry.test.tsx',

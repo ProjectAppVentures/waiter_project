@@ -32,7 +32,7 @@ def test_h01_logout_waiter_with_closed_cash_only_closes_own_session_and_attendan
 
     assert before.status_code == 200
     assert before.data['attendance_id'] == attendance.pk
-    assert before.data['restaurants'] == [{'id': a1.pk, 'name': 'A1'}]
+    assert before.data['restaurants'] == [{'id': a1.pk, 'name': 'A1', 'cash_open': False}]
     assert attendance.check_out is None
     response = client.post(BASE+'/auth/logout')
 

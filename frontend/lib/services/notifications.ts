@@ -25,7 +25,20 @@ export async function listNotifications(uid: number | null = null): Promise<Noti
 }
 
 export const markAllRead = (): Promise<number> => (core.readAllNotifications().then(() => 0))
-export const markRead = (ids: number[]): Promise<true> => (Promise.all(ids.map((id) => core.readNotification(String(id)))).then(() => true as const))
+export class PartialNotificationReadError extends Error {
+  constructor(readonly confirmedIds: number[], readonly failure: unknown) {
+    super('La lectura de algunos avisos quedó pendiente.')
+  }
+}
+
+export async function markRead(ids: number[]): Promise<true> {
+  const results = await Promise.allSettled(ids.map((id) => core.readNotification(String(id))))
+  const rejected = results.find(result => result.status === 'rejected')
+  if (!rejected) return true
+  const confirmedIds = ids.filter((_, index) => results[index].status === 'fulfilled')
+  if (confirmedIds.length) throw new PartialNotificationReadError(confirmedIds, rejected.reason)
+  throw rejected.reason
+}
 
 export interface IngredientRequest { purchaseId: number; name: string; partnerName: string; qty: number }
 

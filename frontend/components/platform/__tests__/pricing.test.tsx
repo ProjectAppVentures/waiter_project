@@ -99,3 +99,100 @@ it('saldo de recargas y cortesías', async () => {
   await screen.findByRole('list', { name: 'Saldo de recargas' })
   expect(screen.queryByRole('button', { name: 'Dar saldo de cortesía' })).toBeNull()
 })
+
+// Falla si Precios carece de búsqueda en algún rol, filtrar permite una escritura o limpiar pierde la tarifa vigente.
+it.each(['operator', 'admin'] as const)('WT-137 filtra una tarifa presente y otra ausente con rol %s', async (role) => {
+  usePlatformStore.setState({ user: { id: '1', name: 'Ana', username: 'ana', email: '', role } })
+  jest.mocked(priceBook).mockClear()
+  jest.mocked(savePriceBook).mockClear()
+  render(<PriceBookView />)
+
+  const search = await screen.findByRole('searchbox', { name: 'Buscar tarifa' })
+  const monthly = () => screen.getByLabelText('Precio por local al mes ($)')
+  const unit = 'Asistente de WhatsApp · por pedido ($)'
+  expect(search).toBeEnabled()
+  expect(monthly()).toHaveValue(150000)
+  expect(screen.getByLabelText(unit)).toBeInTheDocument()
+
+  fireEvent.change(search, { target: { value: '  PRECIO POR LOCAL  ' } })
+  expect(monthly()).toHaveValue(150000)
+  expect(screen.queryByLabelText(unit)).not.toBeInTheDocument()
+  if (role === 'operator') {
+    expect(monthly()).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Guardar precios' })).not.toBeInTheDocument()
+  } else {
+    expect(monthly()).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Guardar precios' })).toBeEnabled()
+  }
+
+  fireEvent.change(search, { target: { value: 'Tarifa QA inexistente' } })
+  expect(screen.getByRole('status')).toHaveTextContent('No se encontraron tarifas.')
+  expect(screen.queryByLabelText('Precio por local al mes ($)')).not.toBeInTheDocument()
+
+  fireEvent.change(search, { target: { value: '' } })
+  expect(monthly()).toHaveValue(150000)
+  expect(screen.getByLabelText(unit)).toBeInTheDocument()
+  expect(priceBook).toHaveBeenCalledTimes(1)
+  expect(savePriceBook).not.toHaveBeenCalled()
+})
+
+// Falla si Guardar desde un filtro edita otro índice o pierde tarifas de planes y paquetes que quedaron ocultos.
+it('WT-137 guarda las tarifas elegidas y conserva el catálogo oculto', async () => {
+  const secondPlan = { key: 'pro', name: 'WhatsApp Pro', monthly_price: 70000, included: { pedido_asistente: 300 } }
+  const secondPack = { ...book.recharge_packs[0], key: 'pedidos_500', name: 'Paquete Quinientos', quantity: 500, price: 220000 }
+  const catalog = { ...book, whatsapp_plans: [...book.whatsapp_plans, secondPlan], recharge_packs: [...book.recharge_packs, secondPack] }
+  jest.mocked(priceBook).mockResolvedValueOnce(catalog)
+  jest.mocked(savePriceBook).mockClear().mockImplementation(async (body) => body as PriceBook)
+  render(<PriceBookView />)
+  const search = await screen.findByRole('searchbox', { name: 'Buscar tarifa' })
+
+  fireEvent.change(search, { target: { value: 'WhatsApp Pro' } })
+  const plans = screen.getByRole('region', { name: 'Planes del asistente de WhatsApp' })
+  expect(within(plans).getByLabelText('Nombre del plan')).toHaveValue(secondPlan.name)
+  fireEvent.change(within(plans).getByLabelText('Precio mensual ($)'), { target: { value: '71000' } })
+
+  fireEvent.change(search, { target: { value: 'Paquete Quinientos' } })
+  const packs = screen.getByRole('region', { name: 'Paquetes de recarga' })
+  expect(within(packs).getByLabelText('Nombre del paquete')).toHaveValue(secondPack.name)
+  fireEvent.change(within(packs).getByLabelText('Precio ($)'), { target: { value: '230000' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Guardar precios' }))
+
+  expect(await screen.findByRole('status')).toHaveTextContent('Lista de precios guardada.')
+  expect(savePriceBook).toHaveBeenCalledWith({
+    ...catalog,
+    whatsapp_plans: [book.whatsapp_plans[0], { ...secondPlan, monthly_price: 71000 }],
+    recharge_packs: [book.recharge_packs[0], { ...secondPack, price: 230000 }],
+  })
+})
+
+// Falla si renombrar una tarifa filtrada elimina el campo activo o si limpiar pierde el borrador.
+it('WT-137 mantiene visible el plan mientras se renombra y conserva el borrador al limpiar', async () => {
+  render(<PriceBookView />)
+  const search = await screen.findByRole('searchbox', { name: 'Buscar tarifa' })
+  fireEvent.change(search, { target: { value: 'Inicial' } })
+  const name = screen.getByLabelText('Nombre del plan')
+  fireEvent.focus(name)
+  fireEvent.change(name, { target: { value: 'Esencial' } })
+  expect(screen.getByLabelText('Nombre del plan')).toHaveValue('Esencial')
+  fireEvent.blur(name)
+  expect(screen.getByRole('status')).toHaveTextContent('No se encontraron tarifas.')
+
+  fireEvent.change(search, { target: { value: '' } })
+  expect(screen.getByLabelText('Nombre del plan')).toHaveValue('Esencial')
+})
+
+// Falla si agregar bajo un filtro esconde la fila nueva o si quitar una fila filtrada toca otro plan.
+it('WT-137 permite agregar y quitar planes sin alterar el índice de la fila filtrada', async () => {
+  render(<PriceBookView />)
+  const search = await screen.findByRole('searchbox', { name: 'Buscar tarifa' })
+  fireEvent.change(search, { target: { value: 'Inicial' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Agregar plan' }))
+  expect(search).toHaveValue('')
+  const [, added] = screen.getAllByLabelText('Nombre del plan')
+  fireEvent.change(added, { target: { value: 'Pro WhatsApp' } })
+
+  fireEvent.change(search, { target: { value: 'Pro WhatsApp' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Quitar el plan Pro WhatsApp' }))
+  fireEvent.change(search, { target: { value: '' } })
+  expect(screen.getByLabelText('Nombre del plan')).toHaveValue('Inicial')
+})

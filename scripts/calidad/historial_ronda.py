@@ -1,11 +1,13 @@
-"""Fixture MySQL de la cuenta, el pago simulado y los testigos de WT-123."""
+"""Datos ficticios de MySQL para las lecturas de Historial de WT-123 y WT-138."""
 
 import json
 import os
 import sys
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from secrets import token_urlsafe
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'experience'))
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'experience_project.settings')
@@ -18,19 +20,22 @@ from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection, transaction
+from django.utils import timezone
 
 from accounts.models import Account
 from billing.models import SalesDocument
 from catalog.models import Product, Tax
 from inventory.models import StockMove
-from sales.models import CashMove, CashShift, Order, OrderLine, Payment, PaymentMethod, Refund
+from sales.models import CashMove, CashShift, Order, OrderLine, Payment, PaymentMethod, Refund, RefundPayment
 from sales.policy import default_role_policy
 from sales.reading import order_dict, orders
-from sales.services import add_payment, create_order, pay, recalculate, seed_restaurant
+from sales.refunds import create_refund
+from sales.services import add_payment, create_order, methods_for, pay, recalculate, seed_restaurant
 from tables.models import Table
 from tenancy.models import Organization, Restaurant
 
 PREFIX = 'qa-wt123-'
+DATED_PREFIX = 'qa-wt138-'
 REFERENCE = 'QA-WT022-C07-0001'
 C07_TOTALS = {'subtotal': 20000, 'tax': 2280, 'tip': 2000, 'total': 24280}
 
@@ -39,11 +44,11 @@ def require_test_database():
     db = connection.settings_dict
     if (settings.IS_PRODUCTION or settings.IS_STAGING or db['ENGINE'] != 'django.db.backends.mysql'
             or db['HOST'] != '127.0.0.1' or not db['NAME'].startswith('test_waiter_qa_')):
-        raise SystemExit('WT-123 requiere el MySQL local y aislado de la ronda.')
+        raise SystemExit('Historial requiere el MySQL local y aislado de la ronda.')
 
 
-def actor(org, role, name, venue):
-    login = f'{role}.{org.slug}'
+def actor(org, role, name, venue, *, suffix=''):
+    login = f'{role}.{org.slug}{suffix}'
     password = token_urlsafe(24)
     account = Account.objects.create(
         organization=org, username=login, name=name, role=role, active=True, activated=True,
@@ -157,6 +162,82 @@ def snapshot(slug, order_id):
     }
 
 
+def paid_and_refunded(restaurant, account, label, amount, occurred):
+    reference = f'DEV-WT138-{label}'
+    shift = CashShift.objects.create(
+        restaurant=restaurant, opened_by=account, opened_at=occurred - timedelta(minutes=20),
+    )
+    dish = Product.objects.create(
+        organization=restaurant.organization, name=f'Plato histórico {label}', kind='dish', price=amount,
+    )
+    order = order_at(restaurant, account, [dish], 'takeout', reference)
+    method = methods_for(restaurant.organization, restaurant).get(type='cash')
+    add_payment(order, account, {
+        'method_id': method.pk, 'amount': amount, 'received': amount, 'reference': reference,
+        'request_key': str(uuid4()),
+    })
+    pay(order, account)
+    reason = f'Motivo ficticio de devolución {label}'
+    refund, updated = create_refund(account, order.pk, {
+        'lines': [{'line_id': order.lines.get().pk, 'qty': 1}], 'tip': 0,
+        'payments': [{'method_id': method.pk, 'amount': amount}],
+        'reason': reason, 'restock': False, 'request_key': str(uuid4()),
+    })
+    assert updated.refunded == refund.total == amount
+    assert order.shift_id == refund.shift_id == shift.pk
+    Order.objects.filter(pk=order.pk).update(created_at=occurred, paid_at=occurred)
+    order.payments.update(created_at=occurred)
+    Refund.objects.filter(pk=refund.pk).update(created_at=occurred)
+    return {
+        'restaurant': restaurant.pk, 'order': order.pk, 'number': order.number, 'shift': shift.pk,
+        'payment': order.payments.get().pk, 'refund': refund.pk, 'reason': reason, 'amount': amount,
+    }
+
+
+@transaction.atomic
+def seed_wt138():
+    """Prepara dos días locales y una organización ajena antes de tomar el corte de lectura."""
+    slug = DATED_PREFIX + uuid4().hex[:10]
+    org = Organization.objects.create(slug=slug, name='Historial WT-138 A', status='active', timezone='America/Bogota')
+    other = Organization.objects.create(slug=slug + '-b', name='Historial WT-138 B', status='active', timezone=org.timezone)
+    a1, a2, b1 = (venue(org, 'a1', 'Local A1 WT-138'), venue(org, 'a2', 'Local A2 WT-138'),
+                  venue(other, 'b1', 'Local B1 WT-138'))
+    admin_a1, login_a1 = actor(org, 'admin', 'Encargado A1 WT-138', a1, suffix='.a1')
+    admin_a2, login_a2 = actor(org, 'admin', 'Encargado A2 WT-138', a2, suffix='.a2')
+    owner_b1, _ = actor(other, 'owner', 'Dueño B1 WT-138', b1)
+    _, blocked = actor(org, 'cashier', 'Cajero sin Historial WT-138', a1)
+    local_now = timezone.now().astimezone(ZoneInfo(org.timezone))
+    today = local_now.date()
+    yesterday = today - timedelta(days=1)
+    current = min(local_now, datetime.combine(today, time(1), local_now.tzinfo))
+    previous = datetime.combine(yesterday, time(1), local_now.tzinfo)
+    return {
+        'org': slug, 'today': today, 'yesterday': yesterday, 'blocked': blocked,
+        'a1': {**paid_and_refunded(a1, admin_a1, 'A1', 12000, current), 'actor': login_a1},
+        'a2': {**paid_and_refunded(a2, admin_a2, 'A2', 8000, previous), 'actor': login_a2},
+        'b1': paid_and_refunded(b1, owner_b1, 'B1', 30000, current),
+    }
+
+
+def snapshot_wt138(slug):
+    """Lee filas y efectos de las organizaciones ficticias de WT-138."""
+    if not slug.startswith(DATED_PREFIX):
+        raise SystemExit('WT-138 sólo lee sus organizaciones ficticias.')
+    orgs = Organization.objects.filter(slug__in=[slug, slug + '-b'])
+    scope = {'organization__in': orgs}
+    return {
+        'orders': [dict(order_dict(order), restaurant=order.restaurant_id, shift=order.shift_id)
+                   for order in orders().filter(**scope).order_by('pk')],
+        'payments': list(Payment.objects.filter(**scope).order_by('pk').values()),
+        'refunds': list(Refund.objects.filter(**scope).order_by('pk').values()),
+        'refund_payments': list(RefundPayment.objects.filter(refund__organization__in=orgs).order_by('pk').values()),
+        'shifts': list(CashShift.objects.filter(restaurant__organization__in=orgs).order_by('pk').values()),
+        'cash_moves': list(CashMove.objects.filter(shift__restaurant__organization__in=orgs).order_by('pk').values()),
+        'documents': list(SalesDocument.objects.filter(**scope).order_by('pk').values()),
+        'stock_moves': list(StockMove.objects.filter(**scope).order_by('pk').values()),
+    }
+
+
 if __name__ == '__main__':
     require_test_database()
     args = sys.argv[1:]
@@ -164,6 +245,10 @@ if __name__ == '__main__':
         data = seed()
     elif len(args) == 3 and args[0] == 'read':
         data = snapshot(args[1], int(args[2]))
+    elif args == ['seed-wt138']:
+        data = seed_wt138()
+    elif len(args) == 2 and args[0] == 'read-wt138':
+        data = snapshot_wt138(args[1])
     else:
-        raise SystemExit('Usa seed o read con organización y pedido ficticios.')
+        raise SystemExit('Usa seed o read para WT-123, o seed-wt138 y read-wt138 para la consulta por fecha.')
     print(json.dumps(data, cls=DjangoJSONEncoder, ensure_ascii=False))

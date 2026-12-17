@@ -17,6 +17,22 @@ it('consulta ventas con su mesa', async () => {
  expect((await listHistoryOrders(() => null))[0]).toMatchObject({ tableNumber: 8, state: 'paid' })
  expect(m).toHaveBeenCalledWith('sales/orders?restaurant_id=1&limit=200')
 })
+// Falla si Historial pierde la sede explícita, las fechas elegidas o su límite al llamar al API.
+it('WT-138 consulta Hoy sin fechas y envía el rango inclusivo de la sede elegida', async () => {
+  m.mockResolvedValue({ orders: [coreOrder({ id: 3, state: 'paid', refunded: 8000 })] })
+
+  await listHistoryOrders(() => null, undefined, undefined, 2)
+  const [order] = await listHistoryOrders(() => null, undefined, { from: '2026-12-15', to: '2026-12-16' }, 2)
+  await listHistoryOrders(() => null, 5)
+
+  expect(m.mock.calls).toEqual([
+    ['sales/orders?restaurant_id=2&limit=200'],
+    ['sales/orders?restaurant_id=2&from=2026-12-15&to=2026-12-16&limit=200'],
+    ['sales/orders?restaurant_id=1&limit=5'],
+  ])
+  expect(order).toMatchObject({ id: 3, state: 'paid', refunded: 8000 })
+})
+
 // Falla si se recalculan las cifras de la cuenta o se descartan los pagos del pedido de Historial.
 it('WT-123 conserva el subtotal, la propina, el cambio y los pagos persistidos', async () => {
  const card = { id: 31, method_id: 8, method: 'Datáfono QA', amount: 24280, received: null,

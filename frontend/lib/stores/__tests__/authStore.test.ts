@@ -12,6 +12,11 @@ jest.mock('@/lib/services/session', () => ({ getOpenSession: jest.fn(), logout: 
 jest.mock('@/lib/services/cashRegister', () => ({ openRegister: jest.fn() }))
 jest.mock('@/lib/services/core/support', () => ({ enterSupport: jest.fn() }))
 const result: core.LoginResult = { account: { id: '2', name: 'Sofía', username: 'sofia', email: null, role: 'waiter', restaurant_ids: ['1'], shift: { from: 8, to: 16 } }, attendance_id: '9', session_ends: '2026-10-02T22:30:00Z', restaurants: [{ id: '1', name: 'Poblado' }] }
+const manager: core.LoginResult = {
+ ...result,
+ account: { ...result.account, role: 'admin', restaurant_ids: ['1', '2'] },
+ restaurants: [{ id: '1', name: 'Poblado', cash_open: false }, { id: '2', name: 'Laureles', cash_open: true }],
+}
 const nextResult: core.LoginResult = { ...result, account: { ...result.account, id: '3', name: 'Mateo', username: 'mateo' }, attendance_id: '10' }
 const originalFetch = global.fetch
 function deferred<T>() {
@@ -74,6 +79,44 @@ it('recuerda la sede elegida y consulta su caja', async () => {
  await useAuthStore.getState().hydrate()
  expect(useAuthStore.getState().restaurant).toEqual({ id: 2, name: 'Laureles' }); expect(getOpenSession).toHaveBeenLastCalledWith(2)
 })
+// Falla si la sede recordada reaparece después de perder la asignación.
+it('WT-132 descarta la sede recordada ajena a las asignaciones actuales', async () => {
+ localStorage.setItem('waiter.device-restaurant', JSON.stringify({ id: 3, name: 'Sede revocada' }))
+ jest.mocked(core.me).mockResolvedValue(manager)
+ await useAuthStore.getState().hydrate(true)
+ expect(useAuthStore.getState().restaurants?.map((r) => r.id)).toEqual([1, 2])
+ expect(useAuthStore.getState().restaurant).toBeNull()
+ expect(localStorage.getItem('waiter.device-restaurant')).toBeNull()
+ expect(getOpenSession).not.toHaveBeenCalled()
+})
+
+// Falla si Cambiar presenta el estado de la visita anterior en vez de volver a leer la caja.
+it('WT-132 refresca el estado de ambas cajas al volver por Cambiar', async () => {
+ jest.mocked(core.login).mockResolvedValue(manager)
+ await useAuthStore.getState().login('sofia', 'secreta-123')
+ await useAuthStore.getState().chooseRestaurant({ id: 1, name: 'Poblado' })
+ await useAuthStore.getState().chooseRestaurant(null)
+ expect(useAuthStore.getState().restaurants?.map((r) => r.open)).toEqual([null, null])
+ jest.mocked(core.me).mockResolvedValue({
+   ...manager, restaurants: manager.restaurants.map((r) => ({ ...r, cash_open: !r.cash_open })),
+ })
+ await useAuthStore.getState().hydrate(true)
+ expect(core.me).toHaveBeenLastCalledWith({ offlineFallback: false })
+ expect(useAuthStore.getState().restaurants?.map((r) => r.open)).toEqual([true, false])
+ expect(useAuthStore.getState().employee?.attendanceId).toBe(9)
+})
+
+// Falla si, ante un corte de red, un estado de caja de la caché se presenta como confirmado.
+it('WT-132 conserva la identidad offline y deja las cajas sin confirmar', async () => {
+ remember('auth/me', JSON.stringify(manager))
+ global.fetch = jest.fn().mockRejectedValue(new TypeError('Sin red'))
+ jest.mocked(core.me).mockImplementation((options) => coreFetch<core.LoginResult>('auth/me', options))
+ await useAuthStore.getState().hydrate(true)
+ expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('auth/me'), expect.objectContaining({ cache: 'no-store' }))
+ expect(activeEmployeeId()).toBe(2)
+ expect(useAuthStore.getState().restaurants?.map((r) => r.open)).toEqual([null, null])
+})
+
 // Falla si cambiar de sede pierde el turno de la misma persona.
 it('cambia de restaurante conservando a la persona', async () => {
  await useAuthStore.getState().login('sofia', 'secreta-123')

@@ -15,6 +15,7 @@ class Notification(models.Model):
     action = models.CharField(max_length=80, blank=True, default='')
     action_done = models.BooleanField(default=False)
     low_stock_open = models.BooleanField(default=False)
+    # Estado histórico anterior a las confirmaciones por cuenta.
     read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     # Un solo aviso abierto de existencias bajas por producto y restaurante (ver tenancy.fields.only_when).
@@ -23,3 +24,15 @@ class Notification(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['restaurant', 'low_stock_product'], name='notification_low_stock_episode_unique')]
+
+
+class NotificationRead(models.Model):
+    """Confirma la lectura de un aviso para una cuenta."""
+
+    account = models.ForeignKey('accounts.Account', on_delete=models.CASCADE)
+    notification = models.ForeignKey(Notification, on_delete=models.CASCADE)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['account', 'notification'], name='notification_read_account_notice_unique'),
+        ]

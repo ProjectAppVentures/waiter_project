@@ -46,3 +46,28 @@ consultar ventas netas, pedidos cobrados y ticket promedio por sede. El
 desglose reutiliza el contrato de Plataforma y la lectura agregada existente.
 La prueba de navegador coteja los periodos y las sedes con MySQL desde Opera,
 Administra y un contexto separado del POS.
+
+
+## WT-133 · PROPIEDAD DEL BORRADOR DE COMENSAL
+
+La sesión de mesa QR recupera al mismo comensal anónimo cuando el vínculo privado
+identifica una sola asociación válida en la visita abierta de la organización.
+Las líneas y sus permisos se calculan con ese comensal. El store descarta las
+lecturas del carrito que llegan después de abandonar su contexto. El acumulativo
+#73 conserva WT-132 y el registro de pruebas de métricas de main. La reprueba de
+producto sigue la admisión y el reparto del SHA revisado.
+
+## WT-135 · LECTURA DE AVISOS POR CUENTA
+
+La campana confirma lecturas individuales y masivas por cuenta. La API aplica
+los mismos destinatarios y sedes. MySQL registra los vínculos de lectura
+nuevos y conserva la marca histórica con la que se presentaban los avisos.
+El acumulativo #73 incorpora las dos regresiones de WT-045-C01. La réplica
+diagnóstica de WT-134 conserva el corte anterior y su devolución.
+
+## WT-136 · MARGEN DE ACCESO POR SEDE
+
+Configuración valida el margen de acceso de 0 a 240 minutos enteros. La API
+rechaza una escritura inválida antes de guardar datos o revocar accesos. Un
+PATCH válido explícito mantiene la revocación de meseros y cajeros de la sede.
+La edición de contacto conserva el margen intacto, incluido un valor legado.

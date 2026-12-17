@@ -109,13 +109,17 @@ it('descarta favoritos que llegan después de abandonar la cuenta o la sede', as
 
 // Falla si una sesión abierta tarde reemplaza la visita de una mesa elegida después.
 it('descarta una apertura de sesión cuando el comensal ya cambió de mesa', async () => {
+  const vigente = { ...sesion, id: 'visita-otra-mesa', mesa: 7 }
   let terminar!: (value: Awaited<ReturnType<typeof api.openSession>>) => void
-  jest.mocked(api.openSession).mockImplementation(() => new Promise(resolve => { terminar = resolve }))
+  jest.mocked(api.openSession)
+    .mockImplementationOnce(() => new Promise(resolve => { terminar = resolve }))
+    .mockResolvedValueOnce({ sesion: vigente, comensal: { id: 'beto' } })
   const pendiente = useDinerStore.getState().ensureSession()
   useDinerStore.setState({ keys: { ...claves, token: 'OTRA' } })
+  expect(await useDinerStore.getState().ensureSession()).toEqual(vigente)
   terminar({ sesion, comensal: { id: 'ana' } })
   expect(await pendiente).toBeNull()
-  expect(useDinerStore.getState().session).toBeNull()
+  expect(useDinerStore.getState().session).toEqual(vigente)
 })
 
 // Falla si una entrada lenta de otro local reemplaza la carta que el comensal acaba de abrir.
@@ -148,4 +152,43 @@ it.each(['plantilla', 'enlace'])('impide acciones de escritura en la vista previ
   for (const servicio of [api.addBundle, api.updateLine, api.removeLine, api.callWaiter, api.requestBill, api.registerAccount, api.verifyAccount, api.logoutAccount, api.setFavorite]) expect(servicio).not.toHaveBeenCalled()
   expect(useDinerStore.getState().account).toEqual(cuenta)
   expect(useDinerStore.getState().error).toContain('vista previa')
+})
+
+
+// Falla si una lectura anterior modifica el carrito o el error después de cambiar de sede y volver.
+it.each(['éxito', 'error'])('WT-133 descarta una lectura tardía tras el retorno a A1 (%s)', async (resultado) => {
+  const sedeA2 = { ...claves, venue: 'norte', token: 'OTRA-MESA' }
+  const sesionA2 = { ...sesion, id: 'visita-a2', mesa: 11 }
+  const entrada = { contexto: { plantilla: DEFAULT_TEMPLATE }, carta: { categorias: [] } } as unknown as Entry
+  const vigente = { ...carrito, total: 11000, mio: 11000 }
+  let completar!: (valor: Cart) => void
+  let fallar!: (motivo: Error) => void
+  let iniciada!: () => void
+  const leida = new Promise<void>(resolve => { iniciada = resolve })
+  useDinerStore.setState({ session: sesion })
+  jest.mocked(api.getCart)
+    .mockImplementationOnce(() => new Promise<Cart>((resolve, reject) => {
+      completar = resolve
+      fallar = reject
+      iniciada()
+    }))
+    .mockResolvedValueOnce({ ...carrito, sesion: sesionA2.id })
+    .mockResolvedValueOnce(vigente)
+  jest.mocked(api.getEntry).mockResolvedValue(entrada)
+  jest.mocked(api.openSession)
+    .mockResolvedValueOnce({ sesion: sesionA2, comensal: { id: 'ana-a2' } })
+    .mockResolvedValueOnce({ sesion: { ...sesion }, comensal: { id: 'ana' } })
+
+  const pendiente = useDinerStore.getState().refreshCart()
+  await leida
+  await useDinerStore.getState().load(sedeA2)
+  await useDinerStore.getState().refreshCart()
+  expect(useDinerStore.getState().cart?.sesion).toBe(sesionA2.id)
+  await useDinerStore.getState().load(claves)
+  await useDinerStore.getState().refreshCart()
+  if (resultado === 'éxito') completar(carrito)
+  else fallar(new Error('Falló una lectura anterior'))
+  await pendiente
+
+  expect(useDinerStore.getState()).toMatchObject({ cart: vigente, error: null, busy: false })
 })

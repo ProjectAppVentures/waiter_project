@@ -58,6 +58,26 @@ def _open_table_session(tenant: RestaurantContext) -> TableSession | None:
     return session
 
 
+def _resume_anonymous_diner(session: TableSession, previous: Diner | None) -> Diner | None:
+    if (
+        previous is None
+        or previous.account_id is not None
+        or not previous.benefit_key
+        or previous.session.is_delivery
+        or session.is_delivery
+        or previous.session.state not in TableSession.OPEN_STATES
+        or previous.session.restaurant_slug != session.restaurant_slug
+    ):
+        return None
+
+    # El vínculo proviene del comensal de la cookie vigente. Una mesa y una clave heredada
+    # no justifican elegir un dueño si hay más de una asociación en la sesión.
+    matches = list(Diner.objects.filter(session=session, benefit_key=previous.benefit_key)[:2])
+    if len(matches) == 1 and matches[0].account_id is None:
+        return matches[0]
+    return None
+
+
 def open_session(tenant: RestaurantContext, diner_key: str | None) -> tuple[TableSession, Diner]:
     """Mesa: todos los que tocan el NFC caen en la misma sesión abierta. Domicilio: la sesión es de quien la abre."""
     diner = Diner.objects.select_related('session').filter(key=diner_key).first() if diner_key else None
@@ -71,8 +91,11 @@ def open_session(tenant: RestaurantContext, diner_key: str | None) -> tuple[Tabl
     else:
         session = TableSession.objects.create(restaurant_slug=tenant.restaurant_slug, venue_slug=tenant.venue_slug)
     if diner is None or diner.session_id != session.id:
-        # La cuenta verificada (Plan H) viaja con la cookie: otra visita es otro comensal, pero la misma persona.
         previous = diner
+        returning = _resume_anonymous_diner(session, previous)
+        if returning is not None:
+            return session, returning
+        # Una cuenta verificada se conserva al crear un comensal de la misma organización.
         diner = Diner.objects.create(session=session, account=previous.account if previous and previous.account_id and previous.account.organization_slug == tenant.restaurant_slug else None,
                                      **({'benefit_key': previous.benefit_key} if previous else {}))
     return session, diner

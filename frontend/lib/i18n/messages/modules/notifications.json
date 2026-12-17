@@ -2,6 +2,8 @@
   "title": "Notificaciones",
   "bell": "Notificaciones, {count} sin leer",
   "markAllRead": "Marcar todas como leídas",
+  "markRead": "Marcar como leído {notice}",
+  "readFailed": "No pudimos marcar el aviso como leído",
   "tabs": { "all": "Todas", "inventory": "Inventario", "kitchen": "Cocina" },
   "kind": { "inventory": "⚠️", "kitchen": "🍽️", "system": "🔔", "access": "🔒", "cash": "⚖️" },
   "empty": "Sin notificaciones por ahora.",

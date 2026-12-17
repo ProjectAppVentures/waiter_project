@@ -21,6 +21,12 @@ export const toRestaurant = (r: CoreRestaurant | { id: string | number; name: st
   open: false, salesToday: 0, ordersToday: 0,
 })
 
+export type AccessRestaurant = Omit<Restaurant, 'open'> & { open: boolean | null }
+
+export const toAccessRestaurant = (r: LoginResult['restaurants'][number]): AccessRestaurant => ({
+  ...toRestaurant(r), open: typeof r.cash_open === 'boolean' ? r.cash_open : null,
+})
+
 export const toRestaurantInfo = (r: CoreRestaurant): RestaurantInfo => ({
   id: num(r.id), name: r.name, street: r.street, city: r.city, phone: r.phone, latitude: r.latitude, longitude: r.longitude, accessMargin: r.access_margin_minutes,
 })
