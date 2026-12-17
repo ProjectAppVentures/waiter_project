@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 
 import { devices, expect, type Browser, type Page } from '@playwright/test'
 
-import type { Cart, Entry, OrganizationEntry } from '@diner/lib/types'
+import type { Cart, Entry, OrganizationEntry, Session } from '@diner/lib/types'
 
 import { QA_ORG, qaApi } from '../helpers/ronda'
 import { test } from '../helpers/rondaFixture'
@@ -717,4 +717,151 @@ test('la consola vive en platform. y sin sesión manda al inicio universal del d
   await expect(visitante).toHaveURL(`${CENTRAL}/login`)
   await expect(visitante.getByRole('button', { name: 'Entrar', exact: true })).toBeVisible()
   await visitante.context().close()
+})
+
+
+type VisitaWT133 = { sesion: Session; comensal: { id: string } }
+
+async function abrirVisitaWT133(page: Page, ruta: string) {
+  const apertura = page.waitForResponse(r => r.request().method() === 'POST' && r.url() === MENU + '/api/v1/sesiones/')
+  const lectura = page.waitForResponse(r => {
+    const url = new URL(r.url())
+    return r.request().method() === 'GET' && url.origin === MENU && /^\/api\/v1\/sesiones\/[^/]+\/carrito\/$/.test(url.pathname)
+  })
+  const [respuesta, carrito, documento] = await Promise.all([apertura, lectura, page.goto(MENU + ruta)])
+  expect(documento?.status()).toBe(200)
+  expect(respuesta.status()).toBe(201)
+  expect(carrito.status()).toBe(200)
+  const visita = await respuesta.json() as VisitaWT133
+  const cart = await carrito.json() as Cart
+  expect(cart.sesion).toBe(visita.sesion.id)
+  return { visita, cart }
+}
+
+type SaldoWT133 = {
+  saldo: Record<string, number>
+  sesion?: string
+  lineas?: { id: number; comensal: string; cantidad: number; subtotal: number; estado: string; pedido: number | null }[]
+}
+
+// Falla si volver a A1 deja la línea ajena, si una sede comparte el borrador o si retirarlo cambia el saldo comercial.
+testPortada('WT-133 · recupera al dueño y permite retirar su borrador tras volver a la mesa', {
+  tag: ['@flow:diner-table-entry', '@outcome:success'],
+}, async ({ browser }, testInfo) => {
+  testPortada.skip(!process.env.DJANGO_TEST_DB_NAME && !process.env.CI, 'La cobertura usa la fixture MySQL de la ronda.')
+  testPortada.setTimeout(120_000)
+  const script = resolve(__dirname, '../../../scripts/calidad/qr_portada_ronda.py')
+  const datos = (args: string[]) => execFileSync('python', [script, ...args], {
+    env: { ...process.env, DJANGO_DB_NAME: process.env.DJANGO_TEST_DB_NAME }, encoding: 'utf-8', timeout: 10_000,
+  })
+  const qr = JSON.parse(datos([])) as { principal: string; contraste: string; laureles: string }
+  const saldo = (session?: string) => JSON.parse(datos(session ? ['--saldo-wt133', session] : ['--saldo-wt133'])) as SaldoWT133
+  const inicial = saldo()
+  const a1 = '/' + BURGER + '/poblado/t/' + qr.principal
+  const a2 = '/' + BURGER + '/laureles/t/' + qr.laureles
+  const testigo = '/' + BURGER + '/poblado/t/' + qr.contraste
+  const comensal = await telefono(browser, 'block')
+  const otro = await telefono(browser, 'block')
+  const controlB = await telefono(browser, 'block')
+
+  try {
+    const original = await abrirVisitaWT133(comensal, a1 + '/')
+    expect(original.visita.sesion.mesa).toBe(1)
+    expect(original.cart.lineas).toEqual([])
+    await verCarta(comensal, 'Burger House QA · Poblado · Mesa 1', /Arepa QA/)
+    await comensal.getByRole('link', { name: /Arepa QA/ }).first().click()
+    const agregar = comensal.getByRole('button', { name: /^Agregar(?: a mi pedido)?\s/ })
+    const baseSesion = MENU + '/api/v1/sesiones/' + original.visita.sesion.id
+    const [alta] = await Promise.all([
+      comensal.waitForResponse(r => r.request().method() === 'POST' && r.url() === baseSesion + '/lineas/'),
+      agregar.click(),
+    ])
+    expect(alta.status()).toBe(201)
+    const borrador = await alta.json() as Cart & { linea: number }
+    expect(borrador.mio).toBe(14000)
+    expect(borrador.lineas).toMatchObject([{
+      id: borrador.linea, comensal: original.visita.comensal.id, nombre: 'Arepa QA',
+      cantidad: 1, precio: 14000, subtotal: 14000, mio: true,
+    }])
+    const antes = saldo(original.visita.sesion.id)
+    expect(antes.lineas).toEqual([{
+      id: borrador.linea, comensal: original.visita.comensal.id, cantidad: 1,
+      subtotal: 14000, estado: 'open', pedido: null,
+    }])
+
+    const visitaA2 = await abrirVisitaWT133(comensal, a2 + '/')
+    await verCarta(comensal, 'Burger House QA · Laureles · Mesa 7', /Arepa QA/)
+    expect(visitaA2.visita.sesion.mesa).toBe(7)
+    expect(visitaA2.visita.sesion.id).not.toBe(original.visita.sesion.id)
+    expect(visitaA2.visita.comensal.id).not.toBe(original.visita.comensal.id)
+    expect(visitaA2.cart).toMatchObject({ lineas: [], mio: 0 })
+
+    const otraMesa = await abrirVisitaWT133(otro, testigo + '/')
+    await verCarta(otro, 'Burger House QA · Poblado · Mesa 2', /Arepa QA/)
+    expect(otraMesa.visita.sesion.mesa).toBe(2)
+    expect(otraMesa.visita.sesion.id).not.toBe(original.visita.sesion.id)
+    expect(otraMesa.cart).toMatchObject({ lineas: [], mio: 0 })
+    const b1 = respuestaPublica(controlB, '/api/v1/' + UNA_SEDE + '/centro/')
+    await controlB.goto(MENU + '/' + UNA_SEDE + '/centro/')
+    const datosB1 = await (await b1).json() as Entry
+    expect(datosB1.contexto.restaurante.slug).toBe(UNA_SEDE)
+    await verCarta(controlB, 'Una Sede QA · Centro QA', /Sanduche Centro QA/)
+    expect(datosB1.carta.categorias.flatMap(categoria => categoria.productos).map(x => x.nombre)).not.toContain('Arepa QA')
+
+    const retorno = await abrirVisitaWT133(comensal, a1 + '/pedido')
+    expect(retorno.visita).toEqual(original.visita)
+    expect(retorno.cart.lineas).toEqual(borrador.lineas)
+    expect(retorno.cart.mio).toBe(14000)
+    const eliminar = comensal.getByRole('button', { name: 'Eliminar Arepa QA', exact: true })
+    await expect(comensal.getByText('Para ti', { exact: true })).toBeVisible()
+    await expect(comensal.getByText('Tu consumo', { exact: true }).locator('..')).toContainText(/14\.000/)
+    await expect(eliminar).toBeEnabled()
+    await expect(comensal.getByRole('button', { name: 'Más Arepa QA', exact: true })).toBeEnabled()
+
+    const contraste = await abrirVisitaWT133(otro, a1 + '/pedido')
+    expect(contraste.visita.sesion.id).toBe(original.visita.sesion.id)
+    expect(contraste.visita.comensal.id).not.toBe(original.visita.comensal.id)
+    expect(contraste.cart.lineas).toMatchObject([{ id: borrador.linea, mio: false }])
+    expect(contraste.cart.mio).toBe(0)
+    await expect(otro.getByText(/^Comensal /).first()).toBeVisible()
+    await expect(otro.getByRole('button', { name: 'Eliminar Arepa QA', exact: true })).toHaveCount(0)
+
+    const lineaUrl = baseSesion + '/lineas/' + borrador.linea + '/'
+    await comensal.context().setOffline(true)
+    try {
+      const fallida = comensal.waitForEvent('requestfailed', r => r.method() === 'PATCH' && r.url() === lineaUrl)
+      await comensal.getByRole('button', { name: 'Más Arepa QA', exact: true }).click()
+      await fallida
+      await expect(comensal.getByText('Sin conexión', { exact: true }).first()).toBeVisible()
+      expect(saldo(original.visita.sesion.id).lineas).toEqual(antes.lineas)
+    } finally {
+      await comensal.context().setOffline(false)
+    }
+    const recuperada = comensal.waitForResponse(r => r.request().method() === 'GET' && r.url() === baseSesion + '/carrito/')
+    await comensal.reload()
+    expect(await (await recuperada).json()).toMatchObject({ mio: 14000, lineas: borrador.lineas })
+    await expect(eliminar).toBeEnabled()
+    const [baja] = await Promise.all([
+      comensal.waitForResponse(r => r.request().method() === 'DELETE' && r.url() === lineaUrl),
+      eliminar.click(),
+    ])
+    expect(baja.status()).toBe(200)
+    expect(await baja.json()).toMatchObject({ mio: 0, lineas: [] })
+    await expect(eliminar).toHaveCount(0)
+    const desp = saldo(original.visita.sesion.id)
+    expect(desp.lineas).toEqual([])
+    expect(desp.saldo).toEqual(inicial.saldo)
+    expect((await abrirVisitaWT133(comensal, a2 + '/')).cart.lineas).toEqual([])
+    expect((await abrirVisitaWT133(otro, testigo + '/')).cart.lineas).toEqual([])
+
+    await testInfo.attach('wt-133-continuidad.json', {
+      body: JSON.stringify({
+        visita: original.visita, primeraVista: retorno.cart, controlA2: visitaA2.cart, otraMesa: otraMesa.cart,
+        b1: datosB1.contexto.restaurante.slug, controlAjeno: contraste.cart, recuperada: (await recuperada).status(),
+        retiro: baja.status(), antes, despues: desp,
+      }), contentType: 'application/json',
+    })
+  } finally {
+    await Promise.all([comensal.context().close(), otro.context().close(), controlB.context().close()])
+  }
 })

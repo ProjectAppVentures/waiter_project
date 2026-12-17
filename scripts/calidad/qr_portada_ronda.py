@@ -1,5 +1,6 @@
-"""Fixture sintética de migración y portadas para WT-093-C01."""
+"""Fixture sintética de portadas, migración de QR y continuidad del borrador."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -141,8 +142,38 @@ def referencias():
     return {"principal": principal.token, "contraste": contraste.token, "laureles": otra_sede.token}
 
 
+def saldo_continuidad(session_id):
+    from experience_app.models import Order as DinerOrder, TableSession
+    from experience_app.models.payment import PaymentAttempt
+    from sales.models import CashMove, Order, Payment
+
+    exigir_base_de_pruebas()
+    saldo = {
+        "pedidos_pos": Order.objects.count(),
+        "pedidos_comensal": DinerOrder.objects.count(),
+        "pagos": Payment.objects.count(),
+        "intentos": PaymentAttempt.objects.count(),
+        "movimientos": CashMove.objects.count(),
+    }
+    if not session_id:
+        return {"saldo": saldo}
+    sesion = TableSession.objects.get(pk=session_id, restaurant_slug=ORGANIZACION, venue_slug="poblado", table_number=1)
+    return {
+        "saldo": saldo,
+        "sesion": str(sesion.pk),
+        "lineas": [
+            {"id": linea.pk, "comensal": str(linea.diner_id), "cantidad": linea.qty,
+             "subtotal": float(linea.subtotal), "estado": linea.status, "pedido": linea.order_id}
+            for linea in sesion.lines.order_by("pk")
+        ],
+    }
+
+
 if __name__ == "__main__":
     import django
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--saldo-wt133", nargs="?", const="", metavar="SESION")
+    args = parser.parse_args()
     django.setup()
-    print(json.dumps(referencias()))
+    print(json.dumps(referencias() if args.saldo_wt133 is None else saldo_continuidad(args.saldo_wt133)))

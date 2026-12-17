@@ -17,6 +17,11 @@ NEW_TESTS = {
         'frontend/app/(waiter)/login/__tests__/page.test.tsx',
         'frontend/lib/stores/__tests__/authStore.test.ts',
         'frontend/e2e/acceso/ronda.spec.ts',
+        'experience/experience_app/tests/services/test_cart_attribution.py',
+        'experience/experience_app/tests/views/test_cart.py',
+        'frontend/diner/lib/stores/__tests__/dinerStore.flujos.test.ts',
+        'frontend/diner/components/smart/__tests__/SmartOrder.flujos.test.tsx',
+        'frontend/e2e/hosts/ronda.spec.ts',
     ],
     'qa/wt-qa-20261214': [
         'frontend/components/kit/__tests__/SettingsModal.test.tsx',

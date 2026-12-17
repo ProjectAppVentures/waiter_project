@@ -149,3 +149,42 @@ it.each(['plantilla', 'enlace'])('impide acciones de escritura en la vista previ
   expect(useDinerStore.getState().account).toEqual(cuenta)
   expect(useDinerStore.getState().error).toContain('vista previa')
 })
+
+
+// Falla si una lectura anterior modifica el carrito o el error después de cambiar de sede y volver.
+it.each(['éxito', 'error'])('WT-133 descarta una lectura tardía tras el retorno a A1 (%s)', async (resultado) => {
+  const sedeA2 = { ...claves, venue: 'norte', token: 'OTRA-MESA' }
+  const sesionA2 = { ...sesion, id: 'visita-a2', mesa: 11 }
+  const entrada = { contexto: { plantilla: DEFAULT_TEMPLATE }, carta: { categorias: [] } } as unknown as Entry
+  const vigente = { ...carrito, total: 11000, mio: 11000 }
+  let completar!: (valor: Cart) => void
+  let fallar!: (motivo: Error) => void
+  let iniciada!: () => void
+  const leida = new Promise<void>(resolve => { iniciada = resolve })
+  useDinerStore.setState({ session: sesion })
+  jest.mocked(api.getCart)
+    .mockImplementationOnce(() => new Promise<Cart>((resolve, reject) => {
+      completar = resolve
+      fallar = reject
+      iniciada()
+    }))
+    .mockResolvedValueOnce({ ...carrito, sesion: sesionA2.id })
+    .mockResolvedValueOnce(vigente)
+  jest.mocked(api.getEntry).mockResolvedValue(entrada)
+  jest.mocked(api.openSession)
+    .mockResolvedValueOnce({ sesion: sesionA2, comensal: { id: 'ana-a2' } })
+    .mockResolvedValueOnce({ sesion: { ...sesion }, comensal: { id: 'ana' } })
+
+  const pendiente = useDinerStore.getState().refreshCart()
+  await leida
+  await useDinerStore.getState().load(sedeA2)
+  await useDinerStore.getState().refreshCart()
+  expect(useDinerStore.getState().cart?.sesion).toBe(sesionA2.id)
+  await useDinerStore.getState().load(claves)
+  await useDinerStore.getState().refreshCart()
+  if (resultado === 'éxito') completar(carrito)
+  else fallar(new Error('Falló una lectura anterior'))
+  await pendiente
+
+  expect(useDinerStore.getState()).toMatchObject({ cart: vigente, error: null, busy: false })
+})
