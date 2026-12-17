@@ -40,10 +40,17 @@ def test_motor_explicito_rechaza_socket_ausente_o_ajeno(monkeypatch, tmp_path):
         seed.docker_command(cfg)
     with socket.socket(socket.AF_UNIX) as endpoint:
         endpoint.bind(str(path))
-        monkeypatch.setattr(seed, "capture", lambda argv: "motor-ajeno")
+        engine = "motor-ajeno"
+
+        def inspect_engine(argv, *, env):
+            assert argv == ["docker", "--host", origin, "info", "--format", "{{.ID}}"]
+            assert env is None
+            return engine
+
+        monkeypatch.setattr(seed, "capture", inspect_engine)
         with pytest.raises(seed.ProfileError, match="motor Docker ajeno"):
             seed.docker_command(cfg)
-        monkeypatch.setattr(seed, "capture", lambda argv: "motor-propio")
+        engine = "motor-propio"
         assert seed.docker_command(cfg) == ["docker", "--host", origin]
         monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/otro.sock")
         with pytest.raises(seed.ProfileError, match="socket ajeno"):
@@ -61,14 +68,21 @@ def test_api_hereda_el_mismo_socket_que_usa_el_lanzador(monkeypatch, tmp_path):
     monkeypatch.setattr(mount, "save", lambda: None)
     monkeypatch.setattr(mount, "phase", lambda name: nullcontext())
     monkeypatch.setattr(mount, "check_proxy", lambda: None)
-    monkeypatch.setattr(launcher, "await_service", lambda service, origins: None)
+    received = []
+
+    def await_owned_service(service, origins, *, config):
+        received.append(config)
+
+    monkeypatch.setattr(launcher, "await_service", await_owned_service)
     monkeypatch.setattr(launcher, "launch", lambda cfg, name, port, cmd, cwd, log, env: {
         "socket": env.get("DOCKER_HOST")})
     origins = {"central": "http://qa-a.waiter.localhost:3011", "platform": "http://platform.qa-a.waiter.localhost:3011",
                "menu": "http://menu.qa-a.waiter.localhost:3011", "organizations": {},
                "api": "http://127.0.0.1:8011"}
-    mount.services({"origins": origins, "python": sys.executable,
-                    "db": {"name": "test", "host": "127.0.0.1", "port": 3306, "user": "fixture"}}, "ficticio")
+    config = {"origins": origins, "python": sys.executable,
+              "db": {"name": "test", "host": "127.0.0.1", "port": 3306, "user": "fixture"}}
+    mount.services(config, "ficticio")
+    assert received == [config, config]
     assert mount.receipt["services"] == {"api": {"socket": mount.docker[-1]}, "frontend": {"socket": None}}
 
 

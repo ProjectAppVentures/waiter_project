@@ -73,6 +73,11 @@ export interface OrgMetrics {
 }
 export interface MetricsTotals { organizations: number; active: number; trial: number; suspended: number; mrr: number; sales: number; orders: number; restaurants: number }
 export interface PlatformMetrics { totals: MetricsTotals; organizations: OrgMetrics[] }
+export interface RestaurantMetrics { id: number; name: string; sales: number; orders: number; ticket: number }
+export interface OrganizationMetrics extends PlatformMetrics {
+  by_restaurant: RestaurantMetrics[]
+  daily: { date: string; sales: number; orders: number }[]
+}
 export type ChargeState = 'pending' | 'paid' | 'overdue' | 'void'
 export type ChargeMethod = 'transferencia' | 'nequi' | 'efectivo' | 'otro'
 export interface Charge {
@@ -90,6 +95,8 @@ export interface BillingRules { billing_day: number; grace_days: number; suspend
 
 const qs = (p: Record<string, string | undefined>) => Object.entries(p).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v as string)}`).join('&')
 export const platformMetrics = (from: string, to: string) => platform<PlatformMetrics>(`metrics?${qs({ from, to })}`)
+export const organizationMetrics = (slug: string, from: string, to: string) =>
+  platform<OrganizationMetrics>(`organizations/${slug}/metrics?${qs({ from, to })}`, { offlineFallback: false })
 export const listCharges = (filters: { state?: string; period?: string } = {}) => platform<{ charges: Charge[]; summary: ChargesSummary }>(`charges?${qs(filters)}`)
 export const organizationCharges = (slug: string) => platform<{ charges: Charge[]; summary: ChargesSummary }>(`organizations/${slug}/charges`)
 export const createCharge = (slug: string, period: string, amount?: number) => platform<{ charge: Charge }>(`organizations/${slug}/charges`, { method: 'POST', body: { period, ...(amount !== undefined && { amount }) } })

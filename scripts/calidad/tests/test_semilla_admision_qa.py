@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import pytest
-from test_lanzador_qa import ROOT, Fixture, docker, write_private
+from test_lanzador_qa import ROOT, Fixture, docker, mysql_digest, write_private
 from test_sesion_qa import emitir
 
 
@@ -85,8 +85,7 @@ def start_from_packet(mount):
     beginning = datetime.now(timezone.utc).isoformat()
     cfg = mount.config
     store = mount.directory / "recursos-ci.json"
-    image = next(d for d in json.loads(docker("image", "inspect", "mysql:8.4", "--format", "{{json .RepoDigests}}"))
-                 if d.rsplit("/", 1)[-1].startswith("mysql@sha256:"))
+    image = mysql_digest()
     dependencies = {
         "python": sys.executable, "python_sha256": hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest(),
         "abi_python": sys.implementation.cache_tag,

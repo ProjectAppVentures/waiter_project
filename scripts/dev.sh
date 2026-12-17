@@ -17,6 +17,10 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [[ ${1:-} == qa ]]; then
   shift
+  if [[ "${1:-}" == entorno ]]; then
+    shift
+    exec python3 -B "$ROOT/scripts/calidad/arranque_estabilidad_qa.py" "$@"
+  fi
   if [[ "${1:-}" == admision ]]; then
     shift
     exec python3 "$ROOT/scripts/calidad/admision_qa.py" "$@"

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { expect, type Locator, type Page } from '@playwright/test'
 
-import { createPendingCheckout, expectNoHorizontalDocumentOverflow, expectReachable, qaApi } from '../helpers/ronda'
+import { createPendingCheckout, expectNoHorizontalDocumentOverflow, expectReachable, qaApi, signInPosFixture } from '../helpers/ronda'
 import { test } from '../helpers/rondaFixture'
 import { RONDA_VIEWPORTS } from '../helpers/viewports'
 
@@ -301,5 +301,106 @@ test('WT-121 · selecciona cliente propio y guarda sin cliente', {
     })
   } finally {
     await context.close()
+  }
+})
+
+type Wt130Order = { id: number; number: string }
+type Wt130Actor = { id: number; login: string; password: string }
+type Wt130Fixture = {
+  organization: string; restaurant: number; cashier: Wt130Actor; reader: Wt130Actor
+  mixed: Wt130Order; served: Wt130Order; prepay: Wt130Order; partial: Wt130Order; takeout: Wt130Order
+}
+
+async function enterOrders(page: Page, data: Wt130Fixture, actor: Wt130Actor, role: 'cashier' | 'waiter') {
+  const home = role === 'cashier' ? '/pedidos' : '/salon'
+  const tenant = await signInPosFixture(page, data.organization, actor, home)
+  const session = await page.request.get(new URL('/experience/api/pos/v1/auth/me', tenant).href, {
+    headers: { 'X-Waiter-Org': data.organization },
+  })
+  expect(session.status()).toBe(200)
+  expect(await session.json()).toMatchObject({ account: { id: actor.id, role }, restaurants: [{ id: data.restaurant }] })
+  if (home !== '/pedidos') await page.goto(new URL('/pedidos', tenant).href)
+  await expect(page.getByRole('textbox', { name: 'Buscar por número o cliente', exact: true })).toBeVisible()
+}
+
+async function searchOrder(page: Page, order: Wt130Order) {
+  const reset = page.getByRole('button', { name: 'Limpiar filtros', exact: true })
+  if (await reset.isVisible()) await reset.click()
+  await page.getByRole('textbox', { name: 'Buscar por número o cliente', exact: true }).fill(order.number)
+  const card = page.getByRole('article', { name: 'Cuenta ' + order.number, exact: true })
+  await expect(card).toBeVisible()
+  return card
+}
+
+// Falla si Caja pierde los grupos o el 33 % de DI-003, ofrece cobro durante el servicio o bloquea el prepago permitido.
+test('WT-130 · Caja conserva el estado de cocina y habilita sólo el cobro aplicable', {
+  tag: ['@flow:pos-orders-review', '@outcome:display'],
+}, async ({ browser }, testInfo) => {
+  test.setTimeout(110_000)
+  const seed = resolve(__dirname, '../../../scripts/calidad/servicio_ronda.py')
+  const python = process.env.PYTHON ?? 'python'
+  const data = JSON.parse(execFileSync(python, [seed, 'seed-wt130'], { encoding: 'utf8' })) as Wt130Fixture
+  const isolated = { viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' as const,
+    storageState: { cookies: [], origins: [] } }
+  const cashierContext = await browser.newContext(isolated)
+  const readerContext = await browser.newContext(isolated)
+
+  try {
+    const cashier = await cashierContext.newPage()
+    await enterOrders(cashier, data, data.cashier, 'cashier')
+    const mixed = await searchOrder(cashier, data.mixed)
+    const ready = cashier.getByRole('button', { name: 'Listos para servir 1', exact: true })
+    await ready.click()
+    await expect(ready).toHaveAttribute('aria-pressed', 'true')
+    await expect(mixed.getByText('Listo para servir', { exact: true })).toBeVisible()
+    await expect(mixed.getByText('Avance del servicio 33 %', { exact: true })).toBeVisible()
+    await expect(mixed.getByText('$ 36.000', { exact: true })).toBeVisible()
+
+    await mixed.getByText('Ver consumo · 3 ítems', { exact: true }).click()
+    for (const [group, plate, value] of [
+      ['Servido', '1 × Arepa servida', '$ 16.000'],
+      ['Listos para servir', '1 × Sopa lista', '$ 12.000'],
+      ['En progreso', '1 × Postre en cocina', '$ 8.000'],
+    ]) {
+      const section = mixed.getByRole('region', { name: group, exact: true })
+      await expect(section.getByRole('listitem')).toHaveCount(1)
+      await expect(section.getByText(plate, { exact: true })).toBeVisible()
+      await expect(section.getByText(value, { exact: true })).toBeVisible()
+    }
+    await expect(mixed.getByRole('link', { name: 'Cobrar', exact: true })).toHaveCount(0)
+    const capture = testInfo.outputPath('wt130-di003.png')
+    await mixed.screenshot({ path: capture })
+    await testInfo.attach('WT-130 · DI-003 en Listos', { path: capture, contentType: 'image/png' })
+
+    const served = await searchOrder(cashier, data.served)
+    await expect(served.getByText('Esperando pago', { exact: true })).toBeVisible()
+    await expect(served.getByRole('link', { name: 'Cobrar', exact: true })).toHaveAttribute('href', '/pago/' + data.served.id)
+    for (const order of [data.takeout, data.prepay]) {
+      const beforeService = await searchOrder(cashier, order)
+      await expect(beforeService.getByText('Sin enviar', { exact: true })).toBeVisible()
+      await expect(beforeService.getByRole('link', { name: 'Cobrar', exact: true })).toHaveAttribute('href', '/pago/' + order.id)
+    }
+    const partial = await searchOrder(cashier, data.partial)
+    await expect(partial.getByText('Esperando pago', { exact: true })).toBeVisible()
+    await expect(partial.getByRole('link', { name: 'Cobrar', exact: true })).toHaveCount(0)
+
+    const reader = await readerContext.newPage()
+    await enterOrders(reader, data, data.reader, 'waiter')
+    for (const order of [data.served, data.prepay]) {
+      const restricted = await searchOrder(reader, order)
+      await expect(restricted.getByText('Sin permiso de cobro', { exact: true })).toBeVisible()
+      await expect(restricted.getByRole('link', { name: 'Cobrar', exact: true })).toHaveCount(0)
+    }
+
+    const saldo = JSON.parse(execFileSync(python, [seed, 'receipt-wt130', String(data.restaurant)], { encoding: 'utf8' }))
+    expect(saldo).toEqual({ payments: 0, cash_moves: 0 })
+    await testInfo.attach('WT-130 · testigos de Pedidos y saldo', {
+      contentType: 'application/json',
+      body: JSON.stringify({ organization: data.organization, restaurant: data.restaurant, mixed: data.mixed,
+        served: data.served, prepay: data.prepay, takeout: data.takeout, partial: data.partial,
+        cashier: data.cashier.id, reader: data.reader.id, saldo }),
+    })
+  } finally {
+    await Promise.all([cashierContext.close(), readerContext.close()])
   }
 })

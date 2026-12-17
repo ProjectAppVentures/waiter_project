@@ -231,6 +231,7 @@ BACKEND = [
     'loyalty/tests/test_banners_notifications.py::test_low_stock_episode_recovery_and_request_supplier',
     'tenancy/tests/test_subscriptions.py',
     'tenancy/tests/test_metrics.py',
+    'tenancy/tests/services/test_metricas_plataforma_r4.py',
     'billing/tests/test_documents.py',
     'reservations/tests/test_reservations.py',
     'sales/tests/test_tables_reports_events.py::test_insights_local_days_and_previous_window',

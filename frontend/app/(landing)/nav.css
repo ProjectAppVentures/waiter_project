@@ -34,6 +34,7 @@
 .wn-menu-cabecera{display:flex;align-items:center;justify-content:space-between;padding:16px 20px}
 .wn-boton-cerrar{background:rgba(47,102,230,.1);color:#0F172A}
 .wn-boton-cerrar:hover{background:rgba(47,102,230,.2)}
+.wn-boton-cerrar:focus{outline:2px solid #1F4FC2;outline-offset:3px}
 .wn-menu-enlaces{flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:0 32px}
 .wn-menu-enlace{padding:12px 0;border-bottom:1px solid #E2E8F0;font-size:clamp(36px,11vw,48px);font-weight:300;line-height:1.1;letter-spacing:-0.01em;color:#0F172A;transition:color .15s}
 .wn-menu-enlace:hover{color:#2F66E6}

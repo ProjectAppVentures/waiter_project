@@ -432,3 +432,124 @@ el UID con POS. Los QR de testigo se contrastan por lectura con sus visitas
 preparadas. Estabilidad recibe `qa-recibo-tecnico.json` con su huella y el
 recibo del propio QA antes de certificar L. Ambos comandos conservan el
 reparto efectivo y sus hitos.
+
+## Admisión de casos de producto WT-127
+
+Los casos técnicos admitidos son `WT-022-C01` con Historial pagado y
+`WT-084-C01` con Opera y Administra. El expediente de producto y el
+ensayo técnico tienen repartos propios. WT-124 conserva su contrato de
+Salón y QR. La pausa de WT-005-C02 / WT-095 sigue vigente.
+
+### Cotejar antes de montar
+
+En el checkout del SHA nominado usa
+`bash scripts/calidad/entrada_windows_qa.sh validar --reparto REPARTO`.
+Es la misma comprobación de `scripts/dev.sh qa admision validar`.
+Lee la ficha y los recursos privados, devuelve el motivo de un
+rechazo antes de preparar una copia y permite cotejar una alternativa.
+En WSL acepta la copia sólo en
+`/home/dev-env/webapps/.wt/waiter_project/.qa-<copia>`, como ruta real
+sin enlaces. El cotejo previo, el lanzador y la publicación usan esa
+validación. CI Linux verifica sus copias temporales en almacenamiento nativo.
+
+La ficha de producto añade al reparto común estos campos.
+
+| Campo | Valor |
+| --- | --- |
+| `version`, `caso` | `2` e ID literal del guion. `copia` usa el prefijo `wt022-c01-` o `wt084-c01-` y un sufijo propio. |
+| `namespace`, `origenes` | Namespace y mapa canónico de QA con `central`, `platform`, `menu`, `api` y `organizations` (organizaciones A/B de la copia). |
+| `contextos`, `datos` | Para Historial, cajero A1, perfil `historial-pagado`, caja abierta y pedido pagado. Para Módulos, Opera y Administra, perfil `modulos-plataforma`, Inventario activo y excepción A2 desactivada. Cada contexto declara actor, rol, organización, sede si procede, origen, vista e ingreso. |
+| `windows` | `transporte: loopback` y `puertos` con `frontend` y `api` de la reserva. |
+| `semilla` | Perfil `caso-producto-qa`, modo y directorio según la receta. Para reúso, huella del manifiesto de otra copia del mismo caso. |
+| `reserva`, `recursos` | Ruta de estado, socket y puertos propios. Ruta, SHA y huella de los recursos cualificados. Usa almacenamiento nativo de WSL y la imagen MySQL 8.4 por digest. |
+| `operational_deadline_utc` | Fin operativo del intento. La comparación de cinco minutos mide el proceso dentro de la ventana acordada. |
+
+`preparar-copia` repite el cotejo antes de escribir configuración o
+arrancar servicios. En reúso lee el manifiesto y el volcado antes del
+montaje, y verifica esquema y motor comparables antes de importar en
+el destino vacío. El generador prepara datos propios de la copia
+después de restaurar la plantilla. En frío genera la plantilla en su
+propio estado. Un intento incompatible conserva R e I en el registro.
+El lanzamiento directo de producto exige el sello de esa preparación.
+
+### Entorno del reparto ordinario de Estabilidad
+
+En el checkout del SHA nominado, Estabilidad ejecuta
+`bash scripts/calidad/arranque_estabilidad_qa.sh validar --reparto REPARTO --reparto-sha256 HUELLA_R --recursos RECURSOS --recursos-sha256 HUELLA_RECURSOS`
+antes de crear el destino o provisionar el motor. La salida enlaza R, raíz,
+socket, puertos e imagen con su paquete privado. La preparación de producto
+usa la misma comprobación del intérprete, Node y complemento.
+
+El JSON privado de recursos lleva `version: 1`, `sha`, `reparto_sha256`,
+`system` e `imagen_mysql`. `dependencias` nomina el intérprete con su
+huella y ABI, los dos locks, `node_path` con `node_sha256` y versión
+`node`, las `library_dirs` y el `mysql_plugin` con ruta y huella.
+Nomina `node_modules` y `lock_instalado` para copiar módulos, o
+`npm_cli` y `npm_sha256` para ejecutar `npm ci` fuera de línea.
+`npm_cache` puede apuntar a los paquetes offline ya cualificados.
+`destino` identifica `python`, `library_dirs` y `plugin` en la copia
+materializada.
+
+En el checkout de la copia, `dependencias` y `arrancar` reciben las dos
+referencias con sus huellas y `--config MONTAJE`. El perfil ordinario mantiene
+su configuración de datos y el complemento viaja en el entorno operativo.
+En WSL, el operador del motor usa el subcomando `sellar-red COPIA SOCKET HUELLA_R HUELLA_RECURSOS`
+de la misma entrada tras arrancar el motor. El testigo de `/run/waiter-COPIA/red-motor.json`
+vincula la unidad, el PID, su arranque, el socket propio y la red privada.
+Al iniciar la aplicación se cotejan esos valores y la red del proceso de
+Estabilidad. Si se vuelve a arrancar el motor, se acredita de nuevo su red
+para el mismo reparto. El motor usa el socket y el digest nominados. `arrancar` devuelve
+`perfil_verificado` tras validar la salida y los recibos de lanzador y lector.
+El resultado incluye los ejecutables, el entorno efectivo y el MySQL propio.
+Si el socket nominado ya existe, `dependencias` lee la identidad del motor
+antes de preparar npm y registra el motor en el recibo. Un fallo de proceso
+conserva su código de salida. La negativa por falta de margen guarda su fase,
+causa y segundos disponibles en el diagnóstico exterior de la copia.
+`devolver` usa los mismos sellos aun vencida la ventana y valida el montaje original.
+
+### Entrega Windows y retorno
+
+Con la copia técnica reservada y preparada, Estabilidad ejecuta
+`bash scripts/calidad/entrada_windows_qa.sh publicar --reparto REPARTO`
+desde el checkout candidato, con el titular del mount acreditado
+también en la reserva de /run. La publicación valida el reparto y
+comprueba el namespace del motor, el presupuesto de la pila, la
+identidad de FE/API servida y el destino loopback de los puertos.
+Mantiene dos unidades propias del puente. El ingreso al namespace usa
+las bibliotecas del sistema. Las bibliotecas privadas llegan al relay
+después de que el proceso cambia a la cuenta de la copia. Bitácora
+conserva la hora de publicación y el responsable del turno.
+
+`scripts/dev.sh qa admision entregar-accesos --reparto REPARTO --config CONFIG`
+entrega el paquete privado y el recibo técnico. La referencia de
+acceso contiene sólo los actores del caso. QA abre el `/login`
+ordinario en su navegador titular y acredita cada contexto por
+separado. Opera y Administra usan sesiones distintas del mismo
+origen de Plataforma. Administra completa el segundo factor con
+material ficticio privado de la copia. El recibo comparte su estado.
+Para Historial coteja el pago del corpus en
+el POS del cajero y en MySQL. Los recibos y revisiones compartidas
+usan evidencias saneadas, sin credenciales ni cookies.
+
+El recibo de navegador v2 vincula `admision`, `reparto_sha256`,
+`titular`, navegador y fuente. Cada contexto declara lo observado,
+la identidad de ambos servicios, un ID de sesión de navegador, fuente
+y marcas UTC de petición, primera respuesta útil y carga. Si falta
+una marca opcional el desglose queda N/D. El comando `certificar`
+coteja el arranque actual y ambos recibos en el mismo reparto.
+Una carga parcial no permite emitir L. Registra L con todas las
+cargas verificadas y antes del preflight y la primera acción
+funcional. Los operadores conservan R, I original, I del reintento,
+F, intervalos del perfil, publicación, cargas y L. Una certificación
+de Chromium de CI se identifica como evidencia de CI. Los recibos de CI
+incluyen el cotejo de FE y API desde los orígenes de POS y Plataforma.
+
+Al regresar, QA cierra sus contextos. Estabilidad detiene primero el
+puente propio mediante `bash scripts/calidad/entrada_windows_qa.sh retirar COPIA`
+y después confirma el retorno con `scripts/dev.sh qa down --config CONFIG`.
+Conserva el manifiesto y volumen en custodia de la copia. En la devolución
+por evento, `scripts/dev.sh qa admision devolver` usa la medición previa y la
+configuración originales. El recibo de parada Windows registra la ruta y
+versión del cliente de parada, el socket, el motor y el volumen verificados.
+Una nueva ejecución con el saldo de Windows y WSL cierra la devolución tras
+retirar el puente. Bitácora asienta el saldo y el cierre del intento.

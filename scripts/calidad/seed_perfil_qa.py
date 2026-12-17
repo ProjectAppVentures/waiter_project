@@ -6,12 +6,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from decimal import InvalidOperation
 from io import StringIO
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -25,7 +27,10 @@ SOURCE_DB = "waiter_qa_source"
 PROFILE = "caja-cerrada"
 RESTORE_PROFILE = "wt005-c02-restaurado"
 ADMISSION_PROFILE = "wt124-admision"
+PRODUCT_PROFILE = "caso-producto-qa"
 RESTORE_PROFILES = (RESTORE_PROFILE, ADMISSION_PROFILE)
+SEED_PROFILES = (ADMISSION_PROFILE, PRODUCT_PROFILE)
+ISOLATED_SCHEMA_PROFILES = (*RESTORE_PROFILES, PRODUCT_PROFILE)
 MOUNT_LABEL = "io.waiter.qa.mount"
 MANIFEST = "perfil-datos.json"
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -47,7 +52,7 @@ def private_path(value):
     return path
 
 
-def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=False):
+def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=False, parse_float=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -66,14 +71,14 @@ def private_json(path, *, missing_ok=False, expected_sha256=None, with_digest=Fa
             require(digest == expected_sha256,
                     "La huella del manifiesto difiere de la configuración protegida.")
         try:
-            data = json.loads(raw.decode("utf-8"))
-        except ValueError:
+            data = json.loads(raw.decode("utf-8"), parse_float=parse_float)
+        except (ValueError, InvalidOperation):
             raise ProfileError("Un archivo privado del perfil no tiene JSON válido.") from None
     require(isinstance(data, dict), "Se esperaba un objeto JSON en un archivo del perfil.")
     return (data, digest) if with_digest else data
 
 
-def mysql_client_environment(config):
+def mysql_client_environment(config, *, check_file=True):
     client = config.get("mysql_client")
     if client is None:
         return {}
@@ -83,6 +88,8 @@ def mysql_client_environment(config):
     path = private_path(client["plugin"])
     require(path.name == "caching_sha2_password.so" and Path(config["state_dir"]) in path.parents,
             "El complemento de autenticación debe pertenecer al estado privado de la copia.")
+    if not check_file:
+        return {}
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -94,6 +101,17 @@ def mysql_client_environment(config):
         require(hashlib.file_digest(stream, "sha256").hexdigest() == client["sha256"],
                 "La huella del complemento MySQL cambió.")
     return {"MARIADB_PLUGIN_DIR": str(path.parent)}
+
+
+def isolated_runtime_environment(config):
+    from entorno_qa import runtime_environment
+
+    environment = {**runtime_environment(config), **mysql_client_environment(config)}
+    if (config.get("admission") or {}).get("caso") == "WT-084-C01":
+        from perfil_caso_qa import mfa_environment
+
+        environment.update(mfa_environment(private_json(Path(config["credentials_ref"]))))
+    return environment
 
 
 def capture(command, *, env=None, timeout=15):
@@ -135,10 +153,10 @@ def load_config(path):
     return validate_config(private_json(path))
 
 
-def validate_config(raw, *, check_checkout=True, unassigned_container=False):
+def validate_config(raw, *, check_checkout=True, check_runtime=True, unassigned_container=False):
     require(
         type(raw.get("version")) is int and raw["version"] == 1
-        and raw.get("profile") in (PROFILE, *RESTORE_PROFILES)
+        and raw.get("profile") in (PROFILE, *ISOLATED_SCHEMA_PROFILES)
         and type(raw.get("profile_version")) is int and raw["profile_version"] == 1,
         "Versión de configuración o perfil incompatible.",
     )
@@ -201,14 +219,20 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
                     for key in ("snapshot_sha256", "origin_receipt_sha256")),
                 "Faltan las huellas esperadas del manifiesto y del recibo de custodia.")
         keys += ("snapshot_ref", "snapshot_sha256", "origin_receipt_sha256")
-    if raw["profile"] == ADMISSION_PROFILE:
+    if raw["profile"] in SEED_PROFILES:
         admission = raw.get("admission")
-        require(qualification and db["user"] != "root" and mount.startswith("wt124-")
-                and isinstance(admission, dict)
-                and set(admission) == {"reparto", "intento", "seed", "operational_deadline_utc"}
+        require(qualification and db["user"] != "root" and isinstance(admission, dict)
+                and {"reparto", "intento", "seed", "operational_deadline_utc"} <= admission.keys()
                 and all(matches(admission.get(key), r"[A-Za-z0-9][A-Za-z0-9._-]*", 80)
                         for key in ("reparto", "intento")),
-                "La admisión exige motor privado, cuenta de esquema y copia, reparto e intento de WT-124.")
+                "La admisión exige motor privado, cuenta de esquema, copia, reparto e intento.")
+        if raw["profile"] == ADMISSION_PROFILE:
+            require(mount.startswith("wt124-")
+                    and set(admission) == {"reparto", "intento", "seed", "operational_deadline_utc"},
+                    "La receta de WT-124 requiere sus propios campos y nombre de copia.")
+        else:
+            from contrato_admision_qa import validate_product_config
+            validate_product_config(raw)
         seed = admission["seed"]
         require(isinstance(seed, dict) and seed.get("mode") in {"frio", "reuso"}
                 and isinstance(seed.get("directory"), str), "Falta el modo y directorio privado de la semilla.")
@@ -224,10 +248,14 @@ def validate_config(raw, *, check_checkout=True, unassigned_container=False):
         deadline_utc(admission["operational_deadline_utc"])
         keys += ("admission",)
     if "mysql_client" in raw:
-        require(raw["profile"] == ADMISSION_PROFILE and raw["mysql_client"] is not None,
-                "El cliente MySQL cualificado se admite en la copia sintética de WT-124.")
-        mysql_client_environment(raw)
+        require(raw["profile"] in SEED_PROFILES and raw["mysql_client"] is not None,
+                "El cliente MySQL cualificado requiere una copia sintética de admisión.")
+        mysql_client_environment(raw, check_file=check_runtime)
         keys += ("mysql_client",)
+    if "runtime_qa" in raw:
+        from entorno_qa import validate_runtime
+        validate_runtime(raw)
+        keys += ("runtime_qa",)
     return {key: raw[key] for key in keys}
 
 
@@ -241,12 +269,14 @@ def deadline_utc(value):
     raise ProfileError("El límite operativo del intento requiere una hora UTC verificable.")
 
 
-def remaining(config, maximum):
+def remaining(config, maximum, *, allow_expired=False):
     admission = config.get("admission")
-    if not admission:
+    ordinary = (config.get("runtime_qa") or {}).get("ordinary")
+    if not admission and not ordinary:
         return maximum
-    left = (deadline_utc(admission["operational_deadline_utc"]) - datetime.now(timezone.utc)).total_seconds()
-    require(left > 0, "Se agotó la ventana operativa del intento; revisa la devolución propia.")
+    cutoff = ordinary["deadline"] if ordinary else admission["operational_deadline_utc"]
+    left = (deadline_utc(cutoff) - datetime.now(timezone.utc)).total_seconds()
+    require(allow_expired or left > 0, "Se agotó la ventana operativa del intento; revisa la devolución propia.")
     return left if maximum is None else min(left, maximum)
 
 
@@ -280,25 +310,55 @@ def publish(path, data, directory_fd):
             temporary.unlink(missing_ok=True)
 
 
-def docker_command(config=None):
+def docker_client(environment):
+    path = shutil.which("docker", path=environment.get("PATH", os.defpath))
+    require(path and Path(path).is_absolute(), "Falta el cliente Docker ejecutable en el PATH efectivo.")
+    executable = Path(path).resolve(strict=True)
+    require(executable.is_file() and os.access(executable, os.X_OK),
+            "El cliente Docker del entorno efectivo no se puede ejecutar.")
+    version = capture([str(executable), "--version"], env=environment, timeout=10).strip()
+    require(matches(version, r"Docker version [^\r\n]+", 160),
+            "El cliente Docker no acreditó su versión en el entorno efectivo.")
+    return {"ruta": str(executable), "version": version}
+
+
+def docker_command(config=None, *, client=None, environment=None):
     qualification = (config or {}).get("qualification")
     inherited = os.getenv("DOCKER_HOST")
     socket = qualification["socket"] if qualification else inherited or "unix:///var/run/docker.sock"
     require(socket.startswith("unix:///"), "Se requiere un socket Docker local.")
-    command = ["docker", "--host", socket]
+    command = [client["ruta"] if client else "docker", "--host", socket]
     if qualification:
         require(not inherited or inherited == socket, "DOCKER_HOST apunta a un socket ajeno a la copia.")
         require(Path(socket.removeprefix("unix://")).is_socket(), "El socket Docker acreditado está ausente.")
-        engine = capture([*command, "info", "--format", "{{.ID}}"]).strip()
+        engine = capture([*command, "info", "--format", "{{.ID}}"], env=environment).strip()
         require(engine == qualification["engine_id"], "El socket responde con un motor Docker ajeno a la copia.")
     return command
 
 
-def mysql_container(config):
+def qualified_mysql_image(config, docker, *, actual=None, env=None):
+    """Resuelve el digest nominado en el motor privado sin descargar imágenes."""
+    ordinary = (config.get("runtime_qa") or {}).get("ordinary")
+    image = (ordinary["image"] if ordinary else
+             config["admission"]["manifest"]["selectores"]["verificador_imagen"]["imagen"])
+    reference = actual or image
+    if (actual is None and config["qualification"]["system"] == "linux-ci"
+            and image == os.getenv("WAITER_QA_CI_MYSQL_DIGEST")):
+        reference = f"public.ecr.aws/docker/library/{image}"
+    metadata, = json.loads(capture([*docker, "image", "inspect", reference], env=env, timeout=15))
+    image_id = metadata["Id"]
+    require(matches(image_id, r"sha256:[a-f0-9]{64}", 71)
+            and any(ref.rsplit("/", 1)[-1] == image for ref in metadata["RepoDigests"] or [])
+            and (actual is None or actual == image_id),
+            "El motor privado requiere el contenido MySQL del manifiesto de la copia.")
+    return image_id
+
+
+def mysql_container(config, *, docker=None, env=None):
     db = config["db"]
-    docker = docker_command(config)
-    container, = json.loads(capture([*docker, "inspect", "--type", "container", db["container_id"]]))
-    volume, = json.loads(capture([*docker, "volume", "inspect", db["volume"]]))
+    docker = docker if docker is not None else docker_command(config)
+    container, = json.loads(capture([*docker, "inspect", "--type", "container", db["container_id"]], env=env))
+    volume, = json.loads(capture([*docker, "volume", "inspect", db["volume"]], env=env))
     mount_id = config["mount_id"]
     require(
         container["Id"] == db["container_id"]
@@ -313,21 +373,27 @@ def mysql_container(config):
         and mounts[0]["Source"] == volume["Mountpoint"] and mounts[0]["RW"],
         "La ruta de datos MySQL no usa el volumen acreditado.",
     )
+    if (config.get("admission") or {}).get("manifest"):
+        qualified_mysql_image(config, docker, actual=container["Image"], env=env)
     return container, volume
 
 
-def inspect_mysql(config):
+def check_mysql_binding(config, container):
     db = config["db"]
-    container, volume = mysql_container(config)
     binding = [{"HostIp": db["host"], "HostPort": str(db["port"])}]
     require(container["State"]["Running"] and container["NetworkSettings"]["Ports"].get("3306/tcp") == binding,
             "MySQL no escucha exclusivamente en el puerto local acreditado.")
+
+
+def inspect_mysql(config):
+    container, volume = mysql_container(config)
+    check_mysql_binding(config, container)
     return {"container_id": container["Id"], "volume": volume["Name"], "volume_created_at": volume["CreatedAt"]}
 
 
 def configure_django(config, db_password, *, database=SOURCE_DB):
     db = config["db"]
-    client = mysql_client_environment(config)
+    client = isolated_runtime_environment(config)
     # El comando sólo importa Django después de fijar un entorno propio. No hereda proveedores ni archivos .env.
     os.environ.clear()
     os.environ.update({
@@ -389,12 +455,12 @@ def create_schema(connection, name):
 def run_profile(config, command):
     directory = Path(config["state_dir"])
     path = directory / MANIFEST
-    with lock_state(directory, write=command == "prepare") as fd:
+    with lock_state(directory, write=command in {"prepare", "template"}) as fd:
         saved = private_json(path, missing_ok=True)
         if config["profile"] == RESTORE_PROFILE:
             from restaurar_qa import run_profile as restore
             return restore(config, command, saved, fd)
-        if config["profile"] == ADMISSION_PROFILE:
+        if config["profile"] in SEED_PROFILES:
             from semilla_qa import run_profile as admit
             return admit(config, command, saved, fd)
         if saved is None:
@@ -453,11 +519,13 @@ def run_profile(config, command):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "verify"))
+    parser.add_argument("command", choices=("prepare", "verify", "template"))
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args()
     try:
         config = load_config(args.config)
+        require(args.command != "template" or config["profile"] == PRODUCT_PROFILE,
+                "La plantilla anticipada requiere una reserva de producto.")
         result, manifest = run_profile(config, args.command)
     except ProfileError as exc:
         print(f"Perfil QA: {exc}", file=sys.stderr)

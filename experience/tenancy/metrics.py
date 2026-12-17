@@ -48,6 +48,11 @@ def local_prices(orgs):
     return prices
 
 
+def sales_metrics(amount, count):
+    return {"sales": amount, "orders": count,
+            "ticket": (amount / count).quantize(Decimal("0.01")) if count else Decimal(0)}
+
+
 def metrics(params, slug=None):
     orgs = list(Organization.objects.filter(**({'slug': slug} if slug else {})).order_by('slug'))
     require(slug is None or orgs, 'No encontramos esta organización.', 'not_found', 404)
@@ -83,8 +88,7 @@ def metrics(params, slug=None):
         count = sale.get('orders', 0)
         row = dict(slug=org.slug, name=org.name, status=org.status, plan=org.plan, monthly_price=prices[org.pk],
                    restaurants=restaurants.get(org.pk, {}).get('count', 0), restaurants_limit=org.max_restaurants,
-                   accounts_active=accounts.get(org.pk, {}).get('active', 0), sales=amount, orders=count,
-                   ticket=(amount / count).quantize(Decimal('0.01')) if count else Decimal(0),
+                   accounts_active=accounts.get(org.pk, {}).get('active', 0), **sales_metrics(amount, count),
                    last_order_at=json_value(activity.get(org.pk, {}).get('last_order_at')),
                    last_login_at=json_value(accounts.get(org.pk, {}).get('last_login_at')),
                    overdue_amount=debts.get(org.pk, {}).get('amount', Decimal(0)))
@@ -107,7 +111,11 @@ def metrics(params, slug=None):
             sales=Sum(F('total') - F('tip')), orders=Count('pk'))}
         refunded_by_restaurant = {r['restaurant_id']: r['amount'] for r in refunds.values('restaurant_id').annotate(
             amount=Sum(F('total') - F('tip')))}
-        result['by_restaurant'] = [dict(id=r.pk, name=r.name,
-            sales=by_restaurant.get(r.pk, {}).get('sales', Decimal(0)) - refunded_by_restaurant.get(r.pk, Decimal(0)),
-            orders=by_restaurant.get(r.pk, {}).get('orders', 0)) for r in Restaurant.objects.filter(organization=orgs[0]).order_by('pk')]
+        result['by_restaurant'] = [
+            dict(id=r.pk, name=r.name, **sales_metrics(
+                by_restaurant.get(r.pk, {}).get('sales', Decimal(0)) - refunded_by_restaurant.get(r.pk, Decimal(0)),
+                by_restaurant.get(r.pk, {}).get('orders', 0),
+            ))
+            for r in Restaurant.objects.filter(organization=orgs[0]).order_by('pk')
+        ]
     return result

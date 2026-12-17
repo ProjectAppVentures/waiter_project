@@ -138,18 +138,25 @@ test('el service worker ya instalado en el teléfono sigue en /sw.js con scope /
     const activo = await navigator.serviceWorker.ready
     return { scope: activo.scope, script: activo.active?.scriptURL, registros: (await navigator.serviceWorker.getRegistrations()).length }
   })
-  await comensal.goto(`${MENU}/${QA_ORG}/${SEDE.slug}/t/${token}`)
-  expect(await registro()).toEqual(instalado)
-  // El teléfono vuelve a la carta con el service worker ya instalado: la controla el mismo y no aparece otro registro.
-  await comensal.reload()
-  await comensal.getByRole('button', { name: 'Omitir introducción', exact: true }).click()
-  await expect(comensal.getByText(CABECERA, { exact: true })).toBeVisible()
-  expect(await comensal.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(instalado.script)
-  expect(await registro()).toEqual(instalado)
-  // El archivo es el del comensal (public/diner/sw.js), no el del POS (public/sw.js), y el manifiesto es el de la carta.
-  expect(await (await comensal.request.get(instalado.script)).text()).toBe(readFileSync(join(PUBLICO, 'diner', 'sw.js'), 'utf8'))
-  expect(await (await comensal.request.get(`${MENU}/manifest.webmanifest`)).json()).toMatchObject({ name: 'Carta del restaurante', start_url: '/' })
-  await comensal.context().close()
+  try {
+    const direccion = `${MENU}/${QA_ORG}/${SEDE.slug}/t/${token}`
+    const cabecera = comensal.getByText(CABECERA, { exact: true })
+    await comensal.goto(direccion)
+    // Completa la primera visita antes de recargar. El regreso conserva tanto el service worker como la carta.
+    await verCarta(comensal, CABECERA, new RegExp(PLATO))
+    expect(await registro()).toEqual(instalado)
+
+    await comensal.reload()
+    await expect(comensal).toHaveURL(direccion)
+    await expect(cabecera).toBeVisible()
+    await expect(comensal.getByRole('button', { name: 'Omitir introducción', exact: true })).toBeHidden()
+    await expect.poll(() => comensal.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(instalado.script)
+    expect(await registro()).toEqual(instalado)
+    expect(await (await comensal.request.get(instalado.script)).text()).toBe(readFileSync(join(PUBLICO, 'diner', 'sw.js'), 'utf8'))
+    expect(await (await comensal.request.get(`${MENU}/manifest.webmanifest`)).json()).toMatchObject({ name: 'Carta del restaurante', start_url: '/' })
+  } finally {
+    await comensal.context().close()
+  }
 })
 
 // Falla si el dominio central deja de mostrar la landing, si su navegación interna (Condiciones → Privacidad) se sale de
@@ -166,6 +173,142 @@ test('el dominio central muestra la landing con su navegación y deja el inicio 
   await visitante.goto(`${CENTRAL}/login`)
   await expect(visitante.getByRole('button', { name: 'Entrar', exact: true })).toBeVisible()
   await visitante.context().close()
+})
+
+async function estadoFocoMenu(page: Page) {
+  return page.evaluate(() => {
+    const foco = document.activeElement
+    const contorno = foco && getComputedStyle(foco)
+    const dialogo = document.getElementById('menu-movil')
+    const abrir = document.querySelector('[aria-controls="menu-movil"]')
+    return {
+      ancho: innerWidth,
+      alto: innerHeight,
+      movimientoReducido: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      expandido: abrir?.getAttribute('aria-expanded'),
+      dialogo: dialogo !== null,
+      foco: foco?.getAttribute('aria-label') ?? foco?.tagName,
+      focoDentro: !!(foco && dialogo?.contains(foco)),
+      contorno: contorno && { estilo: contorno.outlineStyle, ancho: contorno.outlineWidth, color: contorno.outlineColor, separacion: contorno.outlineOffset },
+      desbordamiento: document.documentElement.style.overflow,
+    }
+  })
+}
+
+for (const ancho of [390, 768]) {
+  for (const movimiento of ['no-preference', 'reduce'] as const) {
+    // Falla si el clic deja el foco fuera del diálogo, si el contorno queda oculto o si el cierre pierde el disparador.
+    test(`WT-128 · foco del menú a ${ancho} px con ${movimiento === 'reduce' ? 'movimiento reducido' : 'transición'}`, async ({ browser }, testInfo) => {
+      const contexto = await browser.newContext({ locale: 'es-CO', viewport: { width: ancho, height: 720 }, reducedMotion: movimiento })
+      try {
+        const visitante = await contexto.newPage()
+        await visitante.goto(CENTRAL)
+        const abrir = visitante.getByRole('button', { name: 'Abrir el menú', exact: true })
+        const dialogo = visitante.getByRole('dialog', { name: 'Menú', exact: true })
+        const cerrar = dialogo.getByRole('button', { name: 'Cerrar el menú', exact: true })
+        const resultados = []
+        for (const modo of ['botón', 'Escape'] as const) {
+          await expect(abrir).toHaveAttribute('aria-expanded', 'false')
+          await expect(visitante.locator('#menu-movil')).toHaveCount(0)
+          const antes = await estadoFocoMenu(visitante)
+
+          await abrir.click({ button: 'left' })
+          await expect(abrir).toHaveAttribute('aria-expanded', 'true')
+          await expect(dialogo).toBeVisible()
+          await expect(dialogo).toHaveCSS('opacity', '1')
+          await expect(cerrar).toBeVisible()
+          await expect(cerrar).toBeFocused()
+          const abierto = await estadoFocoMenu(visitante)
+          expect(abierto).toMatchObject({
+            ancho, alto: 720, movimientoReducido: movimiento === 'reduce', expandido: 'true',
+            dialogo: true, foco: 'Cerrar el menú', focoDentro: true, desbordamiento: 'hidden',
+            contorno: { estilo: 'solid', ancho: '2px', color: 'rgb(31, 79, 194)', separacion: '3px' },
+          })
+
+          const retorno = await abrir.evaluateHandle(disparador => {
+            const desmontadoAlRecibirFoco: boolean[] = []
+            const registrar = () => { desmontadoAlRecibirFoco.push(!document.getElementById('menu-movil')) }
+            disparador.addEventListener('focus', registrar)
+            return () => {
+              disparador.removeEventListener('focus', registrar)
+              return desmontadoAlRecibirFoco
+            }
+          })
+          if (modo === 'botón') await cerrar.click({ button: 'left' })
+          else await visitante.keyboard.press('Escape')
+          await expect(visitante.locator('#menu-movil')).toHaveCount(0)
+          await expect(abrir).toHaveAttribute('aria-expanded', 'false')
+          await expect(abrir).toBeFocused()
+          const retornos = await retorno.evaluate(leer => leer())
+          await retorno.dispose()
+          expect(retornos).toEqual([true])
+
+          const cerrado = await estadoFocoMenu(visitante)
+          expect(cerrado).toMatchObject({
+            expandido: 'false', dialogo: false, foco: 'Abrir el menú', focoDentro: false,
+            desbordamiento: antes.desbordamiento,
+          })
+          resultados.push({ cierre: modo, antes, abierto, cerrado, retornoTrasDesmontar: retornos })
+        }
+        await testInfo.attach('wt-128-foco.json', {
+          body: JSON.stringify({ ancho, movimiento, resultados }),
+          contentType: 'application/json',
+        })
+      } finally {
+        await contexto.close()
+      }
+    })
+  }
+}
+
+// Falla si el cierre del menú al seguir una sección interrumpe el desplazamiento en la página pública.
+test('WT-128 · el enlace móvil a Módulos conserva el desplazamiento', async ({ browser }, testInfo) => {
+  const contexto = await browser.newContext({ locale: 'es-CO', viewport: { width: 768, height: 720 }, reducedMotion: 'reduce' })
+  try {
+    const visitante = await contexto.newPage()
+    await visitante.goto(CENTRAL)
+    await visitante.getByRole('button', { name: 'Abrir el menú', exact: true }).click({ button: 'left' })
+    await visitante.getByRole('dialog', { name: 'Menú', exact: true })
+      .getByRole('link', { name: 'Módulos', exact: true }).click({ button: 'left' })
+    await expect(visitante.locator('#menu-movil')).toHaveCount(0)
+    await expect(visitante.locator('#modulos')).toBeInViewport()
+    const seccion = await visitante.locator('#modulos').evaluate(el => ({ id: el.id, y: scrollY, ancho: innerWidth }))
+    expect(seccion.y).toBeGreaterThan(0)
+    await testInfo.attach('wt-128-seccion-movil.json', {
+      body: JSON.stringify(seccion), contentType: 'application/json',
+    })
+  } finally {
+    await contexto.close()
+  }
+})
+
+// Falla si el cierre enfoca un botón móvil oculto o si la navegación de escritorio pierde su destino.
+test('WT-128 · a 1280 px el escritorio conserva la navegación a Módulos', async ({ browser }, testInfo) => {
+  const contexto = await browser.newContext({ locale: 'es-CO', viewport: { width: 768, height: 720 } })
+  try {
+    const visitante = await contexto.newPage()
+    await visitante.goto(CENTRAL)
+    const abrir = visitante.locator('[aria-controls="menu-movil"]')
+    await abrir.click({ button: 'left' })
+    await visitante.setViewportSize({ width: 1280, height: 720 })
+    await expect(abrir).toBeHidden()
+    await visitante.keyboard.press('Escape')
+    await expect(visitante.locator('#menu-movil')).toHaveCount(0)
+    await expect(abrir).not.toBeFocused()
+
+    const navegacion = visitante.getByRole('navigation', { name: 'Navegación principal', exact: true })
+    await expect(navegacion).toBeVisible()
+    await navegacion.getByRole('link', { name: 'Módulos', exact: true }).click({ button: 'left' })
+    await expect(visitante).toHaveURL(`${CENTRAL}/#modulos`)
+    await expect(visitante.locator('#modulos')).toBeInViewport()
+    const escritorio = await estadoFocoMenu(visitante)
+    expect(escritorio).toMatchObject({ ancho: 1280, alto: 720, dialogo: false })
+    await testInfo.attach('wt-128-escritorio.json', {
+      body: JSON.stringify({ ...escritorio, url: visitante.url() }), contentType: 'application/json',
+    })
+  } finally {
+    await contexto.close()
+  }
 })
 
 const BURGER = 'burger-house'

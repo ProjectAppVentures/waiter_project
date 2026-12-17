@@ -49,8 +49,8 @@ def test_metrics_local_dates_activity_and_detail():
     detail = client.get(f'/api/platform/v1/organizations/{org.slug}/metrics?from=2026-10-01&to=2026-10-01').json()
     assert detail['totals']['organizations'] == 1
     assert detail['daily'] == [{'date': '2026-10-01', 'sales': 300, 'orders': 2}]
-    assert detail['by_restaurant'] == [{'id': venue.pk, 'name': venue.name, 'sales': 300, 'orders': 2},
-                                      {'id': empty.pk, 'name': empty.name, 'sales': 0, 'orders': 0}]
+    assert detail['by_restaurant'] == [{'id': venue.pk, 'name': venue.name, 'sales': 300, 'orders': 2, 'ticket': 150},
+                                      {'id': empty.pk, 'name': empty.name, 'sales': 0, 'orders': 0, 'ticket': 0}]
 
 
 # Falla si MRR incluye suspendidos, pruebas sin fecha o caducadas en su zona horaria.
