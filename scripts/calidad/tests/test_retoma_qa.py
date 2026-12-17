@@ -1,4 +1,4 @@
-"""Restauración desechable desde un SHA anterior y primera carga técnica real."""
+"""Restauración desechable entre SHA compatibles y primera carga técnica real."""
 
 import base64
 import hashlib
@@ -17,15 +17,13 @@ from test_seed_perfil_qa import (
 )
 from test_sesion_qa import emitir, session
 
-BASE = "0c90460b3ba89d5b74cf831d6298ae12de789f00"
-
 
 def run(args, **options):
     return subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=160, check=False, **options)
 
 
-def source_snapshot(source, dest, checkout):
-    source.config.update(checkout=str(checkout), sha=BASE)
+def source_snapshot(source, dest, checkout, source_sha):
+    source.config.update(checkout=str(checkout), sha=source_sha)
     write_private(source.config_path, source.config)
     seed = checkout / "scripts/calidad/seed_perfil_qa.py"
     prepared = run([sys.executable, str(seed), "prepare", "--config", str(source.config_path)])
@@ -48,7 +46,7 @@ def source_snapshot(source, dest, checkout):
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     receipt = source.manifest_path.read_bytes() + evidence.stdout.encode()
     return {"version": 1, "synthetic": True, "case": "WT-005-C02", "dump_sha256": digest, "source": {
-        "copy": source.config["mount_id"], "sha": BASE, "mysql": sample["source_mysql"], "schema": sample["schema"],
+        "copy": source.config["mount_id"], "sha": source_sha, "mysql": sample["source_mysql"], "schema": sample["schema"],
         "receipt_sha256": hashlib.sha256(receipt).hexdigest(),
     }, "scenario": sample["scenario"]}
 
@@ -175,13 +173,20 @@ def check_foreign_database(dest):
 def test_restauracion_compatible_y_lectura_del_punto_seguro(target, tmp_path):
     # Falla si se requiere igualdad de SHA, se sobrescribe otro esquema o se confunden las visitas del QR.
     checkout = tmp_path / "sha-de-origen"
-    subprocess.run(["git", "worktree", "add", "--detach", str(checkout), BASE], cwd=ROOT,
+    # La fixture necesita otro SHA con las mismas migraciones que el destino.
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, text=True, timeout=30).strip()
+    source_sha = subprocess.check_output(
+        ["git", "-c", "user.name=Waiter CI", "-c", "user.email=ci@waiter.invalid", "-c", "commit.gpgsign=false",
+         "commit-tree", tree, "-p", "HEAD", "-m", "Origen sintético de retoma QA"],
+        cwd=ROOT, text=True, timeout=30,
+    ).strip()
+    subprocess.run(["git", "worktree", "add", "--detach", str(checkout), source_sha], cwd=ROOT,
                    check=True, capture_output=True, text=True, timeout=80)
     dest_dir = tmp_path / "destino"
     dest_dir.mkdir(mode=0o700)
     dest = Fixture(dest_dir, slot="restaura")
     try:
-        snapshot = source_snapshot(target, dest, checkout)
+        snapshot = source_snapshot(target, dest, checkout, source_sha)
         configure_destination(dest, target, snapshot)
         assert snapshot["source"]["sha"] != dest.config["sha"]
         assert target.sql("SELECT count(*) FROM accounts_session WHERE expires > UTC_TIMESTAMP()") == ((1,),)
