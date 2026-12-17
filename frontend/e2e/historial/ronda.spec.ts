@@ -259,3 +259,171 @@ browserTest('WT-123 · muestra la cuenta y el comprobante del pago de DI-001', {
     await delegated.close()
   }
 })
+
+type ActorWT138 = { id: number; login: string; password: string }
+type SedeWT138 = {
+  restaurant: number; order: number; number: string; shift: number
+  payment: number; refund: number; reason: string; amount: number
+}
+type FixtureWT138 = {
+  org: string; today: string; yesterday: string; blocked: ActorWT138; b1: SedeWT138
+  a1: SedeWT138 & { actor: ActorWT138 }; a2: SedeWT138 & { actor: ActorWT138 }
+}
+
+async function leerHistorialWT138(page: Page, site: SedeWT138, day: string | null, navigate: () => Promise<void>) {
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => {
+      const { searchParams } = new URL(r.url())
+      return traficoDeLectura(r, 'sales/orders') && searchParams.get('restaurant_id') === String(site.restaurant)
+        && searchParams.get('from') === day && searchParams.get('to') === day
+    }),
+    navigate(),
+  ])
+  expect(response.status()).toBe(200)
+  const { orders } = await response.json() as { orders: CoreOrder[] }
+  const url = new URL(response.url())
+  expect(url.searchParams.get('limit')).toBe('200')
+  return { ids: orders.map(({ id }) => id), url: url.pathname + url.search, method: response.request().method() }
+}
+
+async function elegirDiaWT138(page: Page, day: string) {
+  const period = page.getByRole('group', { name: 'Periodo', exact: true })
+  await period.getByLabel('Desde', { exact: true }).fill(day)
+  await period.getByLabel('Hasta', { exact: true }).fill(day)
+}
+
+async function comprobarCuentaWT138(page: Page, site: SedeWT138, label: string) {
+  const [detail] = await Promise.all([
+    page.waitForResponse((r) => traficoDeLectura(r, 'orders/' + site.order)),
+    page.getByRole('button', { name: 'Pedido# ' + site.number, exact: true }).click(),
+  ])
+  expect(detail.status()).toBe(200)
+  const { order } = await detail.json() as { order: CoreOrder }
+  expect(order).toMatchObject({
+    id: site.order, number: site.number, state: 'paid', paid: site.amount, refunded: site.amount,
+    lines: [expect.objectContaining({ name: 'Plato histórico ' + label, total: site.amount })],
+    payments: [expect.objectContaining({ id: site.payment, amount: site.amount, reference: site.number })],
+  })
+  const bill = page.getByRole('complementary', { name: 'Información de la cuenta', exact: true })
+  await expect(bill.getByText('Plato histórico ' + label, { exact: true })).toBeVisible()
+  const amount = new Intl.NumberFormat('es-CO').format(site.amount)
+  await expect(filaDeImporte(bill, 'Devuelto')).toContainText(amount)
+  await expect(bill.getByRole('button', { name: 'Devolver', exact: true })).toHaveCount(0)
+  return { pedido: order.id, lineas: order.lines.map(({ id }) => id), pago: site.payment, metodo: detail.request().method(),
+    ruta: new URL(detail.url()).pathname }
+}
+
+async function cotejarDevolucionWT138(page: Page, site: SedeWT138, day: string, headers: Record<string, string>) {
+  const query = new URLSearchParams({ restaurant_id: String(site.restaurant), from: day, to: day })
+  const refundUrl = 'refunds?' + query
+  const closingUrl = 'shifts/' + site.shift + '/closing'
+  const [refundResponse, closingResponse] = await Promise.all([
+    page.request.get(urlDeAPI(page, refundUrl), { headers }),
+    page.request.get(urlDeAPI(page, closingUrl), { headers }),
+  ])
+  expect(refundResponse.status()).toBe(200)
+  expect(closingResponse.status()).toBe(200)
+  expect(await refundResponse.json()).toMatchObject({ refunds: [{
+    id: site.refund, order_id: site.order, order_number: site.number, restaurant_id: site.restaurant,
+    shift_id: site.shift, reason: site.reason, total: site.amount,
+    payments: [expect.objectContaining({ amount: site.amount, type: 'cash' })],
+  }] })
+  expect(await closingResponse.json()).toMatchObject({
+    cash_payments: site.amount, refunds_cash: site.amount, expected_cash: 0, cash_moves: [],
+  })
+  return { devolucion: site.refund, motivo: site.reason, caja: site.shift, esperado: 0, importe: site.amount,
+    consultas: [{ method: 'GET', url: refundUrl }, { method: 'GET', url: closingUrl }] }
+}
+
+// Falla si se pierde el pedido anterior de A2 en la interfaz, se mezclan sedes o una lectura modifica datos de negocio.
+browserTest('WT-138 · Historial abre el pedido anterior de A2 y conserva Hoy y el aislamiento', {
+  tag: ['@flow:pos-history-review', '@outcome:display'],
+}, async ({ page, browser, baseURL }, testInfo) => {
+  browserTest.setTimeout(120_000)
+  const fixture = mysqlHistorial<FixtureWT138>('seed-wt138')
+  const { a1, a2, b1, blocked, org, today, yesterday } = fixture
+  const headers = { 'X-Waiter-Org': org }
+  const before = mysqlHistorial<unknown>('read-wt138', org)
+  const contextA1 = await browser.newContext({ baseURL, serviceWorkers: 'block', locale: 'es-CO', timezoneId: 'UTC' })
+  const ahead = 'Pacific/Kiritimati'
+  const clientZone = new Date().toLocaleDateString('en-CA', { timeZone: ahead }) === today ? 'Pacific/Pago_Pago' : ahead
+  const contextA2 = await browser.newContext({ baseURL, serviceWorkers: 'block', locale: 'es-CO', timezoneId: clientZone })
+  try {
+    await signInPosFixture(page, org, blocked, '/pedidos')
+    await expect(page.getByRole('link', { name: 'Historial', exact: true })).toHaveCount(0)
+    await page.goto(new URL('/historial', page.url()).href)
+    await expect(page).toHaveURL(/\/pedidos$/)
+    const disallowed = await page.request.get(urlDeAPI(page, 'sales/orders?restaurant_id=' + a1.restaurant), { headers })
+    expect(disallowed.status()).toBe(403)
+
+    const current = await contextA1.newPage()
+    const previous = await contextA2.newPage()
+    await signInPosFixture(current, org, a1.actor, '/dashboard')
+    await signInPosFixture(previous, org, a2.actor, '/dashboard')
+    const deviceDay = await previous.evaluate(() => new Date().toLocaleDateString('en-CA'))
+    expect(deviceDay).not.toBe(today)
+    const mutations: string[] = []
+    for (const [screen, site] of [[current, a1], [previous, a2]] as const) {
+      screen.on('request', (request) => {
+        const path = new URL(request.url()).pathname
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && path.startsWith(PREFIJO_POS)
+          && /^(sales|orders|shifts|refunds|documents|billing|inventory)\b/.test(path.slice(PREFIJO_POS.length))) {
+          mutations.push(request.method() + ' ' + path)
+        }
+      })
+      const auth = await screen.request.get(urlDeAPI(screen, 'auth/me'), { headers })
+      expect(auth.status()).toBe(200)
+      expect(await auth.json()).toMatchObject({
+        account: { id: site.actor.id, role: 'admin' }, restaurants: [{ id: site.restaurant }],
+      })
+    }
+
+    const openHistory = (screen: Page) => screen.getByRole('link', { name: 'Historial', exact: true }).click()
+    const todayA2 = await leerHistorialWT138(previous, a2, null, () => openHistory(previous))
+    expect(todayA2.ids).toEqual([])
+    const range = previous.getByRole('group', { name: 'Periodo', exact: true })
+    await expect(range.getByLabel('Desde', { exact: true })).toHaveValue('')
+    await expect(range.getByLabel('Hasta', { exact: true })).toHaveValue('')
+    const datedA2 = await leerHistorialWT138(previous, a2, yesterday, () => elegirDiaWT138(previous, yesterday))
+    expect(datedA2.ids).toEqual([a2.order])
+    const accountA2 = await comprobarCuentaWT138(previous, a2, 'A2')
+    const refundA2 = await cotejarDevolucionWT138(previous, a2, yesterday, headers)
+    const resetA2 = await leerHistorialWT138(previous, a2, null, () => range.getByRole('button', { name: 'Hoy', exact: true }).click())
+    expect(resetA2.ids).toEqual([])
+    await expect(previous.getByText('Selecciona una cuenta', { exact: true })).toBeVisible()
+
+    const todayA1 = await leerHistorialWT138(current, a1, null, () => openHistory(current))
+    expect(todayA1.ids).toEqual([a1.order])
+    const accountA1 = await comprobarCuentaWT138(current, a1, 'A1')
+    const refundA1 = await cotejarDevolucionWT138(current, a1, today, headers)
+    const datedA1 = await leerHistorialWT138(current, a1, yesterday, () => elegirDiaWT138(current, yesterday))
+    expect(datedA1.ids).toEqual([])
+    await expect(current.getByRole('button', { name: 'Pedido# ' + a2.number, exact: true })).toHaveCount(0)
+    const denied: { sede: number; detalle: number; listado: number }[] = []
+    for (const site of [a2, b1]) {
+      const dated = 'sales/orders?restaurant_id=' + site.restaurant + '&from=' + yesterday + '&to=' + yesterday
+      const [order, list] = await Promise.all([
+        current.request.get(urlDeAPI(current, 'orders/' + site.order), { headers }),
+        current.request.get(urlDeAPI(current, dated), { headers }),
+      ])
+      expect(order.status()).toBe(404)
+      expect(list.status()).toBe(404)
+      denied.push({ sede: site.restaurant, detalle: order.status(), listado: list.status() })
+    }
+
+    expect(mutations).toEqual([])
+    expect(mysqlHistorial<unknown>('read-wt138', org)).toEqual(before)
+    console.log('WT-138 · A2 Encargado #' + a2.actor.id + ' · pedido anterior #' + a2.order
+      + ' devuelto por 8.000 COP · A1 Encargado #' + a1.actor.id + ' · Hoy y cajas conciliados · cuatro 404 · cero mutaciones')
+    await testInfo.attach('WT-138 · Historial por fecha y lectura por sede', {
+      contentType: 'application/json',
+      body: JSON.stringify({
+        a2: { actor: a2.actor.id, sede: a2.restaurant, deviceDay, organizationDay: today, todayA2, datedA2, accountA2, refundA2, resetA2 },
+        a1: { actor: a1.actor.id, sede: a1.restaurant, todayA1, datedA1, accountA1, refundA1 },
+        denied, forbiddenWithoutHistory: disallowed.status(), mutations, mysql: 'iguales antes y después',
+      }),
+    })
+  } finally {
+    await Promise.all([contextA1.close(), contextA2.close()])
+  }
+})

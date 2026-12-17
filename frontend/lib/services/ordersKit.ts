@@ -1,3 +1,4 @@
+import type { DateSpan } from '@/lib/domain/business'
 import { cartAmounts, finalLineTotal, finalUnitPrice } from '@/lib/domain/cartAmounts'
 import type { DraftLine } from '@/lib/domain/order'
 import { type HistoryOrder, type KitLine, type KitOrder, type TaxRate } from '@/lib/domain/orderState'
@@ -26,12 +27,14 @@ export async function listKitOrders(
   return (await sales.listOrders(restaurantId, mode)).map(toKitOrder)
 }
 
-// Historial: pedidos pagados (todas las sesiones, los últimos primero). Las líneas se leen al seleccionar la cuenta.
-export async function listHistoryOrders(tableNumberOf: (id: number) => number | null, limit = 200): Promise<HistoryOrder[]> {
+// Historial: pedidos pagados del periodo, los últimos primero. El API resuelve «Hoy» si el periodo está ausente.
+export async function listHistoryOrders(
+  tableNumberOf: (id: number) => number | null, limit = 200,
+  period?: DateSpan, restaurantId = currentRestaurantId(),
+): Promise<HistoryOrder[]> {
   void tableNumberOf
-  const r = currentRestaurantId()
-  if (r === null) throw new Error('Elige un restaurante.')
-  return (await sales.salesOrders(r, { limit })).map((order) => ({
+  if (restaurantId === null) throw new Error('Elige un restaurante.')
+  return (await sales.salesOrders(restaurantId, { ...period, limit })).map((order) => ({
     ...toKitOrder(order),
     subtotal: order.subtotal,
     tip: order.tip,

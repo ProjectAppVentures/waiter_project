@@ -30,9 +30,14 @@ const order = (id: number, over: Partial<HistoryOrder> = {}): HistoryOrder => ({
 const line = (id: number, name: string, total: number): KitLine => ({ id, uuid: `l${id}`, productId: id, name, qty: 2, unitPrice: total / 2, subtotal: total, total, note: '', courseId: null, readyAt: null, servedAt: null })
 const orders = [order(1, { customer: 'Laura' }), order(2, { type: 'takeout', tableId: null, tableNumber: null, customer: 'Pedro', subtotal: 20000, total: 20000, tax: 0 }), order(3, { type: 'delivery', customer: 'Marta' })]
 
-function as(role: 'admin' | 'cashier' | 'waiter', rolePermissions?: unknown) {
-  useAuthStore.setState({ user: { uid: 1, name: 'Persona', companyId: 1, role } as never, employee: { role } as never })
-  useCatalogStore.setState({ catalog: { tables: [{ id: 7, number: 12 }], company: { name: 'Burger House' }, settings: { rolePermissions } } as never })
+function as(role: 'admin' | 'cashier' | 'waiter', rolePermissions?: unknown, configId = 1) {
+  useAuthStore.setState({
+    user: { uid: 1, name: 'Persona', companyId: 1, role } as never,
+    employee: { role } as never, session: { configId } as never,
+  })
+  useCatalogStore.setState({
+    catalog: { tables: [{ id: 7, number: 12 }], company: { name: 'Burger House' }, settings: { rolePermissions, configId } } as never,
+  })
 }
 const wrap = () => render(<NextIntlClientProvider locale="es" messages={messages}><HistorialPage /></NextIntlClientProvider>)
 const rows = () => screen.queryAllByRole('button', { name: /^Pedido# / }).map((b) => b.getAttribute('aria-label'))
@@ -151,4 +156,82 @@ it('las líneas que llegan tarde de otro pedido no borran la cuenta elegida', as
   expect(await within(bill()).findByText('Perro caliente')).toBeInTheDocument()
   await act(async () => { first([line(100, 'Hamburguesa', 46000)]) })
   expect(within(bill()).getByText('Perro caliente')).toBeInTheDocument()
+})
+
+// Falla si Historial sólo permite leer el día actual y deja fuera el pedido pagado de la fecha elegida.
+it('WT-138 abre un pedido anterior de A2 y vuelve a la consulta de Hoy', async () => {
+  as('admin', undefined, 2)
+  const previous = order(3, { number: 'DEV-WT068-A2', refunded: 8000, total: 8000 })
+  jest.mocked(listHistoryOrders).mockResolvedValueOnce([]).mockResolvedValueOnce([previous]).mockResolvedValueOnce([])
+  jest.mocked(getKitOrderLines).mockResolvedValue([line(303, 'Plato histórico A2', 8000)])
+
+  wrap()
+
+  await screen.findByText('Aún no hay pedidos pagados.')
+  expect(listHistoryOrders).toHaveBeenCalledTimes(1)
+  expect(listHistoryOrders).toHaveBeenNthCalledWith(1, expect.any(Function), undefined, undefined, 2)
+  const period = within(screen.getByRole('group', { name: 'Periodo' }))
+  expect(period.getByRole('button', { name: 'Hoy' })).toHaveAttribute('aria-pressed', 'true')
+  expect(period.getByLabelText('Desde')).toHaveValue('')
+  expect(period.getByLabelText('Hasta')).toHaveValue('')
+  fireEvent.change(period.getByLabelText('Desde'), { target: { value: '2026-12-16' } })
+  expect(listHistoryOrders).toHaveBeenCalledTimes(1)
+  fireEvent.change(period.getByLabelText('Hasta'), { target: { value: '2026-12-15' } })
+  expect(listHistoryOrders).toHaveBeenCalledTimes(1)
+  fireEvent.change(period.getByLabelText('Hasta'), { target: { value: '2026-12-16' } })
+  expect(listHistoryOrders).toHaveBeenNthCalledWith(2, expect.any(Function), undefined, { from: '2026-12-16', to: '2026-12-16' }, 2)
+  fireEvent.click(await screen.findByRole('button', { name: 'Pedido# DEV-WT068-A2' }))
+  expect(await within(bill()).findByText('Plato histórico A2')).toBeInTheDocument()
+  expect(getKitOrderLines).toHaveBeenCalledWith(3)
+  expect(within(bill()).getByText('Devuelto').nextSibling).toHaveTextContent('− $ 8.000')
+
+  fireEvent.click(period.getByRole('button', { name: 'Hoy' }))
+  await screen.findByText('Aún no hay pedidos pagados.')
+  expect(listHistoryOrders).toHaveBeenCalledTimes(3)
+  expect(listHistoryOrders).toHaveBeenNthCalledWith(3, expect.any(Function), undefined, undefined, 2)
+  expect(within(bill()).queryByText('Plato histórico A2')).not.toBeInTheDocument()
+})
+
+// Falla si una lectura tardía vuelve a mostrar filas o líneas del periodo o la sede anterior.
+it.each(['periodo', 'sede'] as const)('WT-138 descarta listados y líneas tardíos al cambiar %s', async (change) => {
+  let oldList: (orders: HistoryOrder[]) => void = () => undefined
+  let oldLines: (lines: KitLine[]) => void = () => undefined
+  jest.mocked(listHistoryOrders)
+    .mockResolvedValueOnce([order(1)])
+    .mockImplementationOnce(() => new Promise((resolve) => { oldList = resolve }))
+    .mockResolvedValueOnce([order(3)])
+  jest.mocked(getKitOrderLines)
+    .mockImplementationOnce(() => new Promise((resolve) => { oldLines = resolve }))
+    .mockResolvedValueOnce([line(303, 'Línea vigente', 8000)])
+
+  wrap()
+  fireEvent.click(await screen.findByRole('button', { name: 'Pedido# DI001' }))
+  expect(getKitOrderLines).toHaveBeenCalledWith(1)
+  fireEvent.click(within(bill()).getByRole('button', { name: 'Devolver' }))
+  expect(screen.getByRole('dialog')).toBeInTheDocument()
+  const picker = within(screen.getByRole('group', { name: 'Periodo' }))
+  fireEvent.change(picker.getByLabelText('Desde'), { target: { value: '2026-12-16' } })
+  fireEvent.change(picker.getByLabelText('Hasta'), { target: { value: '2026-12-16' } })
+  expect(listHistoryOrders).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Pedido# DI001' })).not.toBeInTheDocument()
+
+  if (change === 'periodo') {
+    fireEvent.click(picker.getByRole('button', { name: 'Hoy' }))
+  } else {
+    act(() => useAuthStore.setState({ session: { configId: 2 } as never }))
+    expect(listHistoryOrders).toHaveBeenCalledTimes(2)
+    act(() => as('admin', undefined, 2))
+    expect(listHistoryOrders).toHaveBeenNthCalledWith(3, expect.any(Function), undefined, { from: '2026-12-16', to: '2026-12-16' }, 2)
+  }
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Pedido# DI003' }))
+  expect(await within(bill()).findByText('Línea vigente')).toBeInTheDocument()
+  await act(async () => {
+    oldList([order(2)])
+    oldLines([line(101, 'Línea del ámbito anterior', 12000)])
+  })
+  expect(rows()).toEqual(['Pedido# DI003'])
+  expect(within(bill()).getByText('Línea vigente')).toBeInTheDocument()
+  expect(within(bill()).queryByText('Línea del ámbito anterior')).not.toBeInTheDocument()
 })
