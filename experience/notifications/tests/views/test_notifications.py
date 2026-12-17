@@ -1,11 +1,13 @@
 """Visibilidad, lectura persistida y compatibilidad de los avisos del POS."""
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
-from django.db import connections
+from django.db import connection, connections
 from rest_framework.test import APIClient
 
+from catalog.models import Product, Supplier, Unit
+from inventory.models import PurchaseRequest, Stock, StockMove
 from notifications.models import Notification, NotificationRead
 from tenancy.tests.helpers import account, organization, pos_client, restaurant
 
@@ -144,3 +146,76 @@ def test_wt135_concurrent_reads_are_idempotent_per_account():
     assert list(NotificationRead.objects.filter(notification=general).order_by('account_id')
                 .values_list('account_id', flat=True)) == [titular.pk, witness.pk]
     assert not Notification.objects.get(pk=general.pk).read
+
+
+@pytest.mark.django_db(transaction=True)
+def test_wt135_read_and_inventory_request_share_the_account_lock_order():
+    """Cruza lectura y compra del mismo aviso sin bloquear el saldo ni duplicar efectos."""
+    if connection.vendor != "mysql":
+        pytest.skip("Comprueba bloqueos de claves foráneas en InnoDB.")
+    org = organization()
+    a1, a2 = restaurant(org), restaurant(org, "norte")
+    titular = account(org, "admin", "titular", [a1])
+    testigo = account(org, "admin", "testigo", [a2])
+    supplier = Supplier.objects.create(organization=org, name="Proveedor")
+    unit = Unit.objects.create(organization=org, name="Kilogramo", root="weight", factor=1)
+    ingredient = Product.objects.create(organization=org, name="Arroz", kind="ingredient", unit=unit, supplier=supplier)
+    stock = Stock.objects.create(restaurant=a1, ingredient=ingredient, qty=3, max=20)
+    notice = Notification.objects.create(organization=org, restaurant=a1, kind="inventory", title="Stock bajo",
+                                         res_model="catalog.Product", res_id=ingredient.pk,
+                                         action="request_ingredient", low_stock_open=True)
+    hidden = pos_client(testigo)
+    assert hidden.post(f"{BASE}/{notice.pk}/request-ingredient").status_code == 404
+    claimant = pos_client(titular)
+    cookie = claimant.cookies["waiter_sid"].value
+    account_from = f"FROM {connection.ops.quote_name(titular._meta.db_table)}"
+    notice_from = f"FROM {connection.ops.quote_name(Notification._meta.db_table)}"
+    reading_locked_account = Event()
+    inventory_reached_first_lock = Event()
+
+    def around_read(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if account_from in sql and "FOR UPDATE" in sql:
+            reading_locked_account.set()
+            assert inventory_reached_first_lock.wait(10)
+        return result
+
+    def around_request(execute, sql, params, many, context):
+        if "FOR UPDATE" in sql and not inventory_reached_first_lock.is_set():
+            if account_from in sql:
+                # La solicitud espera en la cuenta antes de intentar bloquear el aviso.
+                assert reading_locked_account.wait(10)
+                inventory_reached_first_lock.set()
+            elif notice_from in sql:
+                # En el orden anterior, ya tenía el aviso cuando intentaba referenciar la cuenta.
+                assert reading_locked_account.wait(10)
+                result = execute(sql, params, many, context)
+                inventory_reached_first_lock.set()
+                return result
+        return execute(sql, params, many, context)
+
+    def perform(path, wrapper):
+        client = APIClient(HTTP_X_WAITER_ORG=org.slug)
+        client.cookies["waiter_sid"] = cookie
+        try:
+            with connection.execute_wrapper(wrapper):
+                return client.post(path).status_code
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        actions = [executor.submit(perform, f"{BASE}/{notice.pk}/read", around_read),
+                   executor.submit(perform, f"{BASE}/{notice.pk}/request-ingredient", around_request)]
+        assert [action.result(timeout=20) for action in actions] == [200, 200]
+
+    purchase = PurchaseRequest.objects.get()
+    assert (purchase.account_id, purchase.restaurant_id, purchase.supplier_id, purchase.state) == (
+        titular.pk, a1.pk, supplier.pk, "draft",
+    )
+    line = purchase.lines.get(ingredient=ingredient)
+    assert (line.qty, Stock.objects.get(pk=stock.pk).qty, StockMove.objects.count()) == (17, 3, 0)
+    assert list(NotificationRead.objects.values_list("account_id", "notification_id")) == [(titular.pk, notice.pk)]
+    notice.refresh_from_db()
+    assert (notice.action_done, notice.low_stock_open, notice.read) == (True, True, False)
+    assert hidden.get(BASE).data["notifications"] == []
+    assert claimant.post(f"{BASE}/{notice.pk}/request-ingredient").status_code == 409

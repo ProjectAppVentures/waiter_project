@@ -31,6 +31,8 @@ class RequestIngredientView(PosView):
         manager(self.account)
         payload(request.data, ())
         with writing(self.org, operational=True):
+            # La lectura toma la cuenta primero. La compra también referencia esa cuenta.
+            Account.objects.select_for_update().only("pk").get(pk=self.account.pk)
             row = visible_notifications(self.account).select_for_update().filter(pk=pk).first()
             require(row, "No encontramos el aviso.", "not_found", 404)
             require(

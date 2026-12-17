@@ -10,7 +10,13 @@ import { useAuthStore } from '@/lib/stores/authStore'
 import { useNotificationStore } from '@/lib/stores/notificationStore'
 import { useToastStore } from '@/lib/stores/toastStore'
 
-jest.mock('@/lib/services/notifications', () => ({ listNotifications: jest.fn(), markAllRead: jest.fn(async () => 2), markRead: jest.fn(), requestIngredient: jest.fn() }))
+jest.mock('@/lib/services/notifications', () => ({
+  ...jest.requireActual('@/lib/services/notifications'),
+  listNotifications: jest.fn(),
+  markAllRead: jest.fn(async () => 2),
+  markRead: jest.fn(),
+  requestIngredient: jest.fn(),
+}))
 jest.mock('@/lib/services/employees', () => ({}))
 jest.mock('@/lib/services/session', () => ({}))
 jest.mock('@/lib/services/cashRegister', () => ({}))

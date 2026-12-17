@@ -4,7 +4,7 @@ import { create } from 'zustand'
 
 import { productOf, unreadCount, type Notification } from '@/lib/domain/notifications'
 import { captureCacheContext, isCurrentCacheContext, type CacheContext } from '@/lib/offline/cache'
-import { listNotifications, markAllRead as markAllReadRequest, markRead as markReadRequest, peekNotification } from '@/lib/services/notifications'
+import { listNotifications, markAllRead as markAllReadRequest, markRead as markReadRequest, PartialNotificationReadError, peekNotification } from '@/lib/services/notifications'
 import { useAuthStore } from '@/lib/stores/authStore'
 
 interface NotificationState {
@@ -49,23 +49,30 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
   async function confirmRead(request: () => Promise<unknown>, ids?: number[]) {
     const context = notificationContext()
     if (context.uid === null) return
-    const selected = new Set(ids ?? get().items.map((notice) => notice.id))
+    let confirmedIds = ids ?? get().items.map((notice) => notice.id)
+    let failure: { reason: unknown } | undefined
     try {
       await request()
     } catch (error) {
-      if (!isCurrent(context)) return
-      // Una llamada individual múltiple puede haber confirmado parte de las lecturas.
-      await get().refresh()
-      if (isCurrent(context)) throw error
-      return
+      if (error instanceof PartialNotificationReadError) {
+        confirmedIds = error.confirmedIds
+        failure = { reason: error.failure }
+      } else {
+        confirmedIds = []
+        failure = { reason: error }
+      }
     }
     if (!isCurrent(context)) return
-    // Invalida listados iniciados antes de la confirmación del servidor.
-    refreshSequence++
-    set((state) => ({
-      items: state.items.map((notice) => selected.has(notice.id) ? { ...notice, read: true } : notice),
-    }))
+    if (confirmedIds.length) {
+      const confirmed = new Set(confirmedIds)
+      // Invalida listados iniciados antes de la confirmación del servidor.
+      refreshSequence++
+      set((state) => ({
+        items: state.items.map((notice) => confirmed.has(notice.id) ? { ...notice, read: true } : notice),
+      }))
+    }
     await get().refresh()
+    if (failure && isCurrent(context)) throw failure.reason
   }
 
   return {

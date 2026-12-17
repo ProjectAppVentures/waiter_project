@@ -129,11 +129,20 @@ test('WT-135 · Leer todos conserva el pendiente del mismo aviso para el otro en
     const witnessBell = await openBell(witness, 1)
     await expect(witnessBell.getByRole('button', { name: 'Marcar como leído ' + general.title, exact: true })).toBeVisible()
     expect(await statuses(witness, data.org)).toEqual([{ id: general.id, read: false }])
+    const [ownRead] = await Promise.all([
+      witness.waitForResponse(r => r.url() === api + '/notifications/' + general.id + '/read' && r.request().method() === 'POST'),
+      witnessBell.getByRole('button', { name: 'Marcar como leído ' + general.title, exact: true }).click(),
+    ])
+    expect(ownRead.status()).toBe(200)
+    await expect(witnessBell.getByRole('listitem').filter({ hasText: general.title })).toHaveAttribute('data-read', 'true')
+    await witness.reload()
+    await openBell(witness, 0)
+    expect(await statuses(witness, data.org)).toEqual([{ id: general.id, read: true }])
     expect(await statuses(other, data.org)).toEqual([{ id: a2.id, read: false }])
     await Promise.all([titular, witness, other].map(page => signOut(page, data.org)))
     const end = fixture('state', data.cohort)
     expect(end).toMatchObject({
-      reads: [[data.actor.id, direct.id], [data.actor.id, general.id]],
+      reads: [[data.actor.id, direct.id], [data.actor.id, general.id], [data.witness.id, general.id]],
       legacy: [[direct.id, false], [general.id, false], [a2.id, false]],
       sessions: 0, attendances_open: 0, balance: { orders: 0, payments: 0, cash_moves: 0 },
     })
